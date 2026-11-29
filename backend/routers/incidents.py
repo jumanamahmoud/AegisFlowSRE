@@ -152,6 +152,7 @@ class AnalysisResponse(BaseModel):
     llm_latency_ms: Optional[int] = None
     category_confidence: Optional[float] = None
     severity_confidence: Optional[float] = None
+    question_set_version: Optional[int] = None  # which triage wording was used (0 = built-in)
     needs_review: bool = False
     review_reasons: list[str] = []
     service_context: list = []

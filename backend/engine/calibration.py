@@ -193,3 +193,61 @@ def render_report(results: list[dict], current: TriagePolicy, ranked: list[tuple
             f"{r['incident_category']}, {SEVERITY_NAMES.get(r['severity_score'], r['severity_score'])} | "
             f"{r['escalation_noul']:.2f} | {conf} | {verdict}{flag} |")
     return "\n".join(lines) + "\n"
+
+
+# ---------------------------------------------------------------------------
+# Question-set gate (docs/tailored-triage-design.md, section 9)
+# ---------------------------------------------------------------------------
+
+
+def gate_check(candidate: Metrics, baseline: Metrics) -> dict:
+    """May the candidate question set be approved?
+
+    1. no serious alert would skip the AI analysis (can't be overridden)
+    2. every alert labelled "unknown" still goes to review
+    3. category accuracy is no worse than the version in use
+    """
+    failures = []
+    if candidate.missed_serious:
+        failures.append("serious alerts would skip the AI analysis: " + ", ".join(candidate.missed_serious))
+    if candidate.unknown_not_reviewed:
+        failures.append("'unknown' alerts would not be sent to review: " + ", ".join(candidate.unknown_not_reviewed))
+    if candidate.category_correct < baseline.category_correct:
+        failures.append(f"category accuracy drops from {baseline.category_correct} to "
+                        f"{candidate.category_correct} of {candidate.total}")
+    return {"passed": not failures, "failures": failures}
+
+
+def collect_results(samples: list[dict], classify_fn, question_set, facts_fn=None) -> list[dict]:
+    """Run ``classify_fn`` (engine.jev_check.classify) with ``question_set``
+    on labelled samples, as the live pipeline would (sanitized alert text,
+    service facts when ``facts_fn`` is given)."""
+    from engine.prompt_safety import sanitize_alert
+
+    results = []
+    for s in samples:
+        facts = facts_fn(s["service_id"]) if facts_fn else None
+        jev = classify_fn(sanitize_alert(s["alert"]).text, s["service_id"], facts=facts, question_set=question_set)
+        results.append({**{k: s[k] for k in ("id", "service_id", "expected_category", "expected_severity")}, **jev})
+    return results
+
+
+def compare_question_sets(samples: list[dict], candidate, baseline, policy: TriagePolicy,
+                          classify_fn, facts_fn=None) -> dict:
+    """Run both question sets on the same samples and apply the gate."""
+    cand_results = collect_results(samples, classify_fn, candidate, facts_fn)
+    base_results = collect_results(samples, classify_fn, baseline, facts_fn)
+    cand, base = evaluate(cand_results, policy), evaluate(base_results, policy)
+    return {
+        "samples": len(samples),
+        "policy": {
+            "severity_threshold": policy.severity_threshold,
+            "escalation_threshold": policy.escalation_threshold,
+            "min_category_confidence": policy.min_category_confidence,
+            "min_severity_confidence": policy.min_severity_confidence,
+        },
+        "candidate": {"version": candidate.version, "metrics": cand.as_dict()},
+        "baseline": {"version": baseline.version, "metrics": base.as_dict()},
+        "gate": gate_check(cand, base),
+        "results": {"candidate": cand_results, "baseline": base_results},
+    }

@@ -541,6 +541,7 @@ class TestPipelineTrace:
         assert event["payload"] == {
             "incident_category": "network", "severity_score": 1, "escalation_noul": 0.3,
             "category_confidence": None, "severity_confidence": None,  # mock reports none
+            "question_set_version": 0,
             "decision": "severity 1 < 2 and escalation 0.30 < 0.5",
         }
 
@@ -591,6 +592,30 @@ class TestExecutePipeline:
         assert state["final_response"]["llm_reasoning"] == "Root cause: X"
         assert state["final_response"]["severity"] == "Critical"
         groq.chat.completions.create.assert_called_once()
+
+    def test_jev_receives_service_facts(self, monkeypatch):
+        """Step A of docs/tailored-triage-design.md: Jev sees the service's dependencies."""
+        groq = MagicMock()
+        groq.chat.completions.create.return_value = _groq_completion(content="x")
+        pipeline = _pipeline_with_groq(monkeypatch, groq)
+        import engine.jev_check as jev_mod
+
+        jev_client = MagicMock()
+        jev_client.system_one.return_value = _make_jev_response("database", 3.0, 0.9)
+        neo4j = MagicMock()
+        neo4j.get_service_context.return_value = [{"name": "payment-db", "type": "db", "protocol": "TCP"}]
+        neo4j.get_service.return_value = {"id": "payment-service", "tier": "critical",
+                                          "purpose": "Card payments", "known_failure_modes": ["pool exhausted"]}
+        neo4j.get_blast_radius.return_value = []
+        with (
+            patch.object(jev_mod, "get_jev_client", return_value=jev_client),
+            patch("database.neo4j_client.get_neo4j_client", return_value=neo4j),
+        ):
+            state = pipeline.execute_pipeline("alert text", "payment-service")
+        sent = jev_client.system_one.call_args.kwargs["state"]["system"]
+        assert sent == {"tier": "critical", "purpose": "Card payments", "known_failure_modes": ["pool exhausted"],
+                        "depends_on": ["payment-db"], "name": "payment-service"}
+        assert state["jev_results"]["question_set_version"] == 0
 
     def test_short_circuit_path_state(self, monkeypatch):
         _, state, groq = self._run(monkeypatch, severity=0.2, noul=0.1)

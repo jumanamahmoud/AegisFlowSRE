@@ -76,7 +76,7 @@ _INJECTION_PATTERNS = [
 ]
 
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]")
-_TAG_LIKE = re.compile(r"<\s*/?\s*(untrusted_alert|system|assistant|user|instructions?)\b[^>]*>", re.I)
+_TAG_LIKE = re.compile(r"<\s*/?\s*(untrusted_alert|untrusted_profile|system|assistant|user|instructions?)\b[^>]*>", re.I)
 
 
 @dataclass

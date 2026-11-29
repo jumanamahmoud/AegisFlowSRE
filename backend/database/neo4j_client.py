@@ -276,7 +276,7 @@ class Neo4jClient:
             return session.execute_write(work)
 
     def update_service(self, service_id: str, changes: dict) -> dict:
-        allowed = {k: v for k, v in changes.items() if k in ("name", "type", "tier")}
+        allowed = {k: v for k, v in changes.items() if k in SERVICE_FIELDS}
 
         def work(tx):
             record = tx.run(
@@ -488,6 +488,12 @@ def _iso(value) -> str | None:
     return str(value)
 
 
+#: Service properties an admin may set (update_service). ``purpose`` and
+#: ``known_failure_modes`` come from a system profile and are sent to Jev with
+#: each alert for that service (docs/tailored-triage-design.md, step A).
+SERVICE_FIELDS = ("name", "type", "tier", "purpose", "known_failure_modes")
+
+
 def _service_dict(node) -> dict:
     props = dict(node)
     return {
@@ -495,6 +501,8 @@ def _service_dict(node) -> dict:
         "name": props.get("name") or props.get("id"),
         "type": props.get("type") or "service",
         "tier": props.get("tier"),
+        "purpose": props.get("purpose"),
+        "known_failure_modes": list(props.get("known_failure_modes") or []),
         "created_at": _iso(props.get("created_at")),
         "updated_at": _iso(props.get("updated_at")),
         "retired_at": _iso(props.get("retired_at")),

@@ -98,6 +98,14 @@ class AuditEventType(str, Enum):
     SERVICE_RETIRED = "service.retired"
     DEPENDENCY_SET = "dependency.set"
     DEPENDENCY_REMOVED = "dependency.removed"
+    # Tailored triage questions (docs/tailored-triage-design.md)
+    TRIAGE_PROFILE_UPLOADED = "triage.profile_uploaded"
+    TRIAGE_PROFILE_IMPORTED = "triage.profile_imported"
+    QUESTION_SET_DRAFTED = "triage.question_set_drafted"
+    QUESTION_SET_CALIBRATED = "triage.question_set_calibrated"
+    QUESTION_SET_APPROVED = "triage.question_set_approved"
+    QUESTION_SET_ACTIVATED = "triage.question_set_activated"
+    QUESTION_SET_REJECTED = "triage.question_set_rejected"
 
 
 #: Statuses in which an incident still "owns" its alert fingerprint: a repeat
