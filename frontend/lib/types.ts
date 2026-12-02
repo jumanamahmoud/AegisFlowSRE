@@ -1,0 +1,160 @@
+// Shapes of the AegisFlow backend's JSON responses (see backend/routers/*.py).
+
+export type Role = "viewer" | "responder" | "admin";
+
+export interface Me {
+  user_id: string;
+  email: string | null;
+  role: Role;
+}
+
+export interface Health {
+  neo4j: { healthy: boolean };
+  supabase: { healthy: boolean };
+}
+
+export type IncidentStatus = "open" | "acknowledged" | "mitigating" | "resolved" | "closed";
+export type AnalysisStatus = "none" | "queued" | "running" | "completed" | "failed";
+
+export interface ProbableCause {
+  id: string;
+  name?: string;
+  kind?: string;
+  type?: string;
+  hops_a?: number;
+  hops_b?: number;
+}
+
+export interface Incident {
+  id: string;
+  service_id: string;
+  alert: string;
+  metadata: Record<string, unknown>;
+  created_at: string;
+  status: IncidentStatus;
+  incident_category: string | null;
+  severity: string | null;
+  updated_at: string | null;
+  acknowledged_at: string | null;
+  resolved_at: string | null;
+  closed_at: string | null;
+  analysis_status: AnalysisStatus;
+  analysis_error: string | null;
+  analysis_updated_at: string | null;
+  source: string | null;
+  probable_cause: ProbableCause | null;
+  grouped_services: string[];
+  needs_review: boolean;
+  review_reasons: string[];
+  reviewed_at: string | null;
+  reviewed_by: string | null;
+  assigned_to: string | null;
+  assigned_to_email: string | null;
+  assigned_at: string | null;
+}
+
+/** Someone an incident can be assigned to (a responder or admin). */
+export interface Person {
+  user_id: string;
+  email: string | null;
+  role: "responder" | "admin";
+}
+
+export interface StatusSummary {
+  open: number;
+  mitigating: number;
+  resolved: number;
+  closed: number;
+  active: number;
+}
+
+export interface ServiceRef {
+  id?: string;
+  name?: string;
+  type?: string;
+  protocol?: string;
+  hops?: number;
+}
+
+export interface Analysis {
+  id: string;
+  incident_id: string;
+  incident_category: string;
+  severity_score: number;
+  severity: string;
+  escalation_noul: number;
+  needs_escalation: boolean;
+  analysis_source: string;
+  llm_reasoning: string | null;
+  model_name: string | null;
+  total_tokens: number | null;
+  llm_latency_ms: number | null;
+  category_confidence: number | null;
+  severity_confidence: number | null;
+  needs_review: boolean;
+  review_reasons: string[];
+  service_context: ServiceRef[];
+  blast_radius: ServiceRef[];
+  started_at: string;
+  completed_at: string;
+  created_at: string;
+}
+
+export interface AuditEvent {
+  id: number;
+  incident_id: string | null;
+  event_type: string;
+  actor: string;
+  payload: Record<string, unknown>;
+  occurred_at: string;
+  recorded_at: string;
+}
+
+export interface Service {
+  id: string;
+  name: string;
+  type: string;
+  tier: string | null;
+  retired_at: string | null;
+}
+
+export type Disposition =
+  | "received"
+  | "created"
+  | "deduplicated"
+  | "grouped"
+  | "suppressed"
+  | "resolved"
+  | "ignored";
+
+export interface ManualAlertInput {
+  service_id: string;
+  title: string;
+  description?: string;
+  severity?: string | null;
+}
+
+export interface IntakeResult {
+  alert_id: string;
+  disposition: Disposition;
+  service_id: string;
+  fingerprint: string;
+  incident_id: string | null;
+  maintenance_window_id: string | null;
+  analysis_queued: boolean;
+  grouped_via: Record<string, unknown> | null;
+}
+
+export interface IncidentFilters {
+  status?: IncidentStatus;
+  needs_review?: boolean;
+  service_id?: string;
+  /** "Critical", "High", ...; "pending" = not triaged yet */
+  severity?: string;
+  /** a user id, or "none" */
+  assigned_to?: string;
+  /** ISO timestamps with timezone */
+  opened_from?: string;
+  opened_to?: string;
+  limit?: number;
+}

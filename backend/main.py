@@ -35,7 +35,7 @@ from pydantic import BaseModel
 from core.logging import configure_logging, request_id_var
 from database.neo4j_client import get_neo4j_client
 from database.supabase_client import get_supabase, supabase_secret_key, supabase_url
-from routers.admin import admin_router, auth_router
+from routers.admin import admin_router, auth_router, people_router
 from routers.alerts import get_alert_intake as _alert_intake_dependency
 from routers.alerts import get_service_map as _service_map_dependency
 from routers.alerts import router as alerts_router
@@ -229,6 +229,7 @@ app.include_router(admin_router, prefix="/admin")
 app.include_router(alerts_router, prefix="/alerts")
 app.include_router(maintenance_router, prefix="/maintenance-windows")
 app.include_router(services_router, prefix="/services")
+app.include_router(people_router, prefix="/people")
 
 # ---------------------------------------------------------------------------
 # Health endpoint

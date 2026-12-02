@@ -180,12 +180,13 @@ class TestLimits:
 
     def test_resolved_incidents_are_not_candidates(self, db, intake):
         a = send(intake, "checkout-service")
+        IncidentStore(db).change_status(a.incident_id, "mitigating", "alice")
         IncidentStore(db).change_status(a.incident_id, "resolved", "alice")
         assert send(intake, "order-service").disposition == "created"
 
-    def test_acknowledged_incidents_are_candidates(self, db, intake):
+    def test_mitigating_incidents_are_candidates(self, db, intake):
         a = send(intake, "checkout-service")
-        IncidentStore(db).change_status(a.incident_id, "acknowledged", "alice")
+        IncidentStore(db).change_status(a.incident_id, "mitigating", "alice")
         assert send(intake, "order-service").disposition == "grouped"
 
     def test_disabled(self, db, graph):
@@ -248,6 +249,7 @@ class TestRepeatsOfGroupedAlerts:
     def test_repeat_after_incident_resolved_opens_new(self, db, intake):
         a = send(intake, "checkout-service")
         send(intake, "order-service", "orders failing")
+        IncidentStore(db).change_status(a.incident_id, "mitigating", "alice")
         IncidentStore(db).change_status(a.incident_id, "resolved", "alice")
         again = send(intake, "order-service", "orders failing")
         assert again.disposition == "created" and again.incident_id != a.incident_id

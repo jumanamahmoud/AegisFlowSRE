@@ -35,6 +35,7 @@ logger = logging.getLogger(__name__)
 
 auth_router = APIRouter(tags=["auth"])
 admin_router = APIRouter(tags=["admin"])
+people_router = APIRouter(tags=["people"])
 
 
 class MeResponse(BaseModel):
@@ -71,6 +72,30 @@ def _emails_by_id(sb: Client) -> dict[str, str | None]:
         if len(users) < 200:
             return emails
         page += 1
+
+
+def assignable_people(sb: Client) -> list[dict]:
+    """Responders and admins: the people an incident can be assigned to (FR-16)."""
+    rows = sb.table("user_roles").select("user_id, role").in_("role", ["responder", "admin"]).execute().data
+    emails = _emails_by_id(sb)
+    people = [{"user_id": r["user_id"], "email": emails.get(r["user_id"]), "role": r["role"]} for r in rows]
+    return sorted(people, key=lambda p: ((p["email"] or "").lower(), p["user_id"]))
+
+
+class PersonResponse(BaseModel):
+    user_id: str
+    email: Optional[str] = None
+    role: Literal["responder", "admin"]
+
+
+@people_router.get("", response_model=list[PersonResponse])
+@people_router.get("/", response_model=list[PersonResponse], include_in_schema=False)
+def list_people(
+    sb: Client = Depends(get_supabase),
+    user: Principal = Depends(require_role(Role.RESPONDER)),
+) -> list[dict]:
+    """GET /people — Who incidents can be assigned to (responders and admins)."""
+    return assignable_people(sb)
 
 
 @admin_router.get("/users", response_model=list[UserRoleResponse])

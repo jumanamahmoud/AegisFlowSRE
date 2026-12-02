@@ -54,6 +54,14 @@ class ReviewNotPendingError(RuntimeError):
     """The incident is not waiting for a human review."""
 
 
+class IncidentClosedError(RuntimeError):
+    """The incident is closed, so it can't be reassigned."""
+
+    def __init__(self, incident_id: str) -> None:
+        super().__init__("This incident is closed, so it can't be reassigned.")
+        self.incident_id = incident_id
+
+
 def _cause_distance(cause: dict) -> int:
     return int(cause.get("hops_a", 99)) + int(cause.get("hops_b", 99))
 
@@ -171,7 +179,7 @@ class IncidentStore:
         return incident
 
     def find_active_by_fingerprint(self, fingerprint: str) -> dict | None:
-        """The open/acknowledged/mitigating incident that owns ``fingerprint``."""
+        """The open or mitigating incident that owns ``fingerprint``."""
         rows = (
             self._sb.table(INCIDENTS)
             .select("*")
@@ -219,8 +227,15 @@ class IncidentStore:
         status: str | None = None,
         needs_review: bool | None = None,
         service_id: str | None = None,
+        severity: str | None = None,
+        assigned_to: str | None = None,
+        opened_from: str | None = None,
+        opened_to: str | None = None,
         limit: int = 50,
     ) -> list[dict]:
+        """Newest first. ``opened_from``/``opened_to`` are ISO timestamps
+        (inclusive). ``severity="pending"`` lists incidents not triaged yet;
+        ``assigned_to="none"`` lists unassigned ones."""
         q = self._sb.table(INCIDENTS).select("*")
         if status is not None:
             q = q.eq("status", status)
@@ -228,7 +243,66 @@ class IncidentStore:
             q = q.eq("needs_review", needs_review)
         if service_id is not None:
             q = q.eq("service_id", service_id)
+        if severity is not None:
+            q = q.is_("severity", "null") if severity == "pending" else q.eq("severity", severity)
+        if assigned_to is not None:
+            q = q.is_("assigned_to", "null") if assigned_to == "none" else q.eq("assigned_to", assigned_to)
+        if opened_from is not None:
+            q = q.gte("created_at", opened_from)
+        if opened_to is not None:
+            q = q.lte("created_at", opened_to)
         return q.order("created_at", desc=True).limit(limit).execute().data
+
+    def status_counts(self) -> dict[str, int]:
+        """How many incidents are in each status (for the dashboard header)."""
+        counts = {s.value: 0 for s in IncidentStatus}
+        for row in self._sb.table(INCIDENTS).select("status").execute().data:
+            counts[row["status"]] = counts.get(row["status"], 0) + 1
+        return counts
+
+    def assign(
+        self,
+        incident_id: str,
+        user_id: str | None,
+        email: str | None,
+        actor: str,
+        *,
+        only_if_unassigned: bool = False,
+    ) -> dict:
+        """Record who is working on the incident (FR-16); ``user_id=None``
+        unassigns it. A change writes an ``incident.assigned`` event; assigning
+        the current assignee again writes nothing. Closed incidents can't be
+        reassigned (``IncidentClosedError``). With ``only_if_unassigned`` an
+        incident that already has someone is left alone."""
+        current = self.get_incident(incident_id)
+        if current.get("assigned_to") == user_id:
+            return current
+        if only_if_unassigned and current.get("assigned_to"):
+            return current
+        if current["status"] == IncidentStatus.CLOSED.value:
+            raise IncidentClosedError(incident_id)
+
+        q = (
+            self._sb.table(INCIDENTS)
+            .update({
+                "assigned_to": user_id,
+                "assigned_to_email": email if user_id else None,
+                "assigned_at": _now_iso() if user_id else None,
+            })
+            .eq("id", incident_id)
+        )
+        # Compare-and-set, so two people assigning at once can't both "win".
+        q = q.is_("assigned_to", "null") if current.get("assigned_to") is None else q.eq(
+            "assigned_to", current["assigned_to"])
+        rows = q.execute().data
+        if not rows:
+            raise ConcurrentUpdateError(incident_id)
+        self.append_event(
+            incident_id, AuditEventType.INCIDENT_ASSIGNED,
+            {"from": current.get("assigned_to_email"), "to": email if user_id else None},
+            actor=actor,
+        )
+        return rows[0]
 
     def complete_review(self, incident_id: str, actor: str, note: str | None = None) -> dict:
         """Clear the needs-review flag (FR-14). Raises ``ReviewNotPendingError``

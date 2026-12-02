@@ -8,25 +8,33 @@ Mounts at ``/incidents`` (prefix set in main.py).
 Endpoints                                                    minimum role
 ---------                                                    ------------
 GET    /                          — list incidents             viewer
-                                    (?needs_review=true is the human review queue, FR-14)
+                                    (?needs_review=true is the human review queue, FR-14;
+                                     filters: status, service_id, severity, assigned_to,
+                                     opened_from, opened_to)
+GET    /summary                   — incident counts by status  viewer
 POST   /                          — create an incident         responder
 POST   /analyze                   — queue an analysis (202)    responder
 GET    /{incident_id}             — incident + analysis_status viewer
 POST   /{incident_id}/review      — mark triage reviewed       responder
 PATCH  /{incident_id}/status      — lifecycle (FR-15)          responder
+POST   /{incident_id}/assign      — who works on it (FR-16)    responder
 GET    /{incident_id}/analyses    — saved analyses             viewer
 GET    /{incident_id}/timeline    — audit timeline (FR-17)     viewer
 
 Every endpoint requires a signed-in user (FR-32, see core/auth.py); the
 audit ``actor`` is always the authenticated user, never request input.
 
-NOTE: ``POST /analyze`` is defined before ``/{incident_id}`` routes so FastAPI
-does not interpret the literal string "analyze" as an ``incident_id``.
+NOTE: ``POST /analyze`` and ``GET /summary`` are defined before the
+``/{incident_id}`` routes so FastAPI does not read "analyze" or "summary" as an
+``incident_id``.
 
 """
 
 from __future__ import annotations
 
+import logging
+import uuid
+from datetime import datetime
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -39,13 +47,17 @@ from database.incident_store import (
     AnalysisAlreadyPendingError,
     ConcurrentUpdateError,
     DuplicateActiveIncidentError,
+    IncidentClosedError,
     IncidentNotFoundError,
     IncidentStore,
     ReviewNotPendingError,
 )
 from database.supabase_client import get_supabase
 from models.incident import IncidentStatus, InvalidTransitionError
+from routers.admin import assignable_people
 from services.analysis_queue import AnalysisQueue, get_analysis_queue
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Dependencies (overridden in tests)
@@ -114,6 +126,24 @@ class IncidentResponse(BaseModel):
     review_reasons: list[str] = []
     reviewed_at: Optional[str] = None
     reviewed_by: Optional[str] = None
+    # Phase 5: who is working on it (FR-16)
+    assigned_to: Optional[str] = None
+    assigned_to_email: Optional[str] = None
+    assigned_at: Optional[str] = None
+
+
+class AssignRequest(BaseModel):
+    """``user_id`` of a responder or admin, or null to unassign."""
+
+    user_id: Optional[str] = Field(default=None, max_length=64)
+
+
+class StatusSummaryResponse(BaseModel):
+    open: int = 0
+    mitigating: int = 0
+    resolved: int = 0
+    closed: int = 0
+    active: int = 0  # open + mitigating: still needs work
 
 
 class ReviewRequest(BaseModel):
@@ -181,6 +211,14 @@ def _incident(record: dict) -> IncidentResponse:
     })
 
 
+def _is_uuid(value: str) -> bool:
+    try:
+        uuid.UUID(value)
+        return True
+    except ValueError:
+        return False
+
+
 def _not_found() -> HTTPException:
     return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Incident not found")
 
@@ -235,17 +273,47 @@ def list_incidents(
     status_filter: Optional[IncidentStatus] = Query(default=None, alias="status"),
     needs_review: Optional[bool] = None,
     service_id: Optional[str] = Query(default=None, max_length=200),
+    severity: Optional[str] = Query(default=None, max_length=20,
+                                    description='e.g. "High"; "pending" = not triaged yet'),
+    assigned_to: Optional[str] = Query(default=None, max_length=64,
+                                       description='a user id, or "none" for unassigned'),
+    opened_from: Optional[datetime] = Query(default=None, description="ISO time with timezone"),
+    opened_to: Optional[datetime] = Query(default=None, description="ISO time with timezone"),
     limit: int = Query(default=50, ge=1, le=200),
     store: IncidentStore = Depends(get_store),
     user: Principal = Depends(viewer),
 ) -> list[IncidentResponse]:
     """GET /incidents/ — Newest first. ``?needs_review=true`` lists incidents
     whose triage was uncertain and is waiting for a person (FR-14)."""
+    for name, value in (("opened_from", opened_from), ("opened_to", opened_to)):
+        if value is not None and value.tzinfo is None:
+            raise HTTPException(status_code=422, detail=f"{name} must include a timezone")
+    if assigned_to not in (None, "none") and not _is_uuid(assigned_to):
+        return []
     rows = store.list_incidents(
         status=status_filter.value if status_filter else None,
-        needs_review=needs_review, service_id=service_id, limit=limit,
+        needs_review=needs_review, service_id=service_id, severity=severity,
+        assigned_to=assigned_to,
+        opened_from=opened_from.isoformat() if opened_from else None,
+        opened_to=opened_to.isoformat() if opened_to else None,
+        limit=limit,
     )
     return [_incident(r) for r in rows]
+
+
+@router.get("/summary", response_model=StatusSummaryResponse)
+def incident_summary(
+    store: IncidentStore = Depends(get_store),
+    user: Principal = Depends(viewer),
+) -> StatusSummaryResponse:
+    """GET /incidents/summary — How many incidents are in each status."""
+    counts = store.status_counts()
+    mitigating = counts.get("mitigating", 0) + counts.get("acknowledged", 0)  # legacy rows
+    return StatusSummaryResponse(
+        open=counts.get("open", 0), mitigating=mitigating,
+        resolved=counts.get("resolved", 0), closed=counts.get("closed", 0),
+        active=counts.get("open", 0) + mitigating,
+    )
 
 
 @router.post("/", status_code=status.HTTP_201_CREATED, response_model=IncidentResponse)
@@ -301,6 +369,8 @@ def change_incident_status(
     """PATCH /incidents/{incident_id}/status — Lifecycle transition (FR-15).
 
     409 when the move is not allowed or the status changed concurrently.
+    Moving an unassigned incident to ``mitigating`` assigns it to the person
+    who did it: they are the one working on it (FR-16).
     """
     try:
         updated = store.change_status(incident_id, payload.status, user.actor, payload.note)
@@ -308,7 +378,41 @@ def change_incident_status(
         raise _not_found()
     except (InvalidTransitionError, ConcurrentUpdateError, DuplicateActiveIncidentError) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    if payload.status == IncidentStatus.MITIGATING and not updated.get("assigned_to"):
+        try:
+            updated = store.assign(incident_id, user.user_id, user.email, user.actor, only_if_unassigned=True)
+        except Exception:
+            # The status change is saved; failing to record the owner must not undo it.
+            logger.exception("could not auto-assign incident", extra={"incident_id": incident_id})
     return _incident(updated)
+
+
+@router.post("/{incident_id}/assign", response_model=IncidentResponse)
+def assign_incident(
+    incident_id: str,
+    payload: AssignRequest,
+    store: IncidentStore = Depends(get_store),
+    sb: Client = Depends(get_supabase),
+    user: Principal = Depends(responder),
+) -> IncidentResponse:
+    """POST /incidents/{incident_id}/assign — Set who is working on the
+    incident (FR-16), or ``{"user_id": null}`` to unassign. Only responders and
+    admins can be assigned. 409 if the incident is closed."""
+    email = None
+    if payload.user_id is not None:
+        person = next((p for p in assignable_people(sb) if p["user_id"] == payload.user_id), None)
+        if person is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="That person can't be assigned: they need the responder or admin role.",
+            )
+        email = person["email"]
+    try:
+        return _incident(store.assign(incident_id, payload.user_id, email, user.actor))
+    except IncidentNotFoundError:
+        raise _not_found()
+    except (IncidentClosedError, ConcurrentUpdateError) as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
 
 
 @router.get("/{incident_id}/analyses", response_model=list[AnalysisResponse])

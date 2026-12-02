@@ -44,6 +44,9 @@ _DEFAULTS = {
         "acknowledged_at": None,
         "resolved_at": None,
         "closed_at": None,
+        "assigned_to": None,
+        "assigned_to_email": None,
+        "assigned_at": None,
         "analysis_status": "none",
         "analysis_error": None,
         "analysis_updated_at": None,
@@ -350,7 +353,7 @@ class _Rpc:
             row = rows[0]
             _check_active_fingerprint(self._db.tables["incidents"], {**row, "status": p["p_to"]})
             row["status"] = p["p_to"]
-            col = {"acknowledged": "acknowledged_at", "resolved": "resolved_at",
+            col = {"acknowledged": "acknowledged_at", "mitigating": "acknowledged_at", "resolved": "resolved_at",
                    "closed": "closed_at"}.get(p["p_to"])
             if col and not row.get(col):
                 row[col] = _now()

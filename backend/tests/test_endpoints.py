@@ -331,7 +331,7 @@ class TestStatusLifecycle(_IncidentsTestBase):
 
     def test_full_happy_path(self):
         incident_id = self._create()["id"]
-        for status in ("acknowledged", "mitigating", "resolved", "closed"):
+        for status in ("mitigating", "resolved", "closed"):
             resp = self._patch(incident_id, status)
             assert resp.status_code == 200, resp.text
             assert resp.json()["status"] == status
@@ -343,8 +343,7 @@ class TestStatusLifecycle(_IncidentsTestBase):
         changes = [(e["payload"]["from"], e["payload"]["to"], e["actor"])
                    for e in timeline if e["event_type"] == "incident.status_changed"]
         assert changes == [
-            ("open", "acknowledged", "alice@example.com"),
-            ("acknowledged", "mitigating", "alice@example.com"),
+            ("open", "mitigating", "alice@example.com"),
             ("mitigating", "resolved", "alice@example.com"),
             ("resolved", "closed", "alice@example.com"),
         ]
@@ -352,7 +351,7 @@ class TestStatusLifecycle(_IncidentsTestBase):
     def test_actor_in_body_is_ignored(self):
         """The timeline actor comes from the login, never from request input."""
         incident_id = self._create()["id"]
-        self._patch(incident_id, "acknowledged", actor="someone-else")
+        self._patch(incident_id, "mitigating", actor="someone-else")
         event = client.get(f"/incidents/{incident_id}/timeline").json()[-1]
         assert event["actor"] == "alice@example.com"
 
@@ -365,22 +364,25 @@ class TestStatusLifecycle(_IncidentsTestBase):
 
     def test_closed_is_terminal(self):
         incident_id = self._create()["id"]
-        for status in ("resolved", "closed"):
+        for status in ("mitigating", "resolved", "closed"):
             assert self._patch(incident_id, status).status_code == 200
         assert self._patch(incident_id, "open").status_code == 409
 
     def test_reopen_after_resolve_keeps_original_resolved_at(self):
         incident_id = self._create()["id"]
+        self._patch(incident_id, "mitigating")
         self._patch(incident_id, "resolved")
         first = client.get(f"/incidents/{incident_id}").json()["resolved_at"]
         assert self._patch(incident_id, "open").status_code == 200
+        assert self._patch(incident_id, "mitigating").status_code == 200
         assert self._patch(incident_id, "resolved").status_code == 200
         assert client.get(f"/incidents/{incident_id}").json()["resolved_at"] == first
 
     def test_note_recorded_in_timeline(self):
         incident_id = self._create()["id"]
-        self._patch(incident_id, "acknowledged", note="Looking into it")
-        event = client.get(f"/incidents/{incident_id}/timeline").json()[-1]
+        self._patch(incident_id, "mitigating", note="Looking into it")
+        event = [e for e in client.get(f"/incidents/{incident_id}/timeline").json()
+                 if e["event_type"] == "incident.status_changed"][-1]
         assert event["payload"]["note"] == "Looking into it"
 
     def test_unknown_status_value_returns_422(self):
@@ -388,7 +390,7 @@ class TestStatusLifecycle(_IncidentsTestBase):
         assert self._patch(incident_id, "on-fire").status_code == 422
 
     def test_unknown_incident_returns_404(self):
-        assert self._patch("00000000-0000-0000-0000-000000000555", "acknowledged").status_code == 404
+        assert self._patch("00000000-0000-0000-0000-000000000555", "mitigating").status_code == 404
 
 
 class TestRoleEnforcement(_IncidentsTestBase):
@@ -408,7 +410,7 @@ class TestRoleEnforcement(_IncidentsTestBase):
         _login_as(VIEWER)
         assert client.post("/incidents/", json={"service_id": "s", "alert": "a"}).status_code == 403
         assert client.post("/incidents/analyze", json={"service_id": "s", "alert": "a"}).status_code == 403
-        resp = client.patch(f"/incidents/{incident_id}/status", json={"status": "acknowledged"})
+        resp = client.patch(f"/incidents/{incident_id}/status", json={"status": "mitigating"})
         assert resp.status_code == 403
         assert "responder" in resp.json()["detail"]
         assert len(self.db.tables["incidents"]) == 1
@@ -420,7 +422,7 @@ class TestRoleEnforcement(_IncidentsTestBase):
         ("get", "/incidents/{id}/timeline", None),
         ("post", "/incidents/", {"service_id": "s", "alert": "a"}),
         ("post", "/incidents/analyze", {"service_id": "s", "alert": "a"}),
-        ("patch", "/incidents/{id}/status", {"status": "acknowledged"}),
+        ("patch", "/incidents/{id}/status", {"status": "mitigating"}),
     ])
     def test_every_endpoint_requires_login(self, method, path, body):
         incident_id = self._seed()
@@ -451,7 +453,7 @@ class TestMalformedIncidentIds(_IncidentsTestBase):
 
     @pytest.mark.parametrize("bad_id", BAD_IDS)
     def test_status_change_returns_404(self, bad_id):
-        resp = client.patch(f"/incidents/{quote(bad_id, safe='')}/status", json={"status": "acknowledged"})
+        resp = client.patch(f"/incidents/{quote(bad_id, safe='')}/status", json={"status": "mitigating"})
         assert resp.status_code == 404
 
     def test_analyze_with_bad_incident_id_returns_404_and_runs_nothing(self):

@@ -104,16 +104,14 @@ class TestDuplicates:
         assert [r.disposition for r in results] == ["created", "deduplicated"]
         assert len(db.tables["incidents"]) == 1
 
-    @pytest.mark.parametrize("status", ["acknowledged", "mitigating"])
-    def test_still_active_statuses_dedupe(self, db, intake, status):
+    def test_mitigating_incidents_still_dedupe(self, db, intake):
         first = intake.receive([alert()], ACTOR)[0]
-        IncidentStore(db).change_status(first.incident_id, "acknowledged", "alice")
-        if status == "mitigating":
-            IncidentStore(db).change_status(first.incident_id, "mitigating", "alice")
+        IncidentStore(db).change_status(first.incident_id, "mitigating", "alice")
         assert intake.receive([alert()], ACTOR)[0].disposition == "deduplicated"
 
     def test_recurrence_after_resolution_opens_new_incident(self, db, intake):
         first = intake.receive([alert()], ACTOR)[0]
+        IncidentStore(db).change_status(first.incident_id, "mitigating", "alice")
         IncidentStore(db).change_status(first.incident_id, "resolved", "alice")
         again = intake.receive([alert()], ACTOR)[0]
         assert again.disposition == "created" and again.incident_id != first.incident_id
@@ -143,6 +141,7 @@ class TestDuplicates:
         from database.incident_store import DuplicateActiveIncidentError
 
         first = intake.receive([alert()], ACTOR)[0]
+        IncidentStore(db).change_status(first.incident_id, "mitigating", "alice")
         IncidentStore(db).change_status(first.incident_id, "resolved", "alice")
         intake.receive([alert()], ACTOR)  # recurrence: new incident owns the fingerprint
         with pytest.raises(DuplicateActiveIncidentError):

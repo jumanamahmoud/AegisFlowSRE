@@ -16,26 +16,36 @@ class IncidentStatus(str, Enum):
     """Mirrors the ``public.incident_status`` Postgres enum."""
 
     OPEN = "open"
+    #: Legacy (Phase 5): "acknowledged" was merged into "mitigating". Nothing
+    #: moves an incident here any more and the Phase 5 migration converted
+    #: existing rows; the value stays because Postgres enums can't drop values.
     ACKNOWLEDGED = "acknowledged"
     MITIGATING = "mitigating"
     RESOLVED = "resolved"
     CLOSED = "closed"
 
 
-#: Every legal move. Anything not listed here is rejected.
-#: - open → resolved covers false positives that need no mitigation.
-#: - resolved → open re-opens an incident that recurred before it was closed.
-#: - closed is terminal.
+#: The order incidents move through (FR-15):
+#:   open → mitigating → resolved → closed
+#: - open: an incident exists but nobody has picked it up yet.
+#: - mitigating: a responder has picked it up and is working on it
+#:   (``acknowledged_at`` records when that first happened).
+#: - resolved: the fix is in; resolved → open re-opens an incident that
+#:   recurred before it was closed.
+#: - closed: finished. Terminal: a closed incident can't be reopened.
+#: Anything not listed here is rejected, so no step can be skipped.
 ALLOWED_TRANSITIONS: dict[IncidentStatus, frozenset[IncidentStatus]] = {
-    IncidentStatus.OPEN: frozenset({IncidentStatus.ACKNOWLEDGED, IncidentStatus.RESOLVED}),
-    IncidentStatus.ACKNOWLEDGED: frozenset({IncidentStatus.MITIGATING, IncidentStatus.RESOLVED}),
+    IncidentStatus.OPEN: frozenset({IncidentStatus.MITIGATING}),
+    IncidentStatus.ACKNOWLEDGED: frozenset({IncidentStatus.MITIGATING}),  # legacy rows only
     IncidentStatus.MITIGATING: frozenset({IncidentStatus.RESOLVED}),
     IncidentStatus.RESOLVED: frozenset({IncidentStatus.CLOSED, IncidentStatus.OPEN}),
     IncidentStatus.CLOSED: frozenset(),
 }
 
 #: Timestamp column stamped the first time an incident enters each status.
+#: Picking an incident up (→ mitigating) is when it counts as acknowledged.
 STATUS_TIMESTAMP_COLUMN: dict[IncidentStatus, str] = {
+    IncidentStatus.MITIGATING: "acknowledged_at",
     IncidentStatus.ACKNOWLEDGED: "acknowledged_at",
     IncidentStatus.RESOLVED: "resolved_at",
     IncidentStatus.CLOSED: "closed_at",
@@ -93,6 +103,8 @@ class AuditEventType(str, Enum):
     ALERT_GROUPED = "alert.grouped"
     TRIAGE_REVIEW_REQUESTED = "triage.review_requested"
     TRIAGE_REVIEWED = "triage.reviewed"
+    # Phase 5: who is working on the incident (FR-16)
+    INCIDENT_ASSIGNED = "incident.assigned"
     SERVICE_CREATED = "service.created"
     SERVICE_UPDATED = "service.updated"
     SERVICE_RETIRED = "service.retired"

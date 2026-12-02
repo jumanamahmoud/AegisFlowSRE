@@ -10,8 +10,8 @@ steps 1–2).
 2. **Maintenance window** (FR-4). If the alert's service is in planned
    maintenance, the alert is recorded as ``suppressed``. No incident is
    opened, no analysis runs, and nobody is notified.
-3. **Duplicate detection** (FR-3). If an active incident (open, acknowledged
-   or mitigating) already has the alert's fingerprint, the alert is attached
+3. **Duplicate detection** (FR-3). If an active incident (open or
+   mitigating) already has the alert's fingerprint, the alert is attached
    to it as ``deduplicated``. A unique index on ``incidents.fingerprint``
    makes this hold even when a tool retries the same alert concurrently.
 4. **Grouping** (FR-13, Phase 4). If an incident opened in the last few
