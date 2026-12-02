@@ -43,8 +43,8 @@ class FakeServiceGraph:
                 "valid_from": e["valid_from"], "valid_to": e["valid_to"]}
 
     def _new_service(self, sid: str, name: str | None = None, type_: str = "service", tier=None) -> dict:
-        return {"id": sid, "name": name or sid, "type": type_, "tier": tier,
-                "created_at": _now(), "updated_at": None, "retired_at": None}
+        return {"id": sid, "name": name or sid, "type": type_, "tier": tier, "purpose": None,
+                "known_failure_modes": [], "created_at": _now(), "updated_at": None, "retired_at": None}
 
     # --- convenience for tests -------------------------------------------------
     def add(self, sid: str, *deps: str, kind: str = "service") -> "FakeServiceGraph":
@@ -81,7 +81,8 @@ class FakeServiceGraph:
         s = self.services.get(service_id)
         if not s or s["retired_at"]:
             raise ServiceNotFoundError(service_id)
-        s.update({k: v for k, v in changes.items() if k in ("name", "type", "tier")})
+        s.update({k: v for k, v in changes.items()
+                  if k in ("name", "type", "tier", "purpose", "known_failure_modes")})
         s["updated_at"] = _now()
         return dict(s)
 

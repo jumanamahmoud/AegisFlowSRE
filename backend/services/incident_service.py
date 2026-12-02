@@ -51,6 +51,7 @@ def build_analysis_record(state: dict, started_at: str, completed_at: str) -> di
         "completion_tokens": meta.get("completion_tokens"),
         "total_tokens": meta.get("total_tokens"),
         "llm_latency_ms": meta.get("llm_latency_ms"),
+        "question_set_version": jev.get("question_set_version"),
         "category_confidence": jev.get("category_confidence"),
         "severity_confidence": jev.get("severity_confidence"),
         "needs_review": bool(jev.get("needs_review")),

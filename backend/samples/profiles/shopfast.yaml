@@ -1,0 +1,80 @@
+# Example system profile (docs/tailored-triage-design.md, section 6).
+# It describes the demo service map from scripts/seed_graph.py as an online shop.
+# Upload it with POST /triage/profiles, or try a draft locally with:
+#     python -m scripts.draft_question_set samples/profiles/shopfast.yaml
+version: 1
+system:
+  name: ShopFast
+  description: Online shop. Customers browse products, check out and pay by card.
+  business_hours: "08:00-22:00 Europe/London"
+  worst_outcomes:
+    - Customers can't pay or check out (direct revenue loss)
+    - Orders are paid for but never confirmed or fulfilled
+    - Fraudulent payments are let through
+services:
+  - id: api-gateway
+    name: API Gateway
+    tier: critical
+    purpose: Entry point for every web and mobile request; routes to checkout and orders.
+    depends_on:
+      - { target: checkout-service, protocol: HTTP }
+      - { target: order-service, protocol: HTTP }
+    known_failure_modes:
+      - TLS certificate expiry
+      - rate limiting rejecting real customers
+  - id: checkout-service
+    name: Checkout Service
+    tier: critical
+    purpose: Builds the basket and starts the card payment.
+    depends_on:
+      - { target: payment-service, protocol: gRPC }
+    known_failure_modes:
+      - payment-service timeouts surfacing as checkout errors
+  - id: order-service
+    name: Order Service
+    tier: critical
+    purpose: Records paid orders and sends confirmations.
+    depends_on:
+      - { target: payment-service, protocol: gRPC }
+      - { target: notification-service, protocol: AMQP }
+    known_failure_modes:
+      - order queue backlog delaying confirmations
+  - id: payment-service
+    name: Payment Service
+    tier: critical
+    purpose: Authorises card payments and checks them for fraud.
+    depends_on:
+      - { target: fraud-service, protocol: HTTP }
+      - { target: payment-db, kind: external, type: database, protocol: TCP }
+      - { target: redis-cache, kind: external, type: cache, protocol: TCP }
+    known_failure_modes:
+      - payment-db connection pool exhausted
+      - card authorisations timing out
+  - id: fraud-service
+    name: Fraud Detection
+    tier: critical
+    purpose: Scores each payment for fraud before it is authorised.
+    depends_on:
+      - { target: redis-cache, kind: external, type: cache, protocol: TCP }
+    known_failure_modes:
+      - scoring latency slowing every payment
+      - model failing open (approving everything)
+  - id: notification-service
+    name: Notification Service
+    tier: standard
+    purpose: Sends order confirmation emails and texts.
+    known_failure_modes:
+      - email provider rejecting messages
+escalation_hints:
+  - Anything that stops card payments or checkout needs a person immediately, at any hour.
+  - Fraud checks failing open is a security incident even if payments still work.
+  - Notification delays can wait for business hours unless orders are lost.
+sample_alerts:
+  - service_id: fraud-service
+    alert: "fraud-service: scoring model returning default score 0.0 for 100% of payments for 10 minutes; all payments approved without fraud checks"
+    expected_category: security
+    expected_severity: 3
+  - service_id: notification-service
+    alert: "notification-service: confirmation emails delayed by 25 minutes, queue depth 1,800, no messages lost"
+    expected_category: dependency
+    expected_severity: 1

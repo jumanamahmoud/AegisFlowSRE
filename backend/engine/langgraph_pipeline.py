@@ -28,6 +28,7 @@ import groq as groq_module
 from langgraph.graph import StateGraph, END
 
 from engine.prompt_safety import as_untrusted_block, sanitize_alert
+from engine.service_facts import service_facts
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +83,7 @@ class IncidentState(TypedDict):
     llm_response: str
     llm_meta: dict
     trace: list
+    service_facts: dict
     suspected_injection: bool
     final_response: dict
 
@@ -111,8 +113,10 @@ def enrich_with_graph(state: IncidentState) -> dict:
     context = context if context is not None else []
     return {
         "service_context": context,
+        "service_facts": service_facts(get_neo4j_client(), service_id, context),
         "trace": _trace(state, "graph.enriched", {"dependency_count": len(context)}),
     }
+
 
 
 # ---------------------------------------------------------------------------
@@ -139,7 +143,7 @@ def jev_gate(state: IncidentState) -> dict:
     from engine.jev_check import classify  # deferred import
     from engine.triage_policy import TriagePolicy
 
-    jev = classify(state["alert"], state["service_id"])
+    jev = classify(state["alert"], state["service_id"], facts=state.get("service_facts") or None)
     decision = TriagePolicy.from_env().decide(jev)
     jev_results = {
         **jev,
@@ -506,6 +510,7 @@ def execute_pipeline(alert: str, service_id: str) -> IncidentState:
             "suspected_injection": clean.suspected_injection,
             "service_id": service_id,
             "service_context": [],
+            "service_facts": {},
             "jev_results": {},
             "llm_response": "",
             "llm_meta": {},

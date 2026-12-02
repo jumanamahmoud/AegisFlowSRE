@@ -35,12 +35,15 @@ from pydantic import BaseModel
 from core.logging import configure_logging, request_id_var
 from database.neo4j_client import get_neo4j_client
 from database.supabase_client import get_supabase, supabase_secret_key, supabase_url
+from database.question_set_store import QuestionSetStore
+from engine.question_sets import configure_active_source
 from routers.admin import admin_router, auth_router, people_router
 from routers.alerts import get_alert_intake as _alert_intake_dependency
 from routers.alerts import get_service_map as _service_map_dependency
 from routers.alerts import router as alerts_router
 from routers.maintenance import router as maintenance_router
 from routers.services import router as services_router
+from routers.triage_setup import router as triage_setup_router
 from routers.topology import router as topology_router
 from routers.incidents import router as incidents_router
 from services.analysis_queue import get_analysis_queue
@@ -128,6 +131,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         _alert_intake_dependency(get_supabase(), queue, _service_map_dependency()).recover()
     except Exception:
         logger.exception("could not recover unprocessed alerts")
+
+    # 7. Triage uses the active question-set version (docs/tailored-triage-design.md);
+    #    if it can't be read, the built-in wording is used.
+    configure_active_source(lambda: QuestionSetStore(get_supabase()).active_question_set())
 
     # --- yield: application serves traffic ---
     yield
@@ -230,6 +237,7 @@ app.include_router(alerts_router, prefix="/alerts")
 app.include_router(maintenance_router, prefix="/maintenance-windows")
 app.include_router(services_router, prefix="/services")
 app.include_router(people_router, prefix="/people")
+app.include_router(triage_setup_router, prefix="/triage")
 
 # ---------------------------------------------------------------------------
 # Health endpoint

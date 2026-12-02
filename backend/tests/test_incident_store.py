@@ -173,6 +173,7 @@ class TestAnalyzeAndRecord:
             "completion_tokens": 230,
             "total_tokens": 642,
             "llm_latency_ms": 1840,
+            "question_set_version": 0,
             "category_confidence": 0.9,
             "severity_confidence": 0.85,
             "needs_review": False,

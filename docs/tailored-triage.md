@@ -1,0 +1,474 @@
+# Tailored triage questions: how to use it
+
+Jev's three triage questions (category, severity, escalation) can be worded
+in your own system's terms. You upload a short **system profile**, AegisFlow
+**drafts** a tailored version with the AI, the draft is **calibrated**
+against the version in use, and an administrator **approves** and
+**activates** it. Nothing changes on its own.
+
+Why and how it was designed: [tailored-triage-design.md](tailored-triage-design.md).
+
+```
+upload profile ─► draft (AI or by hand) ─► calibrate ─► approve ─► activate
+                                                │
+                                   gate: no serious alert skips the AI,
+                                   "unknown" still goes to review,
+                                   category accuracy no worse
+```
+
+## What changes and what doesn't
+
+- **Changes:** the wording of each question, category description and
+  severity level. For example, "Critical: customers can't pay or check out"
+  instead of the generic "full or near-full outage".
+- **Never changes:** the three questions, the six category ids (always
+  including `unknown`), the four severity levels, the triage thresholds,
+  roles and approvals.
+- **Also new (works even with the built-in wording):** Jev now receives the
+  affected service's tier, purpose, direct dependencies and known failure
+  modes from the service map with every alert.
+
+Version **0** is the built-in wording. It is used whenever no version is
+active, or if the active one can't be loaded. Every analysis records which
+version triaged it (`question_set_version`).
+
+## Setup
+
+Apply `supabase/migrations/20261129000000_tailored_triage.sql` in the
+Supabase SQL Editor. Nothing else is needed: until a version is activated,
+triage behaves exactly as before (apart from the extra service facts).
+
+## Try it locally first (no database, nothing saved)
+
+From `backend/`:
+
+```powershell
+python -m scripts.draft_question_set samples/profiles/shopfast.yaml               # draft only
+python -m scripts.draft_question_set samples/profiles/shopfast.yaml --calibrate   # + gate (2 Jev calls per sample)
+python -m scripts.draft_question_set samples/profiles/shopfast.yaml --notes samples/profiles/shopfast-notes.md --calibrate   # + Markdown notes
+```
+
+**Do the notes help?** `--compare-notes` drafts from the same profile once
+without and once with the notes, then calibrates both drafts and the
+built-in questions on the same alerts (3 Jev calls per sample). The AI and
+Jev don't answer the same way every time, so use `--repeat N` to average
+over several runs. It prints a summary and saves everything to
+`docs/calibration/notes-comparison-<time>.json`:
+
+```powershell
+python -m scripts.draft_question_set samples/profiles/shopfast.yaml --notes samples/profiles/shopfast-notes.md --compare-notes --repeat 3
+```
+
+It prints what the draft changes and the gate result, and saves the draft to
+`docs/calibration/question-draft-<time>.json` before calibrating. If Jev
+times out on some alerts, they are tried again; any that still fail are left
+out and the gate fails. Calibrate the saved draft again later without
+drafting a new one:
+
+```powershell
+python -m scripts.draft_question_set samples/profiles/shopfast.yaml --calibrate --from-draft ..\docs\calibration\question-draft-<time>.json
+```
+
+If Jev is often slow, raise `JEV_TIMEOUT_S` in `backend/.env` (seconds per
+call, default 10).
+
+## The profile
+
+See [`backend/samples/profiles/shopfast.yaml`](../backend/samples/profiles/shopfast.yaml)
+for a full example. It's YAML or JSON, at most 64 KB:
+
+| Key | What |
+|---|---|
+| `system` | `name`, `description`, `business_hours`, `worst_outcomes` |
+| `services[]` | `id`, `name`, `tier` (critical, standard, low), `purpose`, `depends_on[]` (`target`, `kind`: service or external, `protocol`, `type`), `known_failure_modes[]` |
+| `escalation_hints[]` | what always needs a person straight away |
+| `sample_alerts[]` | optional labelled alerts (`service_id`, `alert`, `expected_category`, `expected_severity` 0–3), added to calibration |
+
+Unknown keys are rejected, so a typo is reported rather than ignored. Text
+that reads like instructions to an AI is flagged and treated as plain data.
+Sensitive values are removed before the AI sees the profile.
+
+### Optional Markdown notes
+
+The YAML/JSON profile is **required**. Alongside it you can add one
+**Markdown notes file** (`.md`) with what the profile has no fields for: how
+the pieces fit together, how your team judges impact, past incidents and what
+they taught you. See [`backend/samples/profiles/shopfast-notes.md`](../backend/samples/profiles/shopfast-notes.md).
+
+- The AI gets the profile first, then the notes as written (up to 40,000
+  characters, 64 KB). Both are redacted and go inside the same untrusted-data
+  block. Instruction-like text in the notes is flagged.
+- The notes are stored with the profile, and their file name and SHA-256 are
+  on the audit timeline.
+- Service names written in the notes (like `orders-db`) count as part of
+  your system, so a draft may mention them. Nothing in the notes is imported
+  into the service map.
+- A Markdown file on its own isn't accepted as a profile, and a profile
+  can't contain `notes:`.
+- Don't paste your calibration alerts into the notes: the gate would then
+  measure how well the AI copied them, not how well it understood the
+  system.
+
+## Using the API (admin)
+
+Sign in and use your access token: `Authorization: Bearer <token>` (see
+`scripts/get_token.py`).
+
+1. **Upload the profile.** Optionally import its services into the service
+   map (FR-30). The import only adds or updates; it never removes anything.
+
+   ```http
+   POST /triage/profiles
+   {"content": "<the YAML text>", "filename": "shopfast.yaml",
+    "notes": "<the Markdown text, optional>", "notes_filename": "shopfast-notes.md",
+    "import_services": true}
+   ```
+
+2. **Draft.** Either with the AI:
+
+   ```http
+   POST /triage/question-sets/draft
+   {"profile_id": "<id from step 1>"}
+   ```
+
+   or by hand: `POST /triage/question-sets` with `{"questions": {...}}`. A
+   draft that doesn't keep the fixed shape, or that names services not in
+   your system, is rejected with the list of problems.
+
+3. **Review.** `GET /triage/question-sets/{version}` shows the wording and
+   `changes_from_active`.
+
+4. **Calibrate.** This runs in the background, making 2 Jev calls per sample
+   alert:
+
+   ```http
+   POST /triage/question-sets/{version}/calibrate
+   GET  /triage/question-sets/{version}          → calibration.status, calibration.gate
+   ```
+
+5. **Approve.** This only works if the gate passed and the active version
+   hasn't changed since calibration:
+
+   ```http
+   POST /triage/question-sets/{version}/approve   {"note": "optional"}
+   ```
+
+6. **Activate:** `POST /triage/question-sets/{version}/activate`. It takes
+   effect within a minute (the active version is cached for 60 s).
+
+**Roll back:** `POST /triage/question-sets/0/activate` returns to the
+built-in wording. A retired version can be activated again without
+re-approval. To reject a draft: `POST /triage/question-sets/{version}/reject`.
+
+Every step is recorded on the audit timeline (`triage.profile_uploaded`,
+`triage.question_set_drafted`, `…calibrated`, `…approved`, `…activated`,
+`…rejected`). Viewers can read the versions; only admins can change them.
+
+## First live results (2026-11-29)
+
+Two AI drafts from `samples/profiles/shopfast.yaml` (Groq
+`openai/gpt-oss-120b`, Jev `jev-1.13.0`), each calibrated on 22 alerts (the
+20 standard ones plus the profile's 2). The raw results are in
+`docs/calibration/question-draft-20261129-0758.json` and `…-0759.json`.
+
+| | Category right | Serious alerts skipping the AI | Reviews | Gate |
+|---|---|---|---|---|
+| Built-in wording, current thresholds (0.5 / 0.6 / 0.6) | 15/22 | 1 (cal-09) | 12–13 | — |
+| Built-in wording, recommended thresholds (0.3 / 0.4 / 0.0) | 15/22 | 0 | 6–7 | — |
+| Draft 1, current thresholds | 16/22 | 3 (cal-07, cal-09, cal-10) | 9 | **failed** |
+| Draft 2, current thresholds | 17/22 | 2 (cal-07, cal-09) | 8 | **failed** |
+| Draft 2, recommended thresholds | 17/22 | 2 (cal-07, cal-09) | 2 | **failed** |
+
+What this shows:
+
+- **The drafts were valid on the first try**, and they really are
+  system-specific (e.g. "fraud-service model failing open", "Critical: … no
+  card payments can be taken").
+- **The category improves, severity gets worse.** System-specific wording
+  helped Jev pick the right category (17 vs 15), but it rated severity and
+  escalation lower, so serious alerts would have skipped the AI analysis.
+- **The gate stopped both drafts,** as designed: neither could be approved.
+- Draft 1's severity levels raised the bar ("many customers", "full
+  outage"). The drafter is now told to keep the base levels' impact bar and
+  only add examples. That cut the missed alerts from 3 to 2, but not to 0.
+- **Ideas to try next (for discussion):** tailor only the category criteria
+  and keep the base severity and escalation wording; or let a tailored
+  version change the category question only.
+- **Caveats:** this is a small sample (22 alerts, one run each), and the
+  labels are one person's judgement. The step A service facts weren't used in
+  this run, because the script runs without the service map.
+
+## Follow-up experiments (2026-11-30 and 2026-12-01)
+
+| Run | Category right | Serious alerts skipping the AI | "Unknown" not reviewed | Gate |
+|---|---|---|---|---|
+| Built-in wording (the reference in each run) | 15/22 | 1–2 | 0 | — |
+| AI draft from YAML, 3rd try | 12/22 | 2 (cal-09, cal-10) | 0 | failed |
+| **Category wording only** (from draft 2), built-in severity and escalation | **17/22** | 1 (cal-09, as built-in) | 0 | failed (cal-09) |
+| AI draft from a Markdown-only profile (same facts as the YAML; an early version of the notes feature) | 17/22 | 2 (cal-07, cal-09) | 1 (cal-19) | failed |
+
+- **The cause is the escalation and severity wording.** Every full draft adds
+  payment examples to the escalation question ("anything that stops card
+  payments…"), and Jev then treats them as the only reasons to escalate.
+  Escalation for cal-09 (orders-db replica lag) fell from about 0.47 to
+  about 0.2, and for cal-10 (email backlog) from about 0.45 to about 0.2.
+- **Category-only tailoring kept escalation unchanged** (cal-09: 0.47
+  vs 0.46) and still improved categories. Its only miss is cal-09, which the
+  built-in wording also misses (escalation just under 0.5). With
+  `AEGIS_ESCALATION_THRESHOLD=0.4` that run passes the gate. This threshold
+  was chosen on the same 22 alerts, so check it on more.
+- **The Markdown-only profile gave as good a category score as the best YAML
+  draft**, but the same escalation problem. It also made Jev confident enough
+  to file a vague alert (cal-19) as security, so that alert skipped review.
+  It held the same facts as the YAML, so it said nothing about whether
+  *extra* notes help. That is what `--compare-notes` measures.
+
+## Do Markdown notes help? (2026-12-01)
+
+`--compare-notes --repeat 3` with `shopfast.yaml` and `shopfast-notes.md`,
+22 alerts, current thresholds (0.5 / 0.6 / 0.6). Raw results:
+`docs/calibration/notes-comparison-20261201-1017.json`.
+
+| Average of 3 runs | Category right | Severity exact | Serious alerts skipping AI | "Unknown" not reviewed | Reviews | Gate passed |
+|---|---|---|---|---|---|---|
+| Built-in wording | 15.0/22 | 13.0/22 | 1.0 | 0 | 12.3 | — |
+| Draft without notes | 13.3/22 | 11.7/22 | 2.0 | 0.7 | 10.0 | 0 of 3 |
+| Draft with notes | **15.3/22** | **13.7/22** | **1.0** | **0** | 10.0 | **1 of 3** |
+
+- **With notes, every measure was better than without,** and run 3 was the
+  first AI draft to pass the gate (16/22 categories, no serious alert
+  skipping the AI, 8 reviews instead of 13).
+- **Why it passed:** that draft left the escalation question as built in, and
+  its High level reads "…payment failures, order backlog, or old order
+  status". "Old order status" comes from the notes (the orders-db replica),
+  and it lifted cal-09 from Moderate to High.
+- **Caveats:**
+  - The notes were written by someone who had seen the calibration alerts.
+    They copy none of them, but "replica lag shows customers an old order
+    status" is close to cal-09. A fair test needs notes written without
+    seeing the alerts, or new alerts that the notes' author hasn't seen.
+  - Groq hit its rate limit and switched to the smaller `gpt-oss-20b` model
+    for 3 of the 6 drafts, so the two sides didn't always use the same model.
+  - 3 runs is a small sample. One draft with notes still let 2 serious
+    alerts skip the AI, because it narrowed the escalation question again.
+
+## Controlled experiment: threshold first, then A vs B, n = 10 (2026-12-01)
+
+The earlier results came from 1–3 runs each, with the drafting model
+sometimes switching on rate limits. This experiment fixes that and decides
+between the two tailoring designs with rules agreed beforehand.
+
+**Tools used** (all reusable, from `backend/`):
+
+- **Jev score cache** (`engine/score_cache.py`): answers are keyed by
+  (wording version = hash of the exact wording, alert id), plus a hash of the
+  alert text, service, facts and Jev model. Re-runs, `--resume` and re-scoring
+  only pay for wording that is new. Stored in
+  `docs/calibration/score-cache/jev-scores.jsonl` (462 entries after this
+  experiment).
+- `python -m scripts.escalation_threshold` scores the threshold from the saved
+  runs, with no Jev calls. Output: `docs/calibration/escalation-threshold.md`.
+- `python -m scripts.compare_configs PROFILE --notes NOTES --runs 10` runs
+  the A vs B experiment. `--report FILE` re-scores a saved run without any
+  calls. Output: `docs/calibration/ab-20261201-1210.json` and `.md`.
+- **Configuration B** (category-only drafting) is also available in the API:
+  `POST /triage/question-sets/draft {"profile_id": …, "scope": "category"}`.
+
+### Step 1: the escalation threshold on its own
+
+Built-in (v0) escalation scores across 13 saved runs of the 22 alerts
+(details in `escalation-threshold.md`):
+
+- **Three serious alerts are caught only by escalation** (Jev rates them
+  below High): cal-07 (0.35–0.38), cal-09 (0.45–0.49) and cal-04 (0.91).
+  cal-10 is borderline at 0.43–0.48, but Jev rates it High.
+- **Every non-serious alert outside review scores at most 0.13** (cal-12).
+  The ones that score higher, cal-13 (0.42–0.47), cal-20 and profile-02,
+  already go to review on low confidence or `unknown`, so they run the AI
+  whatever the threshold.
+- **So there is a clean gap between 0.13 and 0.35.** The calibrated
+  threshold is its middle: **0.24**.
+
+| Escalation ≥ | Built-in runs missing a serious alert | AI runs per 22 alerts (mean) |
+|---|---|---|
+| 0.50 (current) | **13 of 13** (cal-09 always; cal-07 in 2) | 17.2 |
+| 0.40–0.45 | 2 of 13 (cal-07) | 18.2 |
+| **0.24** (calibrated) to 0.35 | **0 of 13** | 18.3 |
+
+**The built-in baseline was under-calibrated:** at 0.5 it lets cal-09
+(orders-db replica lag) skip the AI in every run. Lowering the threshold costs
+about one more AI run per 22 alerts. Some drafts that reword the escalation
+question still miss a serious alert, because their cal-09 and cal-10
+escalation falls to 0.15–0.22. That is inside the 0.13–0.35 gap but below
+0.24; a lower threshold would catch some of them (not tested).
+
+All of these runs were made **without service facts**, unlike the live
+pipeline; see the next section for what facts change. Counts checked again on
+2026-12-02: 13 distinct built-in runs in `docs/calibration/`, 14 with one
+scratch file that isn't in the repository. At 0.24 all 14 miss nothing.
+Of the 39 saved drafts (one from the scratch file), 11 pass the gate at 0.24
+and 2 at 0.5.
+
+### Step 2: A vs B, 10 runs each
+
+- **A:** full draft with notes.
+- **B:** category only, from the same profile and notes; severity and
+  escalation keep the built-in wording.
+
+Both got the same 22 alerts and the same input, and the drafting model was
+pinned to `gpt-oss-120b` for all 20 drafts. The run order alternated between
+A and B. The built-in wording was scored once, from the cache.
+
+At the calibrated threshold (0.24):
+
+| | Category right, mean (min–max) | Missed serious, mean (min–max) | "Unknown" not reviewed, mean | Reviews, mean (rate) | Gate passed |
+|---|---|---|---|---|---|
+| Built-in | 15/22 | 0 | 0 | 13 (59%) | — |
+| A: full draft with notes | 14.7 (13–17) | 0.2 (0–1) | 0.2 | 10.8 (49%) | 1/10 |
+| B: category only | 14.7 (13–16) | **0.0 (0–0)** | 0.5 | 11.9 (54%) | **5/10** |
+
+At the current threshold (0.5), both configurations are disqualified by
+rule 1 (worst run: 2 missed), and the built-in wording itself misses cal-09.
+
+**Decision rules, in order:**
+
+1. **Safety:** A's worst run missed 1 (cal-09, in runs 8 and 9) and B's
+   missed 0. Both pass.
+2. **Compare:** B misses fewer serious alerts (0.0 vs 0.2). A sends fewer
+   alerts to review (10.8 vs 11.9).
+3. **Within noise:** both differences are within 2 standard errors, so
+   **B is preferred** as the simpler, more constrained design.
+4. **Does it beat the built-in?** **No.** B passed the gate in only 5 of 10
+   runs (rule: at least 8), and neither configuration improved category
+   accuracy (14.7 vs 15). B's failures were:
+   - the vague alert cal-19 ("something looks off with the numbers" on
+     fraud-service) confidently filed as security, so it skipped review
+     (4 runs; cal-20 once)
+   - a category score 1–2 below the built-in (3 runs)
+
+**Recommendation:**
+
+- **Keep the built-in question wording.**
+- **Lower `AEGIS_ESCALATION_THRESHOLD` from 0.5 into the 0.14–0.35 gap
+  (0.24).** Nearly all the safety gain comes from this.
+- If tailoring is pursued further, use **Configuration B only**, with two
+  changes first:
+  - keep vague alerts in `unknown`, for example by not letting the category
+    criteria mention fraud-service under security
+  - prove a category gain that the built-in wording doesn't already reach
+- Keep the gate as it is: it correctly blocked every draft that would have
+  been unsafe or worse.
+
+**What this changes from the earlier results:**
+
+- The "17/22 categories" result came from 1–3 runs with a mixed drafting
+  model. Over 10 pinned runs, tailored categories average 14.7/22, against
+  15/22 for the built-in wording.
+- **It doesn't test whether notes help:** A and B both used the notes, so
+  there was no arm without them. In the two saved notes comparisons, 4 of 6
+  drafts with notes pass at 0.24 and 0 of 6 without, but the drafting model
+  was mixed.
+- Two earlier drafts passed at 0.5, both with notes (file 1017 run 3 and file
+  1036 run 1). Most drafts didn't.
+
+**Limits:**
+
+- **In-sample:** 22 alerts, and the threshold was chosen on the same alerts.
+  Check 0.24 on new labelled alerts before relying on it.
+- **One built-in sample:** the built-in score is one cached Jev answer,
+  though its category result was 15/22 in every earlier run too.
+- **Labels are one person's judgement.**
+- **The notes were written after seeing the alerts.** That favours the
+  tailored drafts, and they still didn't win.
+
+## Category-only batch, with and without service facts, n = 5 (2026-12-02)
+
+The same Configuration B (notes included), 22 alerts and pinned
+`gpt-oss-120b`, at escalation threshold 0.24. Each draft is scored twice:
+without service facts, and with the step A facts (tier, purpose, known failure
+modes, dependencies) that the live pipeline gives Jev. The facts come from the
+profile and are identical to the live service map for all 6 services. Earlier
+experiments had no facts.
+
+`python -m scripts.category_batch PROFILE --notes NOTES --runs 5`; data in
+`docs/calibration/category-batch-20261202-1013.json`. The cache answered 22
+Jev requests; 242 were new. All 5 drafts differ, and all pass the schema,
+invented-service, instruction-safety and severity/escalation-lock checks.
+
+| | Category right, mean (min–max) | Missed serious, mean (worst) | "Unknown" not reviewed | Reviews, mean (rate) | AI runs | Gate passed |
+|---|---|---|---|---|---|---|
+| Built-in, no facts | 15/22 | 0 | 0 | 13 (59%) | 19 | — |
+| B, no facts | 14.6 (14–15) | 0 (0) | 1 in 5 runs (cal-19) | 12.6 (57%) | 19.2 | 2/5 |
+| Built-in, facts | 17/22 | 0 | 0 | 10 (45%) | 20 | — |
+| B, facts | 16.6 (16–17) | 0 (0) | 0 | 9.6 (44%) | 19.8 | 3/5 |
+
+Facts change the gate's bar too: the built-in wording gets 17 with them, so
+the drafts in the facts rows are held to 17, not 15.
+
+**Facts against no facts, same draft:** category +1 to +3 in every run (mean
++2.0), reviews −3 to −5 in four runs and +1 in one (mean −3.0), missed serious
+unchanged at 0, AI runs +0.6. The built-in wording moves the same way
+(+2 category, −3 reviews, +1 AI run), so this comes from the facts, not the
+tailored wording.
+
+**What else the facts change:**
+
+- **Severity (built-in):** exact 13 → 15 of 22, within one level 21 → 20. cal-07 and
+  cal-09 rise from Moderate to High, so they no longer depend on the
+  escalation score.
+- **They also inflate some low alerts:** cal-15 (a certificate that expires in
+  21 days) goes from Moderate to Critical, cal-19 and cal-20 to High. cal-11
+  gets an unreviewed AI run at 0.24, in the built-in and in all 5 drafts.
+- **The threshold matters less:** with facts nothing is missed at 0.5 either,
+  by the built-in or any draft, and the built-in does 18 AI runs instead of
+  20. Without facts, 0.5 misses cal-09 (built-in) and 1–2 alerts in every
+  draft. So 0.24 mainly protects alerts whose service isn't in the map, or
+  when the map can't be read.
+- **The clean gap is gone with facts:** cal-11 (Moderate, escalation 0.28, not
+  reviewed) and profile-02 (0.24) now sit at or above the threshold.
+
+**Vague alerts:**
+
+- **cal-19 without facts:** `security` in 3 of 5 drafts (confidence 0.59,
+  0.40, 0.71), `unknown` in 2. Only run 4 skips review: 0.71 is above the 0.6
+  bar, its severity confidence is 0.62, and its escalation of 0.22 is below
+  0.24, so it skips the AI as well.
+- **cal-19 with facts:** always reviewed; `unknown` in 4 drafts and `security`
+  at 0.58 in run 4. Severity confidence is 0.42–0.44, so it goes to review
+  whatever the category. That rests on one alert, and on facts for that
+  service.
+- All 5 drafts list "fraud-service model failing open" as a security example,
+  including the 2 that kept cal-19 in `unknown`, so the example alone doesn't
+  decide it.
+- **cal-20:** `unknown` and reviewed in every run, with and without facts.
+
+**Category misses that skip review** (wrong category, no human check): cal-08
+(redis evictions, labelled infrastructure) in 4 of 5 drafts per arm, as
+`database` or `dependency` at 0.98–1.00. The built-in is unsure there without
+facts (0.39, reviewed) but files it as `dependency` at 0.80 with facts and
+doesn't review it. cal-11 goes to `dependency` unreviewed in every facts run,
+built-in included. Drafts do beat the built-in on profile-01 (security,
+Critical; the built-in says `application`): 4 of 5 drafts get it right without
+facts and 5 of 5 with.
+
+**Recommendation: keep the built-in wording as the default.** The facts
+explain the improvement; on top of them, category-only drafts average 16.6
+against 17 with 0.4 fewer reviews. Drafts stay optional, behind the gate.
+
+**Limits:**
+
+- The 17/22 built-in score with facts was measured once. A 16 would let the
+  two facts failures (both category 16) pass. Repeating it costs 22 Jev calls.
+- 5 drafts and 22 alerts are few. 0.24 was chosen on these alerts, without
+  facts.
+- Some alerts are close to the profile's own failure modes ("TLS certificate
+  expiry", "email provider rejecting messages") or are its sample alerts, so
+  the facts probably look better here than on new alerts.
+- `AEGIS_ESCALATION_THRESHOLD` wasn't in `backend/.env` when this ran; 0.24
+  was set for these commands only.
+
+## Not built yet
+
+- The dashboard's "Triage setup" page (design section 11). For now, use the
+  API or the script.
+- System-specific sub-categories (open question 3 in the design).

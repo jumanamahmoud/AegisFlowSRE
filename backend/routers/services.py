@@ -87,6 +87,8 @@ class ServiceResponse(BaseModel):
     name: str
     type: str
     tier: Optional[str] = None
+    purpose: Optional[str] = None
+    known_failure_modes: list[str] = []
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
     retired_at: Optional[str] = None
