@@ -4,15 +4,19 @@ backend/engine/system_profile.py
 The system profile an administrator uploads to tailor triage
 (docs/tailored-triage-design.md, section 6).
 
-A short, curated YAML or JSON file: the services, what they do, how they
-depend on each other, how they fail and what matters to the business. It is
-parsed **deterministically** against a strict schema:
+A short, curated YAML or JSON file (required): the services, what they do,
+how they depend on each other, how they fail and what matters to the
+business. It is parsed **deterministically** against a strict schema:
 
 * at most ``MAX_PROFILE_BYTES``
 * unknown keys are rejected everywhere, so a typo can't be silently ignored
 * every text field and list has a maximum size
 
-The free text inside is untrusted data. It never reaches thresholds, roles,
+Optionally, a **Markdown notes** file goes with it: free-form text the team
+already has (architecture notes, runbooks, past incidents). It is checked by
+``parse_notes`` and attached as ``SystemProfile.notes`` (``attach_notes``).
+
+All free text is untrusted data. It never reaches thresholds, roles,
 approvals or actions (the schema has no fields for them), and it is redacted
 like alert text before any AI sees it (``profile_for_prompt``).
 """
@@ -26,10 +30,11 @@ from typing import Annotated, Literal, Optional
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
 
-from engine.prompt_safety import detect_injection, sanitize_alert
-from engine.question_sets import CATEGORY_IDS
+from engine.prompt_safety import detect_injection, sanitize_alert, sanitize_document
+from engine.question_sets import CATEGORY_IDS, service_like_ids
 
 MAX_PROFILE_BYTES = 64 * 1024
+MAX_NOTES_CHARS = 40_000
 
 ServiceId = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[a-z0-9][a-z0-9._-]{0,99}$")]
 ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
@@ -85,6 +90,10 @@ class SystemProfile(_Strict):
     services: list[ProfileService] = Field(min_length=1, max_length=200)
     escalation_hints: list[ShortText] = Field(default_factory=list, max_length=20)
     sample_alerts: list[ProfileSampleAlert] = Field(default_factory=list, max_length=100)
+    #: The optional Markdown notes file, attached with ``attach_notes`` (never
+    #: part of the YAML/JSON file itself).
+    notes: Optional[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1,
+                                                     max_length=MAX_NOTES_CHARS)]] = None
 
     @model_validator(mode="after")
     def _unique_services(self) -> "SystemProfile":
@@ -96,10 +105,13 @@ class SystemProfile(_Strict):
         return self
 
     def known_ids(self) -> set[str]:
-        """Every service and external-system id the profile mentions."""
+        """Every service and external-system id the profile mentions,
+        including service-like ids written in the notes ("orders-db")."""
         ids = {s.id for s in self.services}
         for s in self.services:
             ids.update(d.target for d in s.depends_on)
+        if self.notes:
+            ids |= service_like_ids(self.notes)
         return ids
 
     def summary(self) -> dict:
@@ -108,6 +120,7 @@ class SystemProfile(_Strict):
             "services": len(self.services),
             "dependencies": sum(len(s.depends_on) for s in self.services),
             "sample_alerts": len(self.sample_alerts),
+            "notes_chars": len(self.notes or ""),
         }
 
 
@@ -132,7 +145,8 @@ def parse_profile(content: str | bytes, filename: str | None = None) -> tuple[Sy
     """Parse and validate a profile. Returns ``(profile, sha256 of the file)``.
 
     JSON when the file name ends in .json, YAML for .yaml/.yml, otherwise
-    JSON is tried first, then YAML (JSON is valid YAML anyway).
+    JSON is tried first, then YAML (JSON is valid YAML anyway). Markdown is
+    not a profile: it goes in the separate notes file (``parse_notes``).
     """
     raw = content.encode("utf-8") if isinstance(content, str) else content
     if len(raw) > MAX_PROFILE_BYTES:
@@ -143,6 +157,8 @@ def parse_profile(content: str | bytes, filename: str | None = None) -> tuple[Sy
     text = raw.decode("utf-8", errors="strict") if raw else ""
 
     name = (filename or "").lower()
+    if name.endswith(_NOTES_SUFFIXES):
+        raise ProfileError(["the profile must be YAML or JSON; upload Markdown as the optional notes file"])
     try:
         if name.endswith(".json"):
             data = json.loads(text)
@@ -158,10 +174,39 @@ def parse_profile(content: str | bytes, filename: str | None = None) -> tuple[Sy
 
     if not isinstance(data, dict):
         raise ProfileError(["the file must contain one object (a mapping) at the top level"])
+    if data.get("notes") is not None:
+        raise ProfileError(["notes: put free-form notes in a separate Markdown file, not in the profile"])
     try:
         return SystemProfile.model_validate(data), sha256
     except ValidationError as exc:
         raise ProfileError(_format_errors(exc)) from None
+
+
+_NOTES_SUFFIXES = (".md", ".markdown")
+MAX_NOTES_BYTES = 64 * 1024
+
+
+def parse_notes(content: str | bytes, filename: str | None = None) -> tuple[str, str]:
+    """Check an optional Markdown notes file. Returns ``(text, sha256 of the file)``."""
+    if filename and not filename.lower().endswith(_NOTES_SUFFIXES + (".txt",)):
+        raise ProfileError(["notes must be a Markdown file (.md)"])
+    raw = content.encode("utf-8") if isinstance(content, str) else content
+    if len(raw) > MAX_NOTES_BYTES:
+        raise ProfileError([f"notes file is {len(raw)} bytes; the limit is {MAX_NOTES_BYTES}"])
+    try:
+        text = raw.decode("utf-8").lstrip("\ufeff").strip()
+    except UnicodeDecodeError:
+        raise ProfileError(["notes must be UTF-8 text"]) from None
+    if not text:
+        raise ProfileError(["notes file is empty"])
+    if len(text) > MAX_NOTES_CHARS:
+        raise ProfileError([f"notes are {len(text)} characters; the limit is {MAX_NOTES_CHARS}"])
+    return text, hashlib.sha256(raw).hexdigest()
+
+
+def attach_notes(profile: SystemProfile, notes: str | None) -> SystemProfile:
+    """The profile with ``notes`` (from ``parse_notes``) attached, or removed if None."""
+    return profile.model_copy(update={"notes": notes})
 
 
 def _clean_strings(value):
@@ -176,11 +221,14 @@ def _clean_strings(value):
 
 
 def profile_for_prompt(profile: SystemProfile) -> str:
-    """The profile as compact JSON for an LLM prompt, with sensitive values
-    removed. Sample alerts are left out: they are for calibration, and the
-    draft must not be tuned to them."""
-    data = profile.model_dump(exclude={"sample_alerts"}, exclude_none=True)
-    return json.dumps(_clean_strings(data), ensure_ascii=False, separators=(",", ":"))
+    """The profile for an LLM prompt, with sensitive values removed: compact
+    JSON, then the Markdown notes (if any) as written. Sample alerts are left
+    out: they are for calibration, and the draft must not be tuned to them."""
+    data = profile.model_dump(exclude={"sample_alerts", "notes"}, exclude_none=True)
+    out = json.dumps(_clean_strings(data), ensure_ascii=False, separators=(",", ":"))
+    if profile.notes:
+        out += "\n\nNotes from the team (Markdown):\n" + sanitize_document(profile.notes, MAX_NOTES_CHARS)
+    return out
 
 
 def injection_warnings(profile: SystemProfile) -> list[str]:

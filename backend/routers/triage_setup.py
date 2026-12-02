@@ -29,7 +29,7 @@ import json
 import logging
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from pydantic import BaseModel, Field
@@ -56,10 +56,13 @@ from engine.question_sets import (
     validate_spec,
 )
 from engine.system_profile import (
+    MAX_NOTES_BYTES,
     MAX_PROFILE_BYTES,
     ProfileError,
     SystemProfile,
+    attach_notes,
     injection_warnings,
+    parse_notes,
     parse_profile,
 )
 from engine.triage_policy import TriagePolicy
@@ -94,11 +97,12 @@ def get_service_graph():
         return None
 
 
-Drafter = Callable[[SystemProfile, QuestionSet, set[str]], Draft]
+# drafter(profile, base, known service ids, scope) -> Draft
+Drafter = Callable[[SystemProfile, QuestionSet, set[str], str], Draft]
 
 
 def get_drafter() -> Drafter:
-    return lambda profile, base, known: draft_question_set(profile, base, known)
+    return lambda profile, base, known, scope="full": draft_question_set(profile, base, known, scope=scope)
 
 
 def get_classifier() -> Callable[..., dict]:
@@ -120,11 +124,18 @@ class ProfileUploadRequest(BaseModel):
     content: str = Field(min_length=1, max_length=MAX_PROFILE_BYTES,
                          description="The profile file's text (YAML or JSON)")
     filename: Optional[str] = Field(default=None, max_length=200)
+    notes: Optional[str] = Field(default=None, max_length=MAX_NOTES_BYTES,
+                                 description="Optional: a Markdown notes file's text (architecture, runbooks, "
+                                             "past incidents), given to the AI with the profile")
+    notes_filename: Optional[str] = Field(default=None, max_length=200)
     import_services: bool = Field(default=False, description="Also add/update its services in the service map")
 
 
 class DraftRequest(BaseModel):
     profile_id: str
+    scope: Literal["full", "category"] = Field(
+        default="full", description="full: reword all three questions. category: reword only the category "
+                                    "question; severity and escalation stay as in the active version")
 
 
 class ManualDraftRequest(BaseModel):
@@ -229,16 +240,27 @@ def upload_profile(
     graph=Depends(get_service_graph),
     user: Principal = Depends(admin),
 ) -> dict:
+    errors: list[str] = []
+    profile = notes = notes_sha256 = None
     try:
         profile, sha256 = parse_profile(payload.content, payload.filename)
     except ProfileError as exc:
-        raise _problem(status.HTTP_422_UNPROCESSABLE_ENTITY, "The profile isn't valid", exc.errors)
+        errors += exc.errors
+    if payload.notes is not None:
+        try:
+            notes, notes_sha256 = parse_notes(payload.notes, payload.notes_filename)
+        except ProfileError as exc:
+            errors += [e if e.startswith("notes") else f"notes: {e}" for e in exc.errors]
+    if errors:
+        raise _problem(status.HTTP_422_UNPROCESSABLE_ENTITY, "The profile isn't valid", errors)
+    profile = attach_notes(profile, notes)
 
     store = QuestionSetStore(sb)
     row = store.save_profile(profile.model_dump(mode="json", exclude_none=True), sha256, payload.filename, user.actor)
     warnings = injection_warnings(profile)
     _audit(sb, AuditEventType.TRIAGE_PROFILE_UPLOADED,
            {"profile_id": row["id"], "sha256": sha256, "filename": payload.filename, **profile.summary(),
+            "notes_sha256": notes_sha256, "notes_filename": payload.notes_filename if notes else None,
             "warnings": len(warnings)}, user.actor)
 
     report = None
@@ -346,7 +368,7 @@ def draft_from_profile(
     _, profile = _load_profile(store, payload.profile_id)
     base = store.active_question_set()
     try:
-        draft = drafter(profile, base, _known_ids(None, graph))
+        draft = drafter(profile, base, _known_ids(None, graph), payload.scope)
     except DraftError as exc:
         code = status.HTTP_422_UNPROCESSABLE_ENTITY if exc.errors else status.HTTP_503_SERVICE_UNAVAILABLE
         raise _problem(code, str(exc), exc.errors or None)
@@ -357,7 +379,7 @@ def draft_from_profile(
                              based_on=base.version, drafted_by_model=draft.model, warnings=warnings)
     _audit(sb, AuditEventType.QUESTION_SET_DRAFTED, {
         "version": row["version"], "based_on_version": base.version, "by": "ai", "model": draft.model,
-        "attempts": draft.attempts, "profile_id": payload.profile_id,
+        "attempts": draft.attempts, "profile_id": payload.profile_id, "scope": payload.scope,
     }, user.actor)
     return {**_version_summary(row, base.version), "questions": row["questions"],
             "changes_from_active": diff_specs(base.spec, row["questions"]), "warnings": warnings}

@@ -114,14 +114,24 @@ _SERVICE_LIKE = re.compile(
 _UNKNOWN_MEANING = re.compile(r"determin|unclear|not enough|insufficient|can.?t tell|ambiguous", re.I)
 
 
+def normalize_dashes(text: str) -> str:
+    """Look-alike dashes inside words ("payment‑db" with U+2011) become "-".
+    The " – " between a severity name and its meaning is left alone."""
+    return re.sub(r"(?<=\w)[‐-–−﹣－](?=\w)", "-", text)
+
+
+def service_like_ids(text: str) -> set[str]:
+    """Every token in ``text`` that looks like a service id ("orders-db")."""
+    return {m.group(0) for m in _SERVICE_LIKE.finditer(normalize_dashes(text))}
+
+
 def _text(errors: list[str], path: str, value, limit: int) -> str | None:
     if not isinstance(value, str) or not value.strip():
         errors.append(f"{path}: must be non-empty text")
         return None
-    # Models often write ids with look-alike dashes ("payment‑db" with U+2011),
-    # which would slip past the service check: use a plain "-" inside words.
-    # The " – " between a severity name and its meaning is left alone.
-    value = re.sub(r"(?<=\w)[‐-–−﹣－](?=\w)", "-", value.strip())
+    # Models often write ids with look-alike dashes, which would slip past
+    # the service check: use a plain "-" inside words.
+    value = normalize_dashes(value.strip())
     if len(value) > limit:
         errors.append(f"{path}: longer than {limit} characters")
     return value
@@ -207,7 +217,7 @@ def validate_spec(spec, known_service_ids: Iterable[str] | None = None) -> dict:
     if known_service_ids is not None:
         known = {s.lower() for s in known_service_ids}
         for path, value in texts:
-            unknown_ids = sorted({m.group(0) for m in _SERVICE_LIKE.finditer(value)} - known)
+            unknown_ids = sorted(service_like_ids(value) - known)
             if unknown_ids:
                 errors.append(f"{path}: mentions services not in this system: {', '.join(unknown_ids)}")
 

@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from engine import question_sets as qs
-from engine.calibration import Metrics, compare_question_sets, gate_check
+from engine.calibration import JevUnavailableError, Metrics, compare_question_sets, gate_check
 from engine.question_sets import (
     BUILTIN,
     BUILTIN_SPEC,
@@ -280,3 +280,72 @@ class TestGate:
         # Alerts are sanitized exactly as in the live pipeline.
         assert all("hunter2" not in alert for alert, *_ in seen)
         assert all(facts == {"tier": "critical"} for _, _, facts, _ in seen)
+
+
+class TestCalibrationWhenJevFails:
+    """Seen live: one Jev timeout used to stop the whole calibration."""
+
+    SAMPLES = [
+        {"id": "a", "service_id": "payment-service", "alert": "pool exhausted",
+         "expected_category": "database", "expected_severity": 3},
+        {"id": "b", "service_id": "notification-service", "alert": "emails slow",
+         "expected_category": "dependency", "expected_severity": 1},
+    ]
+
+    @staticmethod
+    def _answer(alert):
+        sev = 3 if "pool" in alert else 1
+        return {"incident_category": "database" if sev == 3 else "dependency", "severity_score": sev,
+                "escalation_noul": 0.9 if sev == 3 else 0.1, "category_confidence": 0.9,
+                "severity_confidence": 0.9}
+
+    def test_a_timeout_is_tried_again(self):
+        calls, pauses = [], []
+
+        def classify(alert, service_id, facts=None, question_set=None):
+            calls.append(alert)
+            if len(calls) == 1:
+                raise TimeoutError("Request timed out (timeout=10.0).")
+            return self._answer(alert)
+
+        result = compare_question_sets(self.SAMPLES, QuestionSet(7, BUILTIN_SPEC), BUILTIN, TriagePolicy(),
+                                       classify, sleep=pauses.append)
+        assert result["failed_samples"] == {}
+        assert result["gate"]["passed"] is True
+        assert len(calls) == 5 and len(pauses) == 1
+
+    def test_a_sample_that_keeps_failing_fails_the_gate(self):
+        def classify(alert, service_id, facts=None, question_set=None):
+            if "emails" in alert and question_set.version == 7:
+                raise TimeoutError("Request timed out (timeout=10.0).")
+            return self._answer(alert)
+
+        result = compare_question_sets(self.SAMPLES, QuestionSet(7, BUILTIN_SPEC), BUILTIN, TriagePolicy(),
+                                       classify, sleep=lambda s: None)
+        assert list(result["failed_samples"]) == ["b"]
+        assert "TimeoutError" in result["failed_samples"]["b"]
+        # Left out of both versions, so they're still compared on the same alerts.
+        assert result["candidate"]["metrics"]["total"] == result["baseline"]["metrics"]["total"] == 1
+        assert not result["gate"]["passed"]
+        assert "1 of 2 alerts couldn't be classified" in result["gate"]["failures"][0]
+
+    def test_jev_down_for_everything(self):
+        def classify(*a, **kw):
+            raise ConnectionError("down")
+
+        with pytest.raises(JevUnavailableError, match="every alert.*down"):
+            compare_question_sets(self.SAMPLES, QuestionSet(7, BUILTIN_SPEC), BUILTIN, TriagePolicy(),
+                                  classify, sleep=lambda s: None)
+
+    def test_stops_early_when_jev_keeps_failing(self):
+        calls = []
+
+        def classify(alert, *a, **kw):
+            calls.append(alert)
+            raise TimeoutError("timed out")
+
+        samples = [{**self.SAMPLES[1], "id": f"s{i}"} for i in range(10)]
+        with pytest.raises(JevUnavailableError, match="3 alerts in a row"):
+            compare_question_sets(samples, QuestionSet(7, BUILTIN_SPEC), BUILTIN, TriagePolicy(),
+                                  classify, sleep=lambda s: None)
+        assert len(calls) == 3 * 2  # 3 alerts, 2 tries each

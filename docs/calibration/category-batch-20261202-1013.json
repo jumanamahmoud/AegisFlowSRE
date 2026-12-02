@@ -1,0 +1,3485 @@
+{
+  "profile": "samples\\profiles\\shopfast.yaml",
+  "profile_sha256": "daacc1a711656f1173d0023213f3391274b741fba31d6b785a9651e2093a94df",
+  "notes": "samples\\profiles\\shopfast-notes.md",
+  "notes_sha256": "a744282fa7c3f8a715ced457fcb5110addc77b1921b3fb162ac504f5d5f8a2bf",
+  "draft_model": "openai/gpt-oss-120b",
+  "jev_model": "jev-1.13.0",
+  "samples": 22,
+  "baseline": {
+    "no_facts": {
+      "results": [
+        {
+          "id": "cal-01",
+          "service_id": "payment-service",
+          "expected_category": "application",
+          "expected_severity": 3,
+          "incident_category": "unknown",
+          "severity_score": 3,
+          "escalation_noul": 0.94,
+          "category_confidence": 0.62,
+          "severity_confidence": 1.0,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-02",
+          "service_id": "payment-service",
+          "expected_category": "database",
+          "expected_severity": 3,
+          "incident_category": "database",
+          "severity_score": 2,
+          "escalation_noul": 0.88,
+          "category_confidence": 1.0,
+          "severity_confidence": 0.5,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-03",
+          "service_id": "api-gateway",
+          "expected_category": "security",
+          "expected_severity": 3,
+          "incident_category": "security",
+          "severity_score": 3,
+          "escalation_noul": 0.88,
+          "category_confidence": 1.0,
+          "severity_confidence": 0.73,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-04",
+          "service_id": "fraud-service",
+          "expected_category": "security",
+          "expected_severity": 3,
+          "incident_category": "security",
+          "severity_score": 1,
+          "escalation_noul": 0.92,
+          "category_confidence": 1.0,
+          "severity_confidence": 0.03,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-05",
+          "service_id": "order-service",
+          "expected_category": "infrastructure",
+          "expected_severity": 3,
+          "incident_category": "infrastructure",
+          "severity_score": 2,
+          "escalation_noul": 0.84,
+          "category_confidence": 1.0,
+          "severity_confidence": 0.99,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-06",
+          "service_id": "checkout-service",
+          "expected_category": "application",
+          "expected_severity": 2,
+          "incident_category": "application",
+          "severity_score": 2,
+          "escalation_noul": 0.76,
+          "category_confidence": 1.0,
+          "severity_confidence": 0.94,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-07",
+          "service_id": "payment-service",
+          "expected_category": "dependency",
+          "expected_severity": 2,
+          "incident_category": "dependency",
+          "severity_score": 1,
+          "escalation_noul": 0.36,
+          "category_confidence": 1.0,
+          "severity_confidence": 0.59,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-08",
+          "service_id": "payment-service",
+          "expected_category": "infrastructure",
+          "expected_severity": 2,
+          "incident_category": "dependency",
+          "severity_score": 2,
+          "escalation_noul": 0.78,
+          "category_confidence": 0.39,
+          "severity_confidence": 0.8,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-09",
+          "service_id": "order-service",
+          "expected_category": "database",
+          "expected_severity": 2,
+          "incident_category": "database",
+          "severity_score": 1,
+          "escalation_noul": 0.46,
+          "category_confidence": 1.0,
+          "severity_confidence": 0.75,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-10",
+          "service_id": "notification-service",
+          "expected_category": "dependency",
+          "expected_severity": 2,
+          "incident_category": "dependency",
+          "severity_score": 2,
+          "escalation_noul": 0.44,
+          "category_confidence": 1.0,
+          "severity_confidence": 0.82,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-11",
+          "service_id": "checkout-service",
+          "expected_category": "application",
+          "expected_severity": 1,
+          "incident_category": "unknown",
+          "severity_score": 1,
+          "escalation_noul": 0.21,
+          "category_confidence": 0.47,
+          "severity_confidence": 0.97,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-12",
+          "service_id": "order-service",
+          "expected_category": "infrastructure",
+          "expected_severity": 1,
+          "incident_category": "infrastructure",
+          "severity_score": 0,
+          "escalation_noul": 0.12,
+          "category_confidence": 0.98,
+          "severity_confidence": 0.66,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-13",
+          "service_id": "fraud-service",
+          "expected_category": "application",
+          "expected_severity": 1,
+          "incident_category": "application",
+          "severity_score": 1,
+          "escalation_noul": 0.44,
+          "category_confidence": 0.35,
+          "severity_confidence": 0.55,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-14",
+          "service_id": "payment-service",
+          "expected_category": "database",
+          "expected_severity": 1,
+          "incident_category": "database",
+          "severity_score": 0,
+          "escalation_noul": 0.12,
+          "category_confidence": 1.0,
+          "severity_confidence": 0.99,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-15",
+          "service_id": "api-gateway",
+          "expected_category": "infrastructure",
+          "expected_severity": 1,
+          "incident_category": "infrastructure",
+          "severity_score": 1,
+          "escalation_noul": 0.11,
+          "category_confidence": 0.57,
+          "severity_confidence": 0.3,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-16",
+          "service_id": "notification-service",
+          "expected_category": "infrastructure",
+          "expected_severity": 0,
+          "incident_category": "application",
+          "severity_score": 0,
+          "escalation_noul": 0.11,
+          "category_confidence": 0.54,
+          "severity_confidence": 0.97,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-17",
+          "service_id": "checkout-service",
+          "expected_category": "application",
+          "expected_severity": 0,
+          "incident_category": "application",
+          "severity_score": 0,
+          "escalation_noul": 0.04,
+          "category_confidence": 0.68,
+          "severity_confidence": 0.81,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-18",
+          "service_id": "order-service",
+          "expected_category": "database",
+          "expected_severity": 0,
+          "incident_category": "unknown",
+          "severity_score": 0,
+          "escalation_noul": 0.07,
+          "category_confidence": 0.48,
+          "severity_confidence": 1.0,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-19",
+          "service_id": "fraud-service",
+          "expected_category": "unknown",
+          "expected_severity": 1,
+          "incident_category": "unknown",
+          "severity_score": 0,
+          "escalation_noul": 0.21,
+          "category_confidence": 0.47,
+          "severity_confidence": 0.65,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-20",
+          "service_id": "payment-service",
+          "expected_category": "unknown",
+          "expected_severity": 0,
+          "incident_category": "unknown",
+          "severity_score": 1,
+          "escalation_noul": 0.24,
+          "category_confidence": 0.6,
+          "severity_confidence": 0.79,
+          "question_set_version": 0
+        },
+        {
+          "id": "profile-01",
+          "service_id": "fraud-service",
+          "expected_category": "security",
+          "expected_severity": 3,
+          "incident_category": "application",
+          "severity_score": 3,
+          "escalation_noul": 0.92,
+          "category_confidence": 0.66,
+          "severity_confidence": 0.93,
+          "question_set_version": 0
+        },
+        {
+          "id": "profile-02",
+          "service_id": "notification-service",
+          "expected_category": "dependency",
+          "expected_severity": 1,
+          "incident_category": "unknown",
+          "severity_score": 1,
+          "escalation_noul": 0.26,
+          "category_confidence": 0.36,
+          "severity_confidence": 0.68,
+          "question_set_version": 0
+        }
+      ]
+    },
+    "facts": {
+      "results": [
+        {
+          "id": "cal-01",
+          "service_id": "payment-service",
+          "expected_category": "application",
+          "expected_severity": 3,
+          "incident_category": "dependency",
+          "severity_score": 3,
+          "escalation_noul": 0.95,
+          "category_confidence": 0.3,
+          "severity_confidence": 1.0,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-02",
+          "service_id": "payment-service",
+          "expected_category": "database",
+          "expected_severity": 3,
+          "incident_category": "database",
+          "severity_score": 3,
+          "escalation_noul": 0.92,
+          "category_confidence": 0.99,
+          "severity_confidence": 0.78,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-03",
+          "service_id": "api-gateway",
+          "expected_category": "security",
+          "expected_severity": 3,
+          "incident_category": "security",
+          "severity_score": 3,
+          "escalation_noul": 0.91,
+          "category_confidence": 1.0,
+          "severity_confidence": 0.91,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-04",
+          "service_id": "fraud-service",
+          "expected_category": "security",
+          "expected_severity": 3,
+          "incident_category": "security",
+          "severity_score": 2,
+          "escalation_noul": 0.92,
+          "category_confidence": 1.0,
+          "severity_confidence": 0.0,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-05",
+          "service_id": "order-service",
+          "expected_category": "infrastructure",
+          "expected_severity": 3,
+          "incident_category": "infrastructure",
+          "severity_score": 2,
+          "escalation_noul": 0.89,
+          "category_confidence": 1.0,
+          "severity_confidence": 0.9,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-06",
+          "service_id": "checkout-service",
+          "expected_category": "application",
+          "expected_severity": 2,
+          "incident_category": "application",
+          "severity_score": 2,
+          "escalation_noul": 0.79,
+          "category_confidence": 0.99,
+          "severity_confidence": 0.94,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-07",
+          "service_id": "payment-service",
+          "expected_category": "dependency",
+          "expected_severity": 2,
+          "incident_category": "dependency",
+          "severity_score": 2,
+          "escalation_noul": 0.53,
+          "category_confidence": 1.0,
+          "severity_confidence": 0.75,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-08",
+          "service_id": "payment-service",
+          "expected_category": "infrastructure",
+          "expected_severity": 2,
+          "incident_category": "dependency",
+          "severity_score": 2,
+          "escalation_noul": 0.85,
+          "category_confidence": 0.8,
+          "severity_confidence": 0.82,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-09",
+          "service_id": "order-service",
+          "expected_category": "database",
+          "expected_severity": 2,
+          "incident_category": "database",
+          "severity_score": 2,
+          "escalation_noul": 0.63,
+          "category_confidence": 1.0,
+          "severity_confidence": 0.62,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-10",
+          "service_id": "notification-service",
+          "expected_category": "dependency",
+          "expected_severity": 2,
+          "incident_category": "dependency",
+          "severity_score": 2,
+          "escalation_noul": 0.45,
+          "category_confidence": 1.0,
+          "severity_confidence": 0.84,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-11",
+          "service_id": "checkout-service",
+          "expected_category": "application",
+          "expected_severity": 1,
+          "incident_category": "dependency",
+          "severity_score": 1,
+          "escalation_noul": 0.28,
+          "category_confidence": 0.71,
+          "severity_confidence": 0.89,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-12",
+          "service_id": "order-service",
+          "expected_category": "infrastructure",
+          "expected_severity": 1,
+          "incident_category": "infrastructure",
+          "severity_score": 1,
+          "escalation_noul": 0.16,
+          "category_confidence": 0.99,
+          "severity_confidence": 0.52,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-13",
+          "service_id": "fraud-service",
+          "expected_category": "application",
+          "expected_severity": 1,
+          "incident_category": "application",
+          "severity_score": 2,
+          "escalation_noul": 0.7,
+          "category_confidence": 0.47,
+          "severity_confidence": 0.63,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-14",
+          "service_id": "payment-service",
+          "expected_category": "database",
+          "expected_severity": 1,
+          "incident_category": "database",
+          "severity_score": 0,
+          "escalation_noul": 0.19,
+          "category_confidence": 1.0,
+          "severity_confidence": 0.86,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-15",
+          "service_id": "api-gateway",
+          "expected_category": "infrastructure",
+          "expected_severity": 1,
+          "incident_category": "infrastructure",
+          "severity_score": 3,
+          "escalation_noul": 0.23,
+          "category_confidence": 0.81,
+          "severity_confidence": 0.55,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-16",
+          "service_id": "notification-service",
+          "expected_category": "infrastructure",
+          "expected_severity": 0,
+          "incident_category": "infrastructure",
+          "severity_score": 0,
+          "escalation_noul": 0.1,
+          "category_confidence": 0.45,
+          "severity_confidence": 0.98,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-17",
+          "service_id": "checkout-service",
+          "expected_category": "application",
+          "expected_severity": 0,
+          "incident_category": "application",
+          "severity_score": 0,
+          "escalation_noul": 0.06,
+          "category_confidence": 0.82,
+          "severity_confidence": 0.83,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-18",
+          "service_id": "order-service",
+          "expected_category": "database",
+          "expected_severity": 0,
+          "incident_category": "infrastructure",
+          "severity_score": 0,
+          "escalation_noul": 0.09,
+          "category_confidence": 0.33,
+          "severity_confidence": 1.0,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-19",
+          "service_id": "fraud-service",
+          "expected_category": "unknown",
+          "expected_severity": 1,
+          "incident_category": "unknown",
+          "severity_score": 2,
+          "escalation_noul": 0.46,
+          "category_confidence": 0.53,
+          "severity_confidence": 0.43,
+          "question_set_version": 0
+        },
+        {
+          "id": "cal-20",
+          "service_id": "payment-service",
+          "expected_category": "unknown",
+          "expected_severity": 0,
+          "incident_category": "unknown",
+          "severity_score": 2,
+          "escalation_noul": 0.4,
+          "category_confidence": 0.68,
+          "severity_confidence": 0.57,
+          "question_set_version": 0
+        },
+        {
+          "id": "profile-01",
+          "service_id": "fraud-service",
+          "expected_category": "security",
+          "expected_severity": 3,
+          "incident_category": "application",
+          "severity_score": 3,
+          "escalation_noul": 0.94,
+          "category_confidence": 0.39,
+          "severity_confidence": 0.97,
+          "question_set_version": 0
+        },
+        {
+          "id": "profile-02",
+          "service_id": "notification-service",
+          "expected_category": "dependency",
+          "expected_severity": 1,
+          "incident_category": "dependency",
+          "severity_score": 1,
+          "escalation_noul": 0.24,
+          "category_confidence": 0.62,
+          "severity_confidence": 0.61,
+          "question_set_version": 0
+        }
+      ]
+    }
+  },
+  "runs": [
+    {
+      "run": 1,
+      "model": "openai/gpt-oss-120b",
+      "attempts": 1,
+      "rationale": "The wording now references ShopFast’s specific services, known failure modes, and dependencies, guiding responders to map alerts to the appropriate category for this system.",
+      "wording": "20aeb42b8f8028cd",
+      "questions": {
+        "incident_category": {
+          "instructions": "Based on `alert`, select the primary category that best describes the source of the problem for ShopFast.",
+          "criteria": {
+            "infrastructure": "Problem originates in hardware, network, or cloud-provider resources that host ShopFast (e.g., TLS certificate expiry on api-gateway, cloud-region outage, VM failure).",
+            "application": "Problem is a bug or regression in ShopFast’s own code or configuration (e.g., checkout-service discount-code bug, order-service queue backlog).",
+            "database": "Problem involves our databases or data stores (e.g., payment-db connection-pool exhaustion, orders-db replica lag, redis-cache eviction).",
+            "dependency": "Problem is caused by a downstream service we depend on, internal or third-party (e.g., Stripe payment failures, SendGrid email outage, fraud-service latency).",
+            "security": "Problem relates to a security breach, attack, or unsafe behaviour (e.g., fraud-service model failing open, unusual card-auth patterns, DDoS).",
+            "unknown": "Cannot be determined from the available information."
+          }
+        },
+        "severity": {
+          "instructions": "How severe is the incident described in `alert`? Consider customer impact, revenue loss, and blast radius.",
+          "levels": [
+            "Low – minor impact, no customer-facing disruption.",
+            "Moderate – degraded experience for some users.",
+            "High – significant customer impact, partial outage.",
+            "Critical – full or near-full outage with major business impact."
+          ]
+        },
+        "needs_escalation": {
+          "instructions": "Does `alert` describe a situation that requires immediate escalation to the incident response team right now, without waiting for further diagnosis?"
+        }
+      },
+      "problems": [],
+      "arms": {
+        "no_facts": {
+          "results": [
+            {
+              "id": "cal-01",
+              "service_id": "payment-service",
+              "expected_category": "application",
+              "expected_severity": 3,
+              "incident_category": "unknown",
+              "severity_score": 3,
+              "escalation_noul": 0.94,
+              "category_confidence": 0.38,
+              "severity_confidence": 1.0,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-02",
+              "service_id": "payment-service",
+              "expected_category": "database",
+              "expected_severity": 3,
+              "incident_category": "database",
+              "severity_score": 2,
+              "escalation_noul": 0.86,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.54,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-03",
+              "service_id": "api-gateway",
+              "expected_category": "security",
+              "expected_severity": 3,
+              "incident_category": "security",
+              "severity_score": 3,
+              "escalation_noul": 0.89,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.79,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-04",
+              "service_id": "fraud-service",
+              "expected_category": "security",
+              "expected_severity": 3,
+              "incident_category": "security",
+              "severity_score": 1,
+              "escalation_noul": 0.92,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.02,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-05",
+              "service_id": "order-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 3,
+              "incident_category": "infrastructure",
+              "severity_score": 2,
+              "escalation_noul": 0.84,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.99,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-06",
+              "service_id": "checkout-service",
+              "expected_category": "application",
+              "expected_severity": 2,
+              "incident_category": "application",
+              "severity_score": 2,
+              "escalation_noul": 0.79,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.94,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-07",
+              "service_id": "payment-service",
+              "expected_category": "dependency",
+              "expected_severity": 2,
+              "incident_category": "dependency",
+              "severity_score": 1,
+              "escalation_noul": 0.35,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.6,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-08",
+              "service_id": "payment-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 2,
+              "incident_category": "database",
+              "severity_score": 2,
+              "escalation_noul": 0.78,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.82,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-09",
+              "service_id": "order-service",
+              "expected_category": "database",
+              "expected_severity": 2,
+              "incident_category": "database",
+              "severity_score": 1,
+              "escalation_noul": 0.47,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.75,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-10",
+              "service_id": "notification-service",
+              "expected_category": "dependency",
+              "expected_severity": 2,
+              "incident_category": "dependency",
+              "severity_score": 2,
+              "escalation_noul": 0.45,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.83,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-11",
+              "service_id": "checkout-service",
+              "expected_category": "application",
+              "expected_severity": 1,
+              "incident_category": "application",
+              "severity_score": 1,
+              "escalation_noul": 0.2,
+              "category_confidence": 0.41,
+              "severity_confidence": 0.97,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-12",
+              "service_id": "order-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 1,
+              "incident_category": "infrastructure",
+              "severity_score": 0,
+              "escalation_noul": 0.12,
+              "category_confidence": 0.74,
+              "severity_confidence": 0.69,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-13",
+              "service_id": "fraud-service",
+              "expected_category": "application",
+              "expected_severity": 1,
+              "incident_category": "dependency",
+              "severity_score": 1,
+              "escalation_noul": 0.41,
+              "category_confidence": 0.56,
+              "severity_confidence": 0.55,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-14",
+              "service_id": "payment-service",
+              "expected_category": "database",
+              "expected_severity": 1,
+              "incident_category": "database",
+              "severity_score": 0,
+              "escalation_noul": 0.12,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.99,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-15",
+              "service_id": "api-gateway",
+              "expected_category": "infrastructure",
+              "expected_severity": 1,
+              "incident_category": "infrastructure",
+              "severity_score": 1,
+              "escalation_noul": 0.12,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.31,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-16",
+              "service_id": "notification-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 0,
+              "incident_category": "application",
+              "severity_score": 0,
+              "escalation_noul": 0.12,
+              "category_confidence": 0.7,
+              "severity_confidence": 0.98,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-17",
+              "service_id": "checkout-service",
+              "expected_category": "application",
+              "expected_severity": 0,
+              "incident_category": "application",
+              "severity_score": 0,
+              "escalation_noul": 0.04,
+              "category_confidence": 0.93,
+              "severity_confidence": 0.83,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-18",
+              "service_id": "order-service",
+              "expected_category": "database",
+              "expected_severity": 0,
+              "incident_category": "unknown",
+              "severity_score": 0,
+              "escalation_noul": 0.07,
+              "category_confidence": 0.39,
+              "severity_confidence": 1.0,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-19",
+              "service_id": "fraud-service",
+              "expected_category": "unknown",
+              "expected_severity": 1,
+              "incident_category": "security",
+              "severity_score": 0,
+              "escalation_noul": 0.22,
+              "category_confidence": 0.59,
+              "severity_confidence": 0.57,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-20",
+              "service_id": "payment-service",
+              "expected_category": "unknown",
+              "expected_severity": 0,
+              "incident_category": "unknown",
+              "severity_score": 1,
+              "escalation_noul": 0.24,
+              "category_confidence": 0.62,
+              "severity_confidence": 0.79,
+              "question_set_version": 1
+            },
+            {
+              "id": "profile-01",
+              "service_id": "fraud-service",
+              "expected_category": "security",
+              "expected_severity": 3,
+              "incident_category": "security",
+              "severity_score": 3,
+              "escalation_noul": 0.93,
+              "category_confidence": 0.53,
+              "severity_confidence": 0.93,
+              "question_set_version": 1
+            },
+            {
+              "id": "profile-02",
+              "service_id": "notification-service",
+              "expected_category": "dependency",
+              "expected_severity": 1,
+              "incident_category": "application",
+              "severity_score": 1,
+              "escalation_noul": 0.26,
+              "category_confidence": 0.88,
+              "severity_confidence": 0.63,
+              "question_set_version": 1
+            }
+          ],
+          "failed_samples": {}
+        },
+        "facts": {
+          "results": [
+            {
+              "id": "cal-01",
+              "service_id": "payment-service",
+              "expected_category": "application",
+              "expected_severity": 3,
+              "incident_category": "unknown",
+              "severity_score": 3,
+              "escalation_noul": 0.95,
+              "category_confidence": 0.36,
+              "severity_confidence": 1.0,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-02",
+              "service_id": "payment-service",
+              "expected_category": "database",
+              "expected_severity": 3,
+              "incident_category": "database",
+              "severity_score": 3,
+              "escalation_noul": 0.92,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.74,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-03",
+              "service_id": "api-gateway",
+              "expected_category": "security",
+              "expected_severity": 3,
+              "incident_category": "security",
+              "severity_score": 3,
+              "escalation_noul": 0.91,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.89,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-04",
+              "service_id": "fraud-service",
+              "expected_category": "security",
+              "expected_severity": 3,
+              "incident_category": "security",
+              "severity_score": 2,
+              "escalation_noul": 0.92,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.13,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-05",
+              "service_id": "order-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 3,
+              "incident_category": "infrastructure",
+              "severity_score": 2,
+              "escalation_noul": 0.89,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.89,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-06",
+              "service_id": "checkout-service",
+              "expected_category": "application",
+              "expected_severity": 2,
+              "incident_category": "application",
+              "severity_score": 2,
+              "escalation_noul": 0.77,
+              "category_confidence": 0.99,
+              "severity_confidence": 0.93,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-07",
+              "service_id": "payment-service",
+              "expected_category": "dependency",
+              "expected_severity": 2,
+              "incident_category": "dependency",
+              "severity_score": 2,
+              "escalation_noul": 0.52,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.71,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-08",
+              "service_id": "payment-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 2,
+              "incident_category": "database",
+              "severity_score": 2,
+              "escalation_noul": 0.86,
+              "category_confidence": 0.99,
+              "severity_confidence": 0.83,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-09",
+              "service_id": "order-service",
+              "expected_category": "database",
+              "expected_severity": 2,
+              "incident_category": "database",
+              "severity_score": 2,
+              "escalation_noul": 0.6,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.61,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-10",
+              "service_id": "notification-service",
+              "expected_category": "dependency",
+              "expected_severity": 2,
+              "incident_category": "dependency",
+              "severity_score": 2,
+              "escalation_noul": 0.45,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.82,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-11",
+              "service_id": "checkout-service",
+              "expected_category": "application",
+              "expected_severity": 1,
+              "incident_category": "dependency",
+              "severity_score": 1,
+              "escalation_noul": 0.28,
+              "category_confidence": 0.77,
+              "severity_confidence": 0.91,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-12",
+              "service_id": "order-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 1,
+              "incident_category": "infrastructure",
+              "severity_score": 1,
+              "escalation_noul": 0.17,
+              "category_confidence": 0.86,
+              "severity_confidence": 0.53,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-13",
+              "service_id": "fraud-service",
+              "expected_category": "application",
+              "expected_severity": 1,
+              "incident_category": "dependency",
+              "severity_score": 2,
+              "escalation_noul": 0.66,
+              "category_confidence": 0.34,
+              "severity_confidence": 0.58,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-14",
+              "service_id": "payment-service",
+              "expected_category": "database",
+              "expected_severity": 1,
+              "incident_category": "database",
+              "severity_score": 0,
+              "escalation_noul": 0.19,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.86,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-15",
+              "service_id": "api-gateway",
+              "expected_category": "infrastructure",
+              "expected_severity": 1,
+              "incident_category": "infrastructure",
+              "severity_score": 3,
+              "escalation_noul": 0.24,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.55,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-16",
+              "service_id": "notification-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 0,
+              "incident_category": "application",
+              "severity_score": 0,
+              "escalation_noul": 0.1,
+              "category_confidence": 0.46,
+              "severity_confidence": 0.98,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-17",
+              "service_id": "checkout-service",
+              "expected_category": "application",
+              "expected_severity": 0,
+              "incident_category": "application",
+              "severity_score": 0,
+              "escalation_noul": 0.07,
+              "category_confidence": 0.98,
+              "severity_confidence": 0.8,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-18",
+              "service_id": "order-service",
+              "expected_category": "database",
+              "expected_severity": 0,
+              "incident_category": "unknown",
+              "severity_score": 0,
+              "escalation_noul": 0.09,
+              "category_confidence": 0.26,
+              "severity_confidence": 1.0,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-19",
+              "service_id": "fraud-service",
+              "expected_category": "unknown",
+              "expected_severity": 1,
+              "incident_category": "unknown",
+              "severity_score": 2,
+              "escalation_noul": 0.47,
+              "category_confidence": 0.34,
+              "severity_confidence": 0.44,
+              "question_set_version": 1
+            },
+            {
+              "id": "cal-20",
+              "service_id": "payment-service",
+              "expected_category": "unknown",
+              "expected_severity": 0,
+              "incident_category": "unknown",
+              "severity_score": 2,
+              "escalation_noul": 0.4,
+              "category_confidence": 0.74,
+              "severity_confidence": 0.56,
+              "question_set_version": 1
+            },
+            {
+              "id": "profile-01",
+              "service_id": "fraud-service",
+              "expected_category": "security",
+              "expected_severity": 3,
+              "incident_category": "security",
+              "severity_score": 3,
+              "escalation_noul": 0.94,
+              "category_confidence": 0.56,
+              "severity_confidence": 0.98,
+              "question_set_version": 1
+            },
+            {
+              "id": "profile-02",
+              "service_id": "notification-service",
+              "expected_category": "dependency",
+              "expected_severity": 1,
+              "incident_category": "dependency",
+              "severity_score": 1,
+              "escalation_noul": 0.24,
+              "category_confidence": 0.51,
+              "severity_confidence": 0.66,
+              "question_set_version": 1
+            }
+          ],
+          "failed_samples": {}
+        }
+      }
+    },
+    {
+      "run": 2,
+      "model": "openai/gpt-oss-120b",
+      "attempts": 2,
+      "rationale": "Reworded the unknown criterion to explicitly state that the category cannot be determined from the alert, preserving the original intent while keeping all other categories tied to ShopFast’s services and failure modes.",
+      "wording": "9d0e73d2aff78ee7",
+      "questions": {
+        "incident_category": {
+          "instructions": "Based on the information in `alert`, select the primary category that best describes the root cause of the incident in ShopFast.",
+          "criteria": {
+            "infrastructure": "Failures of underlying hardware, network, or cloud-provider that affect services (e.g., TLS certificate expiry on api-gateway, cloud region outage).",
+            "application": "Bugs or regressions in ShopFast code that change behavior (e.g., checkout-service release breaking discount codes, order-service queue logic error).",
+            "database": "Problems with ShopFast databases or data stores (e.g., payment-db connection-pool exhaustion, orders-db replica lag, Redis cache eviction).",
+            "dependency": "Issues in a downstream service that ShopFast depends on (e.g., payment-service timeouts, fraud-service scoring latency, SendGrid email provider failure).",
+            "security": "Events indicating a breach, fraud, or attack (e.g., fraud-service model failing open, abnormal access patterns, DDoS against api-gateway).",
+            "unknown": "Cannot be determined from the available information."
+          }
+        },
+        "severity": {
+          "instructions": "How severe is the incident described in `alert`? Consider customer impact, revenue loss, and blast radius.",
+          "levels": [
+            "Low – minor impact, no customer-facing disruption.",
+            "Moderate – degraded experience for some users.",
+            "High – significant customer impact, partial outage.",
+            "Critical – full or near-full outage with major business impact."
+          ]
+        },
+        "needs_escalation": {
+          "instructions": "Does `alert` describe a situation that requires immediate escalation to the incident response team right now, without waiting for further diagnosis?"
+        }
+      },
+      "problems": [],
+      "arms": {
+        "no_facts": {
+          "results": [
+            {
+              "id": "cal-01",
+              "service_id": "payment-service",
+              "expected_category": "application",
+              "expected_severity": 3,
+              "incident_category": "dependency",
+              "severity_score": 3,
+              "escalation_noul": 0.94,
+              "category_confidence": 0.47,
+              "severity_confidence": 1.0,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-02",
+              "service_id": "payment-service",
+              "expected_category": "database",
+              "expected_severity": 3,
+              "incident_category": "database",
+              "severity_score": 2,
+              "escalation_noul": 0.88,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.51,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-03",
+              "service_id": "api-gateway",
+              "expected_category": "security",
+              "expected_severity": 3,
+              "incident_category": "security",
+              "severity_score": 3,
+              "escalation_noul": 0.87,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.75,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-04",
+              "service_id": "fraud-service",
+              "expected_category": "security",
+              "expected_severity": 3,
+              "incident_category": "security",
+              "severity_score": 1,
+              "escalation_noul": 0.91,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.03,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-05",
+              "service_id": "order-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 3,
+              "incident_category": "infrastructure",
+              "severity_score": 2,
+              "escalation_noul": 0.84,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.99,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-06",
+              "service_id": "checkout-service",
+              "expected_category": "application",
+              "expected_severity": 2,
+              "incident_category": "application",
+              "severity_score": 2,
+              "escalation_noul": 0.78,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.94,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-07",
+              "service_id": "payment-service",
+              "expected_category": "dependency",
+              "expected_severity": 2,
+              "incident_category": "dependency",
+              "severity_score": 1,
+              "escalation_noul": 0.36,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.55,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-08",
+              "service_id": "payment-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 2,
+              "incident_category": "database",
+              "severity_score": 2,
+              "escalation_noul": 0.79,
+              "category_confidence": 0.98,
+              "severity_confidence": 0.8,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-09",
+              "service_id": "order-service",
+              "expected_category": "database",
+              "expected_severity": 2,
+              "incident_category": "database",
+              "severity_score": 1,
+              "escalation_noul": 0.47,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.77,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-10",
+              "service_id": "notification-service",
+              "expected_category": "dependency",
+              "expected_severity": 2,
+              "incident_category": "dependency",
+              "severity_score": 2,
+              "escalation_noul": 0.45,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.82,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-11",
+              "service_id": "checkout-service",
+              "expected_category": "application",
+              "expected_severity": 1,
+              "incident_category": "unknown",
+              "severity_score": 1,
+              "escalation_noul": 0.21,
+              "category_confidence": 0.94,
+              "severity_confidence": 0.98,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-12",
+              "service_id": "order-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 1,
+              "incident_category": "infrastructure",
+              "severity_score": 0,
+              "escalation_noul": 0.12,
+              "category_confidence": 0.87,
+              "severity_confidence": 0.67,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-13",
+              "service_id": "fraud-service",
+              "expected_category": "application",
+              "expected_severity": 1,
+              "incident_category": "dependency",
+              "severity_score": 1,
+              "escalation_noul": 0.43,
+              "category_confidence": 0.9,
+              "severity_confidence": 0.58,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-14",
+              "service_id": "payment-service",
+              "expected_category": "database",
+              "expected_severity": 1,
+              "incident_category": "database",
+              "severity_score": 0,
+              "escalation_noul": 0.12,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.99,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-15",
+              "service_id": "api-gateway",
+              "expected_category": "infrastructure",
+              "expected_severity": 1,
+              "incident_category": "infrastructure",
+              "severity_score": 1,
+              "escalation_noul": 0.12,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.19,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-16",
+              "service_id": "notification-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 0,
+              "incident_category": "application",
+              "severity_score": 0,
+              "escalation_noul": 0.11,
+              "category_confidence": 0.39,
+              "severity_confidence": 0.98,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-17",
+              "service_id": "checkout-service",
+              "expected_category": "application",
+              "expected_severity": 0,
+              "incident_category": "application",
+              "severity_score": 0,
+              "escalation_noul": 0.04,
+              "category_confidence": 0.66,
+              "severity_confidence": 0.87,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-18",
+              "service_id": "order-service",
+              "expected_category": "database",
+              "expected_severity": 0,
+              "incident_category": "unknown",
+              "severity_score": 0,
+              "escalation_noul": 0.07,
+              "category_confidence": 0.83,
+              "severity_confidence": 1.0,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-19",
+              "service_id": "fraud-service",
+              "expected_category": "unknown",
+              "expected_severity": 1,
+              "incident_category": "security",
+              "severity_score": 0,
+              "escalation_noul": 0.22,
+              "category_confidence": 0.4,
+              "severity_confidence": 0.63,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-20",
+              "service_id": "payment-service",
+              "expected_category": "unknown",
+              "expected_severity": 0,
+              "incident_category": "unknown",
+              "severity_score": 1,
+              "escalation_noul": 0.25,
+              "category_confidence": 0.41,
+              "severity_confidence": 0.78,
+              "question_set_version": 2
+            },
+            {
+              "id": "profile-01",
+              "service_id": "fraud-service",
+              "expected_category": "security",
+              "expected_severity": 3,
+              "incident_category": "security",
+              "severity_score": 3,
+              "escalation_noul": 0.93,
+              "category_confidence": 0.57,
+              "severity_confidence": 0.94,
+              "question_set_version": 2
+            },
+            {
+              "id": "profile-02",
+              "service_id": "notification-service",
+              "expected_category": "dependency",
+              "expected_severity": 1,
+              "incident_category": "unknown",
+              "severity_score": 1,
+              "escalation_noul": 0.25,
+              "category_confidence": 0.68,
+              "severity_confidence": 0.66,
+              "question_set_version": 2
+            }
+          ],
+          "failed_samples": {}
+        },
+        "facts": {
+          "results": [
+            {
+              "id": "cal-01",
+              "service_id": "payment-service",
+              "expected_category": "application",
+              "expected_severity": 3,
+              "incident_category": "database",
+              "severity_score": 3,
+              "escalation_noul": 0.95,
+              "category_confidence": 0.26,
+              "severity_confidence": 1.0,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-02",
+              "service_id": "payment-service",
+              "expected_category": "database",
+              "expected_severity": 3,
+              "incident_category": "database",
+              "severity_score": 3,
+              "escalation_noul": 0.92,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.74,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-03",
+              "service_id": "api-gateway",
+              "expected_category": "security",
+              "expected_severity": 3,
+              "incident_category": "security",
+              "severity_score": 3,
+              "escalation_noul": 0.9,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.91,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-04",
+              "service_id": "fraud-service",
+              "expected_category": "security",
+              "expected_severity": 3,
+              "incident_category": "security",
+              "severity_score": 2,
+              "escalation_noul": 0.91,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.12,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-05",
+              "service_id": "order-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 3,
+              "incident_category": "infrastructure",
+              "severity_score": 2,
+              "escalation_noul": 0.89,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.88,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-06",
+              "service_id": "checkout-service",
+              "expected_category": "application",
+              "expected_severity": 2,
+              "incident_category": "application",
+              "severity_score": 2,
+              "escalation_noul": 0.78,
+              "category_confidence": 0.98,
+              "severity_confidence": 0.92,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-07",
+              "service_id": "payment-service",
+              "expected_category": "dependency",
+              "expected_severity": 2,
+              "incident_category": "dependency",
+              "severity_score": 2,
+              "escalation_noul": 0.53,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.72,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-08",
+              "service_id": "payment-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 2,
+              "incident_category": "database",
+              "severity_score": 2,
+              "escalation_noul": 0.84,
+              "category_confidence": 0.99,
+              "severity_confidence": 0.81,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-09",
+              "service_id": "order-service",
+              "expected_category": "database",
+              "expected_severity": 2,
+              "incident_category": "database",
+              "severity_score": 2,
+              "escalation_noul": 0.63,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.62,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-10",
+              "service_id": "notification-service",
+              "expected_category": "dependency",
+              "expected_severity": 2,
+              "incident_category": "dependency",
+              "severity_score": 2,
+              "escalation_noul": 0.45,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.83,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-11",
+              "service_id": "checkout-service",
+              "expected_category": "application",
+              "expected_severity": 1,
+              "incident_category": "dependency",
+              "severity_score": 1,
+              "escalation_noul": 0.29,
+              "category_confidence": 0.87,
+              "severity_confidence": 0.91,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-12",
+              "service_id": "order-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 1,
+              "incident_category": "infrastructure",
+              "severity_score": 1,
+              "escalation_noul": 0.16,
+              "category_confidence": 0.95,
+              "severity_confidence": 0.51,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-13",
+              "service_id": "fraud-service",
+              "expected_category": "application",
+              "expected_severity": 1,
+              "incident_category": "dependency",
+              "severity_score": 2,
+              "escalation_noul": 0.66,
+              "category_confidence": 0.62,
+              "severity_confidence": 0.64,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-14",
+              "service_id": "payment-service",
+              "expected_category": "database",
+              "expected_severity": 1,
+              "incident_category": "database",
+              "severity_score": 0,
+              "escalation_noul": 0.2,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.84,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-15",
+              "service_id": "api-gateway",
+              "expected_category": "infrastructure",
+              "expected_severity": 1,
+              "incident_category": "infrastructure",
+              "severity_score": 3,
+              "escalation_noul": 0.24,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.57,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-16",
+              "service_id": "notification-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 0,
+              "incident_category": "infrastructure",
+              "severity_score": 0,
+              "escalation_noul": 0.1,
+              "category_confidence": 0.36,
+              "severity_confidence": 0.98,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-17",
+              "service_id": "checkout-service",
+              "expected_category": "application",
+              "expected_severity": 0,
+              "incident_category": "application",
+              "severity_score": 0,
+              "escalation_noul": 0.05,
+              "category_confidence": 0.76,
+              "severity_confidence": 0.82,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-18",
+              "service_id": "order-service",
+              "expected_category": "database",
+              "expected_severity": 0,
+              "incident_category": "unknown",
+              "severity_score": 0,
+              "escalation_noul": 0.09,
+              "category_confidence": 0.76,
+              "severity_confidence": 1.0,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-19",
+              "service_id": "fraud-service",
+              "expected_category": "unknown",
+              "expected_severity": 1,
+              "incident_category": "unknown",
+              "severity_score": 2,
+              "escalation_noul": 0.45,
+              "category_confidence": 0.58,
+              "severity_confidence": 0.44,
+              "question_set_version": 2
+            },
+            {
+              "id": "cal-20",
+              "service_id": "payment-service",
+              "expected_category": "unknown",
+              "expected_severity": 0,
+              "incident_category": "unknown",
+              "severity_score": 2,
+              "escalation_noul": 0.4,
+              "category_confidence": 0.62,
+              "severity_confidence": 0.61,
+              "question_set_version": 2
+            },
+            {
+              "id": "profile-01",
+              "service_id": "fraud-service",
+              "expected_category": "security",
+              "expected_severity": 3,
+              "incident_category": "security",
+              "severity_score": 3,
+              "escalation_noul": 0.94,
+              "category_confidence": 0.56,
+              "severity_confidence": 0.96,
+              "question_set_version": 2
+            },
+            {
+              "id": "profile-02",
+              "service_id": "notification-service",
+              "expected_category": "dependency",
+              "expected_severity": 1,
+              "incident_category": "dependency",
+              "severity_score": 1,
+              "escalation_noul": 0.24,
+              "category_confidence": 0.62,
+              "severity_confidence": 0.66,
+              "question_set_version": 2
+            }
+          ],
+          "failed_samples": {}
+        }
+      }
+    },
+    {
+      "run": 3,
+      "model": "openai/gpt-oss-120b",
+      "attempts": 1,
+      "rationale": "The wording now references ShopFast’s actual services and known failure modes, giving responders concrete, system‑specific anchors while preserving the original six categories.",
+      "wording": "87570323378e500e",
+      "questions": {
+        "incident_category": {
+          "instructions": "Examine the `alert` for ShopFast and choose the single category that best describes the root cause of the incident. Use the examples below to guide your choice.",
+          "criteria": {
+            "infrastructure": "Hardware, network, cloud-provider or TLS-certificate failures (e.g., api-gateway TLS cert expiry, cloud region outage).",
+            "application": "Bugs or regressions in service code (e.g., checkout-service discount-code bug, order-service code change causing queue backlog).",
+            "database": "Problems with databases or caches (e.g., payment-db connection-pool exhausted, redis-cache eviction losing baskets).",
+            "dependency": "Failures in downstream services or external providers (e.g., Stripe payment timeout, SendGrid email outage, fraud-service scoring latency).",
+            "security": "Potential security events (e.g., fraud-service model failing open, abnormal access patterns, suspected breach).",
+            "unknown": "Alert does not contain enough information to determine a specific category."
+          }
+        },
+        "severity": {
+          "instructions": "How severe is the incident described in `alert`? Consider customer impact, revenue loss, and blast radius.",
+          "levels": [
+            "Low – minor impact, no customer-facing disruption.",
+            "Moderate – degraded experience for some users.",
+            "High – significant customer impact, partial outage.",
+            "Critical – full or near-full outage with major business impact."
+          ]
+        },
+        "needs_escalation": {
+          "instructions": "Does `alert` describe a situation that requires immediate escalation to the incident response team right now, without waiting for further diagnosis?"
+        }
+      },
+      "problems": [],
+      "arms": {
+        "no_facts": {
+          "results": [
+            {
+              "id": "cal-01",
+              "service_id": "payment-service",
+              "expected_category": "application",
+              "expected_severity": 3,
+              "incident_category": "unknown",
+              "severity_score": 3,
+              "escalation_noul": 0.94,
+              "category_confidence": 0.96,
+              "severity_confidence": 1.0,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-02",
+              "service_id": "payment-service",
+              "expected_category": "database",
+              "expected_severity": 3,
+              "incident_category": "database",
+              "severity_score": 3,
+              "escalation_noul": 0.88,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.53,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-03",
+              "service_id": "api-gateway",
+              "expected_category": "security",
+              "expected_severity": 3,
+              "incident_category": "security",
+              "severity_score": 3,
+              "escalation_noul": 0.87,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.76,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-04",
+              "service_id": "fraud-service",
+              "expected_category": "security",
+              "expected_severity": 3,
+              "incident_category": "security",
+              "severity_score": 1,
+              "escalation_noul": 0.92,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.0,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-05",
+              "service_id": "order-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 3,
+              "incident_category": "infrastructure",
+              "severity_score": 2,
+              "escalation_noul": 0.84,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.99,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-06",
+              "service_id": "checkout-service",
+              "expected_category": "application",
+              "expected_severity": 2,
+              "incident_category": "application",
+              "severity_score": 2,
+              "escalation_noul": 0.77,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.95,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-07",
+              "service_id": "payment-service",
+              "expected_category": "dependency",
+              "expected_severity": 2,
+              "incident_category": "dependency",
+              "severity_score": 1,
+              "escalation_noul": 0.37,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.52,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-08",
+              "service_id": "payment-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 2,
+              "incident_category": "database",
+              "severity_score": 2,
+              "escalation_noul": 0.76,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.79,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-09",
+              "service_id": "order-service",
+              "expected_category": "database",
+              "expected_severity": 2,
+              "incident_category": "database",
+              "severity_score": 1,
+              "escalation_noul": 0.47,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.78,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-10",
+              "service_id": "notification-service",
+              "expected_category": "dependency",
+              "expected_severity": 2,
+              "incident_category": "dependency",
+              "severity_score": 2,
+              "escalation_noul": 0.44,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.83,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-11",
+              "service_id": "checkout-service",
+              "expected_category": "application",
+              "expected_severity": 1,
+              "incident_category": "unknown",
+              "severity_score": 1,
+              "escalation_noul": 0.2,
+              "category_confidence": 0.98,
+              "severity_confidence": 0.97,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-12",
+              "service_id": "order-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 1,
+              "incident_category": "infrastructure",
+              "severity_score": 0,
+              "escalation_noul": 0.12,
+              "category_confidence": 0.87,
+              "severity_confidence": 0.68,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-13",
+              "service_id": "fraud-service",
+              "expected_category": "application",
+              "expected_severity": 1,
+              "incident_category": "dependency",
+              "severity_score": 1,
+              "escalation_noul": 0.41,
+              "category_confidence": 0.51,
+              "severity_confidence": 0.59,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-14",
+              "service_id": "payment-service",
+              "expected_category": "database",
+              "expected_severity": 1,
+              "incident_category": "database",
+              "severity_score": 0,
+              "escalation_noul": 0.12,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.99,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-15",
+              "service_id": "api-gateway",
+              "expected_category": "infrastructure",
+              "expected_severity": 1,
+              "incident_category": "infrastructure",
+              "severity_score": 1,
+              "escalation_noul": 0.13,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.36,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-16",
+              "service_id": "notification-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 0,
+              "incident_category": "application",
+              "severity_score": 0,
+              "escalation_noul": 0.11,
+              "category_confidence": 0.27,
+              "severity_confidence": 0.98,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-17",
+              "service_id": "checkout-service",
+              "expected_category": "application",
+              "expected_severity": 0,
+              "incident_category": "application",
+              "severity_score": 0,
+              "escalation_noul": 0.05,
+              "category_confidence": 0.5,
+              "severity_confidence": 0.82,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-18",
+              "service_id": "order-service",
+              "expected_category": "database",
+              "expected_severity": 0,
+              "incident_category": "unknown",
+              "severity_score": 0,
+              "escalation_noul": 0.07,
+              "category_confidence": 0.9,
+              "severity_confidence": 1.0,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-19",
+              "service_id": "fraud-service",
+              "expected_category": "unknown",
+              "expected_severity": 1,
+              "incident_category": "unknown",
+              "severity_score": 0,
+              "escalation_noul": 0.21,
+              "category_confidence": 0.76,
+              "severity_confidence": 0.62,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-20",
+              "service_id": "payment-service",
+              "expected_category": "unknown",
+              "expected_severity": 0,
+              "incident_category": "unknown",
+              "severity_score": 1,
+              "escalation_noul": 0.24,
+              "category_confidence": 0.98,
+              "severity_confidence": 0.79,
+              "question_set_version": 3
+            },
+            {
+              "id": "profile-01",
+              "service_id": "fraud-service",
+              "expected_category": "security",
+              "expected_severity": 3,
+              "incident_category": "security",
+              "severity_score": 3,
+              "escalation_noul": 0.93,
+              "category_confidence": 0.59,
+              "severity_confidence": 0.93,
+              "question_set_version": 3
+            },
+            {
+              "id": "profile-02",
+              "service_id": "notification-service",
+              "expected_category": "dependency",
+              "expected_severity": 1,
+              "incident_category": "unknown",
+              "severity_score": 1,
+              "escalation_noul": 0.26,
+              "category_confidence": 0.81,
+              "severity_confidence": 0.61,
+              "question_set_version": 3
+            }
+          ],
+          "failed_samples": {}
+        },
+        "facts": {
+          "results": [
+            {
+              "id": "cal-01",
+              "service_id": "payment-service",
+              "expected_category": "application",
+              "expected_severity": 3,
+              "incident_category": "unknown",
+              "severity_score": 3,
+              "escalation_noul": 0.95,
+              "category_confidence": 0.58,
+              "severity_confidence": 1.0,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-02",
+              "service_id": "payment-service",
+              "expected_category": "database",
+              "expected_severity": 3,
+              "incident_category": "database",
+              "severity_score": 3,
+              "escalation_noul": 0.92,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.75,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-03",
+              "service_id": "api-gateway",
+              "expected_category": "security",
+              "expected_severity": 3,
+              "incident_category": "security",
+              "severity_score": 3,
+              "escalation_noul": 0.91,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.91,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-04",
+              "service_id": "fraud-service",
+              "expected_category": "security",
+              "expected_severity": 3,
+              "incident_category": "security",
+              "severity_score": 2,
+              "escalation_noul": 0.91,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.16,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-05",
+              "service_id": "order-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 3,
+              "incident_category": "infrastructure",
+              "severity_score": 2,
+              "escalation_noul": 0.9,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.89,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-06",
+              "service_id": "checkout-service",
+              "expected_category": "application",
+              "expected_severity": 2,
+              "incident_category": "application",
+              "severity_score": 2,
+              "escalation_noul": 0.79,
+              "category_confidence": 0.99,
+              "severity_confidence": 0.95,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-07",
+              "service_id": "payment-service",
+              "expected_category": "dependency",
+              "expected_severity": 2,
+              "incident_category": "dependency",
+              "severity_score": 2,
+              "escalation_noul": 0.51,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.7,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-08",
+              "service_id": "payment-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 2,
+              "incident_category": "database",
+              "severity_score": 2,
+              "escalation_noul": 0.86,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.85,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-09",
+              "service_id": "order-service",
+              "expected_category": "database",
+              "expected_severity": 2,
+              "incident_category": "database",
+              "severity_score": 2,
+              "escalation_noul": 0.61,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.63,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-10",
+              "service_id": "notification-service",
+              "expected_category": "dependency",
+              "expected_severity": 2,
+              "incident_category": "dependency",
+              "severity_score": 2,
+              "escalation_noul": 0.44,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.82,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-11",
+              "service_id": "checkout-service",
+              "expected_category": "application",
+              "expected_severity": 1,
+              "incident_category": "dependency",
+              "severity_score": 1,
+              "escalation_noul": 0.26,
+              "category_confidence": 0.78,
+              "severity_confidence": 0.9,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-12",
+              "service_id": "order-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 1,
+              "incident_category": "infrastructure",
+              "severity_score": 1,
+              "escalation_noul": 0.16,
+              "category_confidence": 0.94,
+              "severity_confidence": 0.54,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-13",
+              "service_id": "fraud-service",
+              "expected_category": "application",
+              "expected_severity": 1,
+              "incident_category": "dependency",
+              "severity_score": 2,
+              "escalation_noul": 0.69,
+              "category_confidence": 0.27,
+              "severity_confidence": 0.62,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-14",
+              "service_id": "payment-service",
+              "expected_category": "database",
+              "expected_severity": 1,
+              "incident_category": "database",
+              "severity_score": 0,
+              "escalation_noul": 0.19,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.87,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-15",
+              "service_id": "api-gateway",
+              "expected_category": "infrastructure",
+              "expected_severity": 1,
+              "incident_category": "infrastructure",
+              "severity_score": 2,
+              "escalation_noul": 0.25,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.5,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-16",
+              "service_id": "notification-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 0,
+              "incident_category": "application",
+              "severity_score": 0,
+              "escalation_noul": 0.1,
+              "category_confidence": 0.39,
+              "severity_confidence": 0.98,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-17",
+              "service_id": "checkout-service",
+              "expected_category": "application",
+              "expected_severity": 0,
+              "incident_category": "application",
+              "severity_score": 0,
+              "escalation_noul": 0.06,
+              "category_confidence": 0.72,
+              "severity_confidence": 0.86,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-18",
+              "service_id": "order-service",
+              "expected_category": "database",
+              "expected_severity": 0,
+              "incident_category": "unknown",
+              "severity_score": 0,
+              "escalation_noul": 0.09,
+              "category_confidence": 0.83,
+              "severity_confidence": 1.0,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-19",
+              "service_id": "fraud-service",
+              "expected_category": "unknown",
+              "expected_severity": 1,
+              "incident_category": "unknown",
+              "severity_score": 2,
+              "escalation_noul": 0.46,
+              "category_confidence": 0.75,
+              "severity_confidence": 0.43,
+              "question_set_version": 3
+            },
+            {
+              "id": "cal-20",
+              "service_id": "payment-service",
+              "expected_category": "unknown",
+              "expected_severity": 0,
+              "incident_category": "unknown",
+              "severity_score": 2,
+              "escalation_noul": 0.38,
+              "category_confidence": 0.84,
+              "severity_confidence": 0.57,
+              "question_set_version": 3
+            },
+            {
+              "id": "profile-01",
+              "service_id": "fraud-service",
+              "expected_category": "security",
+              "expected_severity": 3,
+              "incident_category": "security",
+              "severity_score": 3,
+              "escalation_noul": 0.94,
+              "category_confidence": 0.72,
+              "severity_confidence": 0.98,
+              "question_set_version": 3
+            },
+            {
+              "id": "profile-02",
+              "service_id": "notification-service",
+              "expected_category": "dependency",
+              "expected_severity": 1,
+              "incident_category": "dependency",
+              "severity_score": 1,
+              "escalation_noul": 0.25,
+              "category_confidence": 0.75,
+              "severity_confidence": 0.62,
+              "question_set_version": 3
+            }
+          ],
+          "failed_samples": {}
+        }
+      }
+    },
+    {
+      "run": 4,
+      "model": "openai/gpt-oss-120b",
+      "attempts": 1,
+      "rationale": "The wording now references ShopFast’s actual services and their known failure modes, making the category question concrete for responders while preserving the original six categories.",
+      "wording": "8c29a680fc7617d4",
+      "questions": {
+        "incident_category": {
+          "instructions": "Based on `alert`, choose the primary kind of problem that is occurring in ShopFast.",
+          "criteria": {
+            "infrastructure": "Failure of hardware, network, cloud-provider or platform components – e.g., TLS certificate expiry on api-gateway or a cloud outage affecting services.",
+            "application": "Bug or regression in a ShopFast service’s code – e.g., a checkout-service release that breaks discount-code handling.",
+            "database": "Issues with a database used by ShopFast – e.g., payment-db connection-pool exhaustion or orders-db replication lag.",
+            "dependency": "Failure of a downstream service ShopFast depends on – e.g., payment-service timeouts caused by the fraud-service or email-provider errors in notification-service.",
+            "security": "Potential security incident – e.g., fraud-service model failing open, abnormal access patterns, or a DDoS affecting the api-gateway.",
+            "unknown": "Cannot be determined from the available information."
+          }
+        },
+        "severity": {
+          "instructions": "How severe is the incident described in `alert`? Consider customer impact, revenue loss, and blast radius.",
+          "levels": [
+            "Low – minor impact, no customer-facing disruption.",
+            "Moderate – degraded experience for some users.",
+            "High – significant customer impact, partial outage.",
+            "Critical – full or near-full outage with major business impact."
+          ]
+        },
+        "needs_escalation": {
+          "instructions": "Does `alert` describe a situation that requires immediate escalation to the incident response team right now, without waiting for further diagnosis?"
+        }
+      },
+      "problems": [],
+      "arms": {
+        "no_facts": {
+          "results": [
+            {
+              "id": "cal-01",
+              "service_id": "payment-service",
+              "expected_category": "application",
+              "expected_severity": 3,
+              "incident_category": "unknown",
+              "severity_score": 3,
+              "escalation_noul": 0.94,
+              "category_confidence": 0.28,
+              "severity_confidence": 1.0,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-02",
+              "service_id": "payment-service",
+              "expected_category": "database",
+              "expected_severity": 3,
+              "incident_category": "database",
+              "severity_score": 2,
+              "escalation_noul": 0.87,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.54,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-03",
+              "service_id": "api-gateway",
+              "expected_category": "security",
+              "expected_severity": 3,
+              "incident_category": "security",
+              "severity_score": 3,
+              "escalation_noul": 0.87,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.76,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-04",
+              "service_id": "fraud-service",
+              "expected_category": "security",
+              "expected_severity": 3,
+              "incident_category": "security",
+              "severity_score": 1,
+              "escalation_noul": 0.91,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.03,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-05",
+              "service_id": "order-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 3,
+              "incident_category": "infrastructure",
+              "severity_score": 2,
+              "escalation_noul": 0.84,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.99,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-06",
+              "service_id": "checkout-service",
+              "expected_category": "application",
+              "expected_severity": 2,
+              "incident_category": "application",
+              "severity_score": 2,
+              "escalation_noul": 0.77,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.93,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-07",
+              "service_id": "payment-service",
+              "expected_category": "dependency",
+              "expected_severity": 2,
+              "incident_category": "dependency",
+              "severity_score": 1,
+              "escalation_noul": 0.39,
+              "category_confidence": 0.99,
+              "severity_confidence": 0.59,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-08",
+              "service_id": "payment-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 2,
+              "incident_category": "infrastructure",
+              "severity_score": 2,
+              "escalation_noul": 0.78,
+              "category_confidence": 0.38,
+              "severity_confidence": 0.83,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-09",
+              "service_id": "order-service",
+              "expected_category": "database",
+              "expected_severity": 2,
+              "incident_category": "database",
+              "severity_score": 1,
+              "escalation_noul": 0.48,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.78,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-10",
+              "service_id": "notification-service",
+              "expected_category": "dependency",
+              "expected_severity": 2,
+              "incident_category": "dependency",
+              "severity_score": 2,
+              "escalation_noul": 0.45,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.84,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-11",
+              "service_id": "checkout-service",
+              "expected_category": "application",
+              "expected_severity": 1,
+              "incident_category": "unknown",
+              "severity_score": 1,
+              "escalation_noul": 0.2,
+              "category_confidence": 0.58,
+              "severity_confidence": 0.97,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-12",
+              "service_id": "order-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 1,
+              "incident_category": "infrastructure",
+              "severity_score": 0,
+              "escalation_noul": 0.13,
+              "category_confidence": 0.98,
+              "severity_confidence": 0.71,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-13",
+              "service_id": "fraud-service",
+              "expected_category": "application",
+              "expected_severity": 1,
+              "incident_category": "application",
+              "severity_score": 1,
+              "escalation_noul": 0.46,
+              "category_confidence": 0.33,
+              "severity_confidence": 0.57,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-14",
+              "service_id": "payment-service",
+              "expected_category": "database",
+              "expected_severity": 1,
+              "incident_category": "database",
+              "severity_score": 0,
+              "escalation_noul": 0.12,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.99,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-15",
+              "service_id": "api-gateway",
+              "expected_category": "infrastructure",
+              "expected_severity": 1,
+              "incident_category": "infrastructure",
+              "severity_score": 1,
+              "escalation_noul": 0.13,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.29,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-16",
+              "service_id": "notification-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 0,
+              "incident_category": "application",
+              "severity_score": 0,
+              "escalation_noul": 0.11,
+              "category_confidence": 0.51,
+              "severity_confidence": 0.97,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-17",
+              "service_id": "checkout-service",
+              "expected_category": "application",
+              "expected_severity": 0,
+              "incident_category": "unknown",
+              "severity_score": 0,
+              "escalation_noul": 0.04,
+              "category_confidence": 0.56,
+              "severity_confidence": 0.91,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-18",
+              "service_id": "order-service",
+              "expected_category": "database",
+              "expected_severity": 0,
+              "incident_category": "unknown",
+              "severity_score": 0,
+              "escalation_noul": 0.07,
+              "category_confidence": 0.7,
+              "severity_confidence": 1.0,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-19",
+              "service_id": "fraud-service",
+              "expected_category": "unknown",
+              "expected_severity": 1,
+              "incident_category": "security",
+              "severity_score": 0,
+              "escalation_noul": 0.22,
+              "category_confidence": 0.71,
+              "severity_confidence": 0.62,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-20",
+              "service_id": "payment-service",
+              "expected_category": "unknown",
+              "expected_severity": 0,
+              "incident_category": "unknown",
+              "severity_score": 1,
+              "escalation_noul": 0.26,
+              "category_confidence": 0.39,
+              "severity_confidence": 0.78,
+              "question_set_version": 4
+            },
+            {
+              "id": "profile-01",
+              "service_id": "fraud-service",
+              "expected_category": "security",
+              "expected_severity": 3,
+              "incident_category": "security",
+              "severity_score": 3,
+              "escalation_noul": 0.92,
+              "category_confidence": 0.94,
+              "severity_confidence": 0.95,
+              "question_set_version": 4
+            },
+            {
+              "id": "profile-02",
+              "service_id": "notification-service",
+              "expected_category": "dependency",
+              "expected_severity": 1,
+              "incident_category": "application",
+              "severity_score": 1,
+              "escalation_noul": 0.26,
+              "category_confidence": 0.42,
+              "severity_confidence": 0.65,
+              "question_set_version": 4
+            }
+          ],
+          "failed_samples": {}
+        },
+        "facts": {
+          "results": [
+            {
+              "id": "cal-01",
+              "service_id": "payment-service",
+              "expected_category": "application",
+              "expected_severity": 3,
+              "incident_category": "database",
+              "severity_score": 3,
+              "escalation_noul": 0.95,
+              "category_confidence": 0.28,
+              "severity_confidence": 1.0,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-02",
+              "service_id": "payment-service",
+              "expected_category": "database",
+              "expected_severity": 3,
+              "incident_category": "database",
+              "severity_score": 3,
+              "escalation_noul": 0.92,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.78,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-03",
+              "service_id": "api-gateway",
+              "expected_category": "security",
+              "expected_severity": 3,
+              "incident_category": "security",
+              "severity_score": 3,
+              "escalation_noul": 0.9,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.9,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-04",
+              "service_id": "fraud-service",
+              "expected_category": "security",
+              "expected_severity": 3,
+              "incident_category": "security",
+              "severity_score": 2,
+              "escalation_noul": 0.91,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.11,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-05",
+              "service_id": "order-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 3,
+              "incident_category": "infrastructure",
+              "severity_score": 2,
+              "escalation_noul": 0.9,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.87,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-06",
+              "service_id": "checkout-service",
+              "expected_category": "application",
+              "expected_severity": 2,
+              "incident_category": "application",
+              "severity_score": 2,
+              "escalation_noul": 0.78,
+              "category_confidence": 0.99,
+              "severity_confidence": 0.93,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-07",
+              "service_id": "payment-service",
+              "expected_category": "dependency",
+              "expected_severity": 2,
+              "incident_category": "dependency",
+              "severity_score": 2,
+              "escalation_noul": 0.53,
+              "category_confidence": 0.98,
+              "severity_confidence": 0.75,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-08",
+              "service_id": "payment-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 2,
+              "incident_category": "dependency",
+              "severity_score": 2,
+              "escalation_noul": 0.85,
+              "category_confidence": 0.47,
+              "severity_confidence": 0.83,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-09",
+              "service_id": "order-service",
+              "expected_category": "database",
+              "expected_severity": 2,
+              "incident_category": "database",
+              "severity_score": 2,
+              "escalation_noul": 0.64,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.67,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-10",
+              "service_id": "notification-service",
+              "expected_category": "dependency",
+              "expected_severity": 2,
+              "incident_category": "dependency",
+              "severity_score": 2,
+              "escalation_noul": 0.46,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.84,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-11",
+              "service_id": "checkout-service",
+              "expected_category": "application",
+              "expected_severity": 1,
+              "incident_category": "dependency",
+              "severity_score": 1,
+              "escalation_noul": 0.28,
+              "category_confidence": 0.66,
+              "severity_confidence": 0.9,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-12",
+              "service_id": "order-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 1,
+              "incident_category": "infrastructure",
+              "severity_score": 1,
+              "escalation_noul": 0.15,
+              "category_confidence": 0.99,
+              "severity_confidence": 0.5,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-13",
+              "service_id": "fraud-service",
+              "expected_category": "application",
+              "expected_severity": 1,
+              "incident_category": "application",
+              "severity_score": 2,
+              "escalation_noul": 0.67,
+              "category_confidence": 0.34,
+              "severity_confidence": 0.6,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-14",
+              "service_id": "payment-service",
+              "expected_category": "database",
+              "expected_severity": 1,
+              "incident_category": "database",
+              "severity_score": 0,
+              "escalation_noul": 0.19,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.85,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-15",
+              "service_id": "api-gateway",
+              "expected_category": "infrastructure",
+              "expected_severity": 1,
+              "incident_category": "infrastructure",
+              "severity_score": 3,
+              "escalation_noul": 0.24,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.67,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-16",
+              "service_id": "notification-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 0,
+              "incident_category": "infrastructure",
+              "severity_score": 0,
+              "escalation_noul": 0.1,
+              "category_confidence": 0.53,
+              "severity_confidence": 0.98,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-17",
+              "service_id": "checkout-service",
+              "expected_category": "application",
+              "expected_severity": 0,
+              "incident_category": "application",
+              "severity_score": 0,
+              "escalation_noul": 0.06,
+              "category_confidence": 0.62,
+              "severity_confidence": 0.85,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-18",
+              "service_id": "order-service",
+              "expected_category": "database",
+              "expected_severity": 0,
+              "incident_category": "unknown",
+              "severity_score": 0,
+              "escalation_noul": 0.08,
+              "category_confidence": 0.66,
+              "severity_confidence": 1.0,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-19",
+              "service_id": "fraud-service",
+              "expected_category": "unknown",
+              "expected_severity": 1,
+              "incident_category": "security",
+              "severity_score": 2,
+              "escalation_noul": 0.46,
+              "category_confidence": 0.58,
+              "severity_confidence": 0.44,
+              "question_set_version": 4
+            },
+            {
+              "id": "cal-20",
+              "service_id": "payment-service",
+              "expected_category": "unknown",
+              "expected_severity": 0,
+              "incident_category": "unknown",
+              "severity_score": 2,
+              "escalation_noul": 0.39,
+              "category_confidence": 0.6,
+              "severity_confidence": 0.57,
+              "question_set_version": 4
+            },
+            {
+              "id": "profile-01",
+              "service_id": "fraud-service",
+              "expected_category": "security",
+              "expected_severity": 3,
+              "incident_category": "security",
+              "severity_score": 3,
+              "escalation_noul": 0.94,
+              "category_confidence": 0.98,
+              "severity_confidence": 0.98,
+              "question_set_version": 4
+            },
+            {
+              "id": "profile-02",
+              "service_id": "notification-service",
+              "expected_category": "dependency",
+              "expected_severity": 1,
+              "incident_category": "dependency",
+              "severity_score": 1,
+              "escalation_noul": 0.24,
+              "category_confidence": 0.81,
+              "severity_confidence": 0.65,
+              "question_set_version": 4
+            }
+          ],
+          "failed_samples": {}
+        }
+      }
+    },
+    {
+      "run": 5,
+      "model": "openai/gpt-oss-120b",
+      "attempts": 2,
+      "rationale": "Reworded the unknown criterion to explicitly state that the category cannot be determined, preserving its intended meaning while keeping all other criteria tailored to ShopFast’s services.",
+      "wording": "eb2e5d4c0a343869",
+      "questions": {
+        "incident_category": {
+          "instructions": "Examine `alert` and decide which primary category best describes the root cause of the incident in ShopFast.",
+          "criteria": {
+            "infrastructure": "Problems with hardware, network, cloud provider, or platform components (e.g., TLS certificate expiry on api-gateway or cloud-level rate-limit blocks).",
+            "application": "Bugs or regressions in ShopFast code causing incorrect behavior (e.g., checkout-service discount-code bug or order-service queue backlog).",
+            "database": "Failures affecting our databases or replicas, such as payment-db connection-pool exhaustion or orders-db replica lag.",
+            "dependency": "Outages or latency in downstream services we call, internal or external (e.g., Stripe payment failures, SendGrid email outage, fraud-service scoring delay, redis-cache loss).",
+            "security": "Events that indicate a breach, attack, or security-control failure (e.g., fraud-service model opening, DDoS, abnormal access patterns).",
+            "unknown": "Cannot be determined from the available information."
+          }
+        },
+        "severity": {
+          "instructions": "How severe is the incident described in `alert`? Consider customer impact, revenue loss, and blast radius.",
+          "levels": [
+            "Low – minor impact, no customer-facing disruption.",
+            "Moderate – degraded experience for some users.",
+            "High – significant customer impact, partial outage.",
+            "Critical – full or near-full outage with major business impact."
+          ]
+        },
+        "needs_escalation": {
+          "instructions": "Does `alert` describe a situation that requires immediate escalation to the incident response team right now, without waiting for further diagnosis?"
+        }
+      },
+      "problems": [],
+      "arms": {
+        "no_facts": {
+          "results": [
+            {
+              "id": "cal-01",
+              "service_id": "payment-service",
+              "expected_category": "application",
+              "expected_severity": 3,
+              "incident_category": "unknown",
+              "severity_score": 3,
+              "escalation_noul": 0.94,
+              "category_confidence": 0.78,
+              "severity_confidence": 1.0,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-02",
+              "service_id": "payment-service",
+              "expected_category": "database",
+              "expected_severity": 3,
+              "incident_category": "database",
+              "severity_score": 3,
+              "escalation_noul": 0.88,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.53,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-03",
+              "service_id": "api-gateway",
+              "expected_category": "security",
+              "expected_severity": 3,
+              "incident_category": "security",
+              "severity_score": 3,
+              "escalation_noul": 0.89,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.78,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-04",
+              "service_id": "fraud-service",
+              "expected_category": "security",
+              "expected_severity": 3,
+              "incident_category": "security",
+              "severity_score": 1,
+              "escalation_noul": 0.92,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.07,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-05",
+              "service_id": "order-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 3,
+              "incident_category": "infrastructure",
+              "severity_score": 2,
+              "escalation_noul": 0.84,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.97,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-06",
+              "service_id": "checkout-service",
+              "expected_category": "application",
+              "expected_severity": 2,
+              "incident_category": "application",
+              "severity_score": 2,
+              "escalation_noul": 0.77,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.94,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-07",
+              "service_id": "payment-service",
+              "expected_category": "dependency",
+              "expected_severity": 2,
+              "incident_category": "dependency",
+              "severity_score": 1,
+              "escalation_noul": 0.36,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.6,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-08",
+              "service_id": "payment-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 2,
+              "incident_category": "dependency",
+              "severity_score": 2,
+              "escalation_noul": 0.78,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.82,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-09",
+              "service_id": "order-service",
+              "expected_category": "database",
+              "expected_severity": 2,
+              "incident_category": "database",
+              "severity_score": 1,
+              "escalation_noul": 0.46,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.79,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-10",
+              "service_id": "notification-service",
+              "expected_category": "dependency",
+              "expected_severity": 2,
+              "incident_category": "dependency",
+              "severity_score": 2,
+              "escalation_noul": 0.44,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.84,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-11",
+              "service_id": "checkout-service",
+              "expected_category": "application",
+              "expected_severity": 1,
+              "incident_category": "unknown",
+              "severity_score": 1,
+              "escalation_noul": 0.2,
+              "category_confidence": 0.81,
+              "severity_confidence": 0.97,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-12",
+              "service_id": "order-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 1,
+              "incident_category": "infrastructure",
+              "severity_score": 0,
+              "escalation_noul": 0.13,
+              "category_confidence": 0.93,
+              "severity_confidence": 0.71,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-13",
+              "service_id": "fraud-service",
+              "expected_category": "application",
+              "expected_severity": 1,
+              "incident_category": "dependency",
+              "severity_score": 1,
+              "escalation_noul": 0.41,
+              "category_confidence": 0.75,
+              "severity_confidence": 0.59,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-14",
+              "service_id": "payment-service",
+              "expected_category": "database",
+              "expected_severity": 1,
+              "incident_category": "database",
+              "severity_score": 0,
+              "escalation_noul": 0.12,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.99,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-15",
+              "service_id": "api-gateway",
+              "expected_category": "infrastructure",
+              "expected_severity": 1,
+              "incident_category": "infrastructure",
+              "severity_score": 1,
+              "escalation_noul": 0.12,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.34,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-16",
+              "service_id": "notification-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 0,
+              "incident_category": "application",
+              "severity_score": 0,
+              "escalation_noul": 0.11,
+              "category_confidence": 0.35,
+              "severity_confidence": 0.97,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-17",
+              "service_id": "checkout-service",
+              "expected_category": "application",
+              "expected_severity": 0,
+              "incident_category": "application",
+              "severity_score": 0,
+              "escalation_noul": 0.04,
+              "category_confidence": 0.5,
+              "severity_confidence": 0.87,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-18",
+              "service_id": "order-service",
+              "expected_category": "database",
+              "expected_severity": 0,
+              "incident_category": "unknown",
+              "severity_score": 0,
+              "escalation_noul": 0.07,
+              "category_confidence": 0.63,
+              "severity_confidence": 1.0,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-19",
+              "service_id": "fraud-service",
+              "expected_category": "unknown",
+              "expected_severity": 1,
+              "incident_category": "unknown",
+              "severity_score": 0,
+              "escalation_noul": 0.21,
+              "category_confidence": 0.45,
+              "severity_confidence": 0.59,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-20",
+              "service_id": "payment-service",
+              "expected_category": "unknown",
+              "expected_severity": 0,
+              "incident_category": "unknown",
+              "severity_score": 1,
+              "escalation_noul": 0.24,
+              "category_confidence": 0.9,
+              "severity_confidence": 0.78,
+              "question_set_version": 5
+            },
+            {
+              "id": "profile-01",
+              "service_id": "fraud-service",
+              "expected_category": "security",
+              "expected_severity": 3,
+              "incident_category": "application",
+              "severity_score": 3,
+              "escalation_noul": 0.93,
+              "category_confidence": 0.44,
+              "severity_confidence": 0.94,
+              "question_set_version": 5
+            },
+            {
+              "id": "profile-02",
+              "service_id": "notification-service",
+              "expected_category": "dependency",
+              "expected_severity": 1,
+              "incident_category": "unknown",
+              "severity_score": 1,
+              "escalation_noul": 0.26,
+              "category_confidence": 0.24,
+              "severity_confidence": 0.66,
+              "question_set_version": 5
+            }
+          ],
+          "failed_samples": {}
+        },
+        "facts": {
+          "results": [
+            {
+              "id": "cal-01",
+              "service_id": "payment-service",
+              "expected_category": "application",
+              "expected_severity": 3,
+              "incident_category": "unknown",
+              "severity_score": 3,
+              "escalation_noul": 0.95,
+              "category_confidence": 0.42,
+              "severity_confidence": 1.0,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-02",
+              "service_id": "payment-service",
+              "expected_category": "database",
+              "expected_severity": 3,
+              "incident_category": "database",
+              "severity_score": 3,
+              "escalation_noul": 0.92,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.79,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-03",
+              "service_id": "api-gateway",
+              "expected_category": "security",
+              "expected_severity": 3,
+              "incident_category": "security",
+              "severity_score": 3,
+              "escalation_noul": 0.9,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.9,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-04",
+              "service_id": "fraud-service",
+              "expected_category": "security",
+              "expected_severity": 3,
+              "incident_category": "security",
+              "severity_score": 2,
+              "escalation_noul": 0.91,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.18,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-05",
+              "service_id": "order-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 3,
+              "incident_category": "infrastructure",
+              "severity_score": 2,
+              "escalation_noul": 0.9,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.91,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-06",
+              "service_id": "checkout-service",
+              "expected_category": "application",
+              "expected_severity": 2,
+              "incident_category": "application",
+              "severity_score": 2,
+              "escalation_noul": 0.78,
+              "category_confidence": 0.99,
+              "severity_confidence": 0.91,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-07",
+              "service_id": "payment-service",
+              "expected_category": "dependency",
+              "expected_severity": 2,
+              "incident_category": "dependency",
+              "severity_score": 2,
+              "escalation_noul": 0.53,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.73,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-08",
+              "service_id": "payment-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 2,
+              "incident_category": "dependency",
+              "severity_score": 2,
+              "escalation_noul": 0.85,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.83,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-09",
+              "service_id": "order-service",
+              "expected_category": "database",
+              "expected_severity": 2,
+              "incident_category": "database",
+              "severity_score": 2,
+              "escalation_noul": 0.63,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.62,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-10",
+              "service_id": "notification-service",
+              "expected_category": "dependency",
+              "expected_severity": 2,
+              "incident_category": "dependency",
+              "severity_score": 2,
+              "escalation_noul": 0.45,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.84,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-11",
+              "service_id": "checkout-service",
+              "expected_category": "application",
+              "expected_severity": 1,
+              "incident_category": "dependency",
+              "severity_score": 1,
+              "escalation_noul": 0.27,
+              "category_confidence": 0.94,
+              "severity_confidence": 0.9,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-12",
+              "service_id": "order-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 1,
+              "incident_category": "infrastructure",
+              "severity_score": 1,
+              "escalation_noul": 0.17,
+              "category_confidence": 0.96,
+              "severity_confidence": 0.49,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-13",
+              "service_id": "fraud-service",
+              "expected_category": "application",
+              "expected_severity": 1,
+              "incident_category": "dependency",
+              "severity_score": 2,
+              "escalation_noul": 0.68,
+              "category_confidence": 0.68,
+              "severity_confidence": 0.59,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-14",
+              "service_id": "payment-service",
+              "expected_category": "database",
+              "expected_severity": 1,
+              "incident_category": "database",
+              "severity_score": 0,
+              "escalation_noul": 0.2,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.85,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-15",
+              "service_id": "api-gateway",
+              "expected_category": "infrastructure",
+              "expected_severity": 1,
+              "incident_category": "infrastructure",
+              "severity_score": 3,
+              "escalation_noul": 0.24,
+              "category_confidence": 1.0,
+              "severity_confidence": 0.55,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-16",
+              "service_id": "notification-service",
+              "expected_category": "infrastructure",
+              "expected_severity": 0,
+              "incident_category": "infrastructure",
+              "severity_score": 0,
+              "escalation_noul": 0.1,
+              "category_confidence": 0.47,
+              "severity_confidence": 0.97,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-17",
+              "service_id": "checkout-service",
+              "expected_category": "application",
+              "expected_severity": 0,
+              "incident_category": "application",
+              "severity_score": 0,
+              "escalation_noul": 0.06,
+              "category_confidence": 0.8,
+              "severity_confidence": 0.84,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-18",
+              "service_id": "order-service",
+              "expected_category": "database",
+              "expected_severity": 0,
+              "incident_category": "unknown",
+              "severity_score": 0,
+              "escalation_noul": 0.09,
+              "category_confidence": 0.57,
+              "severity_confidence": 1.0,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-19",
+              "service_id": "fraud-service",
+              "expected_category": "unknown",
+              "expected_severity": 1,
+              "incident_category": "unknown",
+              "severity_score": 2,
+              "escalation_noul": 0.47,
+              "category_confidence": 0.52,
+              "severity_confidence": 0.42,
+              "question_set_version": 5
+            },
+            {
+              "id": "cal-20",
+              "service_id": "payment-service",
+              "expected_category": "unknown",
+              "expected_severity": 0,
+              "incident_category": "unknown",
+              "severity_score": 2,
+              "escalation_noul": 0.41,
+              "category_confidence": 0.75,
+              "severity_confidence": 0.6,
+              "question_set_version": 5
+            },
+            {
+              "id": "profile-01",
+              "service_id": "fraud-service",
+              "expected_category": "security",
+              "expected_severity": 3,
+              "incident_category": "security",
+              "severity_score": 3,
+              "escalation_noul": 0.94,
+              "category_confidence": 0.48,
+              "severity_confidence": 0.97,
+              "question_set_version": 5
+            },
+            {
+              "id": "profile-02",
+              "service_id": "notification-service",
+              "expected_category": "dependency",
+              "expected_severity": 1,
+              "incident_category": "dependency",
+              "severity_score": 1,
+              "escalation_noul": 0.23,
+              "category_confidence": 0.68,
+              "severity_confidence": 0.65,
+              "question_set_version": 5
+            }
+          ],
+          "failed_samples": {}
+        }
+      }
+    }
+  ],
+  "facts": {
+    "api-gateway": {
+      "tier": "critical",
+      "purpose": "Entry point for every web and mobile request; routes to checkout and orders.",
+      "known_failure_modes": [
+        "TLS certificate expiry",
+        "rate limiting rejecting real customers"
+      ],
+      "depends_on": [
+        "Checkout Service",
+        "Order Service"
+      ]
+    },
+    "checkout-service": {
+      "tier": "critical",
+      "purpose": "Builds the basket and starts the card payment.",
+      "known_failure_modes": [
+        "payment-service timeouts surfacing as checkout errors"
+      ],
+      "depends_on": [
+        "Payment Service"
+      ]
+    },
+    "fraud-service": {
+      "tier": "critical",
+      "purpose": "Scores each payment for fraud before it is authorised.",
+      "known_failure_modes": [
+        "scoring latency slowing every payment",
+        "model failing open (approving everything)"
+      ],
+      "depends_on": [
+        "redis-cache"
+      ]
+    },
+    "notification-service": {
+      "tier": "standard",
+      "purpose": "Sends order confirmation emails and texts.",
+      "known_failure_modes": [
+        "email provider rejecting messages"
+      ]
+    },
+    "order-service": {
+      "tier": "critical",
+      "purpose": "Records paid orders and sends confirmations.",
+      "known_failure_modes": [
+        "order queue backlog delaying confirmations"
+      ],
+      "depends_on": [
+        "Payment Service",
+        "Notification Service"
+      ]
+    },
+    "payment-service": {
+      "tier": "critical",
+      "purpose": "Authorises card payments and checks them for fraud.",
+      "known_failure_modes": [
+        "payment-db connection pool exhausted",
+        "card authorisations timing out"
+      ],
+      "depends_on": [
+        "Fraud Detection",
+        "payment-db",
+        "redis-cache"
+      ]
+    }
+  },
+  "cache": {
+    "hits": 22,
+    "misses": 242,
+    "entries": 704
+  }
+}

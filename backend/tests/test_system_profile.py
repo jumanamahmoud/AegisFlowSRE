@@ -46,7 +46,8 @@ def errors(content, filename="p.yaml") -> list[str]:
 class TestParse:
     def test_example_profile_is_valid(self):
         profile, sha = parse_profile(SAMPLE.read_bytes(), SAMPLE.name)
-        assert profile.summary() == {"system": "ShopFast", "services": 6, "dependencies": 9, "sample_alerts": 2}
+        assert profile.summary() == {"system": "ShopFast", "services": 6, "dependencies": 9, "sample_alerts": 2,
+                                     "notes_chars": 0}
         assert len(sha) == 64
 
     def test_yaml_and_json_give_the_same_profile(self):

@@ -21,10 +21,13 @@ What "better" means, in priority order:
 
 from __future__ import annotations
 
+import logging
 from dataclasses import asdict, dataclass
 from itertools import product
 
 from engine.triage_policy import TriagePolicy
+
+logger = logging.getLogger(__name__)
 
 SEVERITY_NAMES = {0: "Low", 1: "Moderate", 2: "High", 3: "Critical"}
 
@@ -218,28 +221,88 @@ def gate_check(candidate: Metrics, baseline: Metrics) -> dict:
     return {"passed": not failures, "failures": failures}
 
 
-def collect_results(samples: list[dict], classify_fn, question_set, facts_fn=None) -> list[dict]:
+#: Tries per sample (on top of the Jev client's own retries), with a pause between.
+SAMPLE_ATTEMPTS = 2
+SAMPLE_RETRY_PAUSE_S = 5.0
+#: This many failed samples in a row means Jev is down: stop instead of waiting on every alert.
+MAX_FAILURES_IN_A_ROW = 3
+
+
+class JevUnavailableError(RuntimeError):
+    """Jev failed on too many alerts to calibrate at all."""
+
+
+def collect_results(samples: list[dict], classify_fn, question_set, facts_fn=None,
+                    attempts: int = SAMPLE_ATTEMPTS, pause_s: float | None = None,
+                    sleep=None) -> tuple[list[dict], dict[str, str]]:
     """Run ``classify_fn`` (engine.jev_check.classify) with ``question_set``
     on labelled samples, as the live pipeline would (sanitized alert text,
-    service facts when ``facts_fn`` is given)."""
+    service facts when ``facts_fn`` is given).
+
+    Returns ``(results, failed)``. A sample Jev can't answer (e.g. it times
+    out) is tried again after a pause; if it still fails it is listed in
+    ``failed`` (id -> error) and the run goes on. Raises
+    ``JevUnavailableError`` if Jev fails on ``MAX_FAILURES_IN_A_ROW`` alerts
+    in a row, or on every alert.
+    """
+    import time
+
     from engine.prompt_safety import sanitize_alert
 
-    results = []
+    sleep = sleep or time.sleep
+    pause_s = SAMPLE_RETRY_PAUSE_S if pause_s is None else pause_s
+    results: list[dict] = []
+    failed: dict[str, str] = {}
+    in_a_row = 0
     for s in samples:
+        if in_a_row >= MAX_FAILURES_IN_A_ROW:
+            raise JevUnavailableError(f"Jev failed on {in_a_row} alerts in a row; last error: "
+                                      f"{failed[list(failed)[-1]]}")
         facts = facts_fn(s["service_id"]) if facts_fn else None
-        jev = classify_fn(sanitize_alert(s["alert"]).text, s["service_id"], facts=facts, question_set=question_set)
-        results.append({**{k: s[k] for k in ("id", "service_id", "expected_category", "expected_severity")}, **jev})
-    return results
+        for attempt in range(1, attempts + 1):
+            try:
+                jev = classify_fn(sanitize_alert(s["alert"]).text, s["service_id"], facts=facts,
+                                  question_set=question_set)
+            except Exception as exc:
+                logger.warning("calibration sample failed", extra={"sample": s["id"], "attempt": attempt},
+                               exc_info=True)
+                if attempt < attempts:
+                    sleep(pause_s)
+                    continue
+                failed[s["id"]] = f"{type(exc).__name__}: {exc}"[:300]
+                in_a_row += 1
+            else:
+                results.append({**{k: s[k] for k in ("id", "service_id", "expected_category",
+                                                      "expected_severity")}, **jev})
+                in_a_row = 0
+            break
+    if failed and not results:
+        raise JevUnavailableError(f"Jev failed on every alert; last error: {failed[list(failed)[-1]]}")
+    return results, failed
 
 
 def compare_question_sets(samples: list[dict], candidate, baseline, policy: TriagePolicy,
-                          classify_fn, facts_fn=None) -> dict:
-    """Run both question sets on the same samples and apply the gate."""
-    cand_results = collect_results(samples, classify_fn, candidate, facts_fn)
-    base_results = collect_results(samples, classify_fn, baseline, facts_fn)
+                          classify_fn, facts_fn=None, **collect_kw) -> dict:
+    """Run both question sets on the same samples and apply the gate.
+
+    A sample that failed for either version is left out of both, so they are
+    still compared on the same alerts, and the gate fails: an incomplete
+    calibration can never approve a version.
+    """
+    cand_results, cand_failed = collect_results(samples, classify_fn, candidate, facts_fn, **collect_kw)
+    base_results, base_failed = collect_results(samples, classify_fn, baseline, facts_fn, **collect_kw)
+    failed = {**base_failed, **cand_failed}
+    cand_results = [r for r in cand_results if r["id"] not in failed]
+    base_results = [r for r in base_results if r["id"] not in failed]
     cand, base = evaluate(cand_results, policy), evaluate(base_results, policy)
+    gate = gate_check(cand, base)
+    if failed:
+        gate = {"passed": False, "failures": [
+            f"{len(failed)} of {len(samples)} alerts couldn't be classified (is Jev slow or down?): "
+            + ", ".join(sorted(failed)) + "; calibrate again"] + gate["failures"]}
     return {
         "samples": len(samples),
+        "failed_samples": failed,
         "policy": {
             "severity_threshold": policy.severity_threshold,
             "escalation_threshold": policy.escalation_threshold,
@@ -248,6 +311,36 @@ def compare_question_sets(samples: list[dict], candidate, baseline, policy: Tria
         },
         "candidate": {"version": candidate.version, "metrics": cand.as_dict()},
         "baseline": {"version": baseline.version, "metrics": base.as_dict()},
-        "gate": gate_check(cand, base),
+        "gate": gate,
         "results": {"candidate": cand_results, "baseline": base_results},
     }
+
+
+def compare_many(samples: list[dict], candidates: dict, baseline, policy: TriagePolicy, classify_fn,
+                 facts_fn=None, **collect_kw) -> dict:
+    """Like ``compare_question_sets`` for several candidates at once (e.g. a
+    draft made with and without the Markdown notes): the baseline runs once,
+    every set is scored on the same alerts, and each candidate gets its own
+    gate. A sample that failed for any set is left out of all of them."""
+    base_results, failed = collect_results(samples, classify_fn, baseline, facts_fn, **collect_kw)
+    cand_results = {}
+    for name, qs in candidates.items():
+        cand_results[name], cand_failed = collect_results(samples, classify_fn, qs, facts_fn, **collect_kw)
+        failed = {**failed, **cand_failed}
+
+    def keep(results):
+        return [r for r in results if r["id"] not in failed]
+
+    base = evaluate(keep(base_results), policy)
+    out = {"samples": len(samples), "failed_samples": failed,
+           "baseline": {"version": baseline.version, "metrics": base.as_dict(), "results": keep(base_results)},
+           "candidates": {}}
+    for name, results in cand_results.items():
+        metrics = evaluate(keep(results), policy)
+        gate = gate_check(metrics, base)
+        if failed:
+            gate = {"passed": False, "failures": [
+                f"{len(failed)} of {len(samples)} alerts couldn't be classified: "
+                + ", ".join(sorted(failed)) + "; calibrate again"] + gate["failures"]}
+        out["candidates"][name] = {"metrics": metrics.as_dict(), "gate": gate, "results": keep(results)}
+    return out

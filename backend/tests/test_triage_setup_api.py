@@ -76,7 +76,8 @@ class Env:
         self.sb = FakeSupabase()
         self.graph = FakeServiceGraph()
         self.jev = FakeJev()
-        self.draft_answer = lambda profile, base, known: Draft(tailored_spec(), "Used ShopFast terms.", "fake-model", 1)
+        self.draft_answer = lambda profile, base, known, scope="full": Draft(
+            tailored_spec(), "Used ShopFast terms.", "fake-model", 1, scope=scope)
         app = FastAPI()
         app.include_router(triage_setup.router, prefix="/triage")
         app.dependency_overrides.update({
@@ -96,6 +97,11 @@ class Env:
     def events(self):
         return [e["event_type"] for e in self.sb.tables["audit_events"]]
 
+    def upload_with_notes(self, **kw):
+        md = (Path(__file__).resolve().parent.parent / "samples" / "profiles" / "shopfast-notes.md").read_text(
+            encoding="utf-8")
+        return self.upload(notes=md, notes_filename="shopfast-notes.md", **kw)
+
     def upload(self, **kw):
         body = {"content": PROFILE, "filename": "shopfast.yaml", **kw}
         r = self.client.post("/triage/profiles", json=body)
@@ -106,6 +112,13 @@ class Env:
         r = self.client.post("/triage/question-sets/draft", json={"profile_id": profile_id})
         assert r.status_code == 201, r.text
         return r.json()
+
+
+@pytest.fixture(autouse=True)
+def _no_retry_pause(monkeypatch):
+    import engine.calibration as cal
+
+    monkeypatch.setattr(cal, "SAMPLE_RETRY_PAUSE_S", 0.0)
 
 
 @pytest.fixture
@@ -338,3 +351,41 @@ class TestStore:
     def test_versions_count_up(self, env):
         store = QuestionSetStore(env.sb)
         assert [store.create_draft(tailored_spec(), "a")["version"] for _ in range(3)] == [1, 2, 3]
+
+
+class TestNotes:
+    def test_upload_with_notes(self, env):
+        profile = env.upload_with_notes(import_services=True)
+        assert profile["summary"]["services"] == 6 and profile["summary"]["notes_chars"] > 0
+        assert env.graph.get_service("checkout-service") is not None  # the YAML part is still imported
+        uploaded = next(e for e in env.sb.tables["audit_events"] if e["event_type"] == "triage.profile_uploaded")
+        assert uploaded["payload"]["notes_filename"] == "shopfast-notes.md"
+        assert len(uploaded["payload"]["notes_sha256"]) == 64
+
+    def test_notes_are_optional(self, env):
+        assert env.upload()["summary"]["notes_chars"] == 0
+
+    def test_markdown_alone_is_rejected(self, env):
+        md = (Path(__file__).resolve().parent.parent / "samples" / "profiles" / "shopfast-notes.md").read_text(
+            encoding="utf-8")
+        r = env.client.post("/triage/profiles", json={"content": md, "filename": "shopfast-notes.md"})
+        assert r.status_code == 422 and "YAML or JSON" in r.json()["detail"]["errors"][0]
+
+    def test_bad_notes_are_reported_with_profile_errors(self, env):
+        r = env.client.post("/triage/profiles", json={"content": "version: 1\nsystem: {}\nservices: []\n",
+                                                      "notes": " ", "notes_filename": "n.md"})
+        errors = r.json()["detail"]["errors"]
+        assert r.status_code == 422 and "notes file is empty" in errors and any("system" in e for e in errors)
+
+    def test_stored_notes_reach_the_drafter(self, env):
+        seen = []
+        original = env.draft_answer
+
+        def capture(profile, base, known, scope="full"):
+            seen.append(profile)
+            return original(profile, base, known, scope)
+
+        env.draft_answer = capture
+        env.draft(env.upload_with_notes()["id"])
+        assert "read replica of\n  orders-db" in seen[0].notes or "read replica" in seen[0].notes
+        assert "orders-db" in seen[0].known_ids()
