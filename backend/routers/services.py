@@ -11,7 +11,8 @@ GET  /services/{id}                                    viewer   one service, its
 GET  /services/{id}/dependencies?at=<ISO time>         viewer   dependencies now, or at a past moment
 GET  /services/{id}/history                            viewer   every dependency link ever, with dates
 POST /services                                         admin    add a service
-PATCH /services/{id}                                   admin    rename / change type or tier
+PATCH /services/{id}                                   admin    rename / change type, tier, purpose
+                                                                 or known failure modes
 POST /services/{id}/retire                             admin    retire it (closes all its links)
 PUT  /services/{id}/dependencies                       admin    add or change a dependency
 POST /services/{id}/dependencies/remove                admin    end a dependency
@@ -25,10 +26,10 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StringConstraints, field_validator
 from supabase import Client
 
 from core.auth import Principal, Role, require_role
@@ -63,10 +64,18 @@ class ServiceCreateRequest(BaseModel):
         return v
 
 
+# Same limits as a system profile (engine/system_profile.py).
+Purpose = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+FailureMode = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+
+
 class ServiceUpdateRequest(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=200)
     type: Optional[str] = Field(default=None, min_length=1, max_length=50)
     tier: Optional[str] = Field(default=None, max_length=50)
+    purpose: Optional[Purpose] = Field(default=None, description="null clears it")
+    known_failure_modes: Optional[list[FailureMode]] = Field(default=None, max_length=20,
+                                                             description="Replaces the list; [] clears it")
 
 
 class DependencyRequest(BaseModel):

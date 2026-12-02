@@ -91,6 +91,8 @@ export interface Analysis {
   llm_latency_ms: number | null;
   category_confidence: number | null;
   severity_confidence: number | null;
+  /** Which triage wording was used (0 = built-in; null = not recorded). */
+  question_set_version?: number | null;
   needs_review: boolean;
   review_reasons: string[];
   service_context: ServiceRef[];
@@ -115,7 +117,180 @@ export interface Service {
   name: string;
   type: string;
   tier: string | null;
+  purpose?: string | null;
+  known_failure_modes?: string[];
   retired_at: string | null;
+}
+
+export interface ServiceLink {
+  id: string;
+  name: string;
+  type: string;
+  kind: string;
+  protocol: string | null;
+}
+
+export interface ServiceDetail extends Service {
+  dependencies: ServiceLink[];
+  dependents: ServiceLink[];
+  blast_radius: { id: string; name: string | null; hops: number }[];
+}
+
+export interface ServiceFactsInput {
+  tier: string | null;
+  purpose: string | null;
+  known_failure_modes: string[];
+}
+
+// --- triage setup (backend/routers/triage_setup.py) ---------------------------
+
+export interface ProfileContent {
+  system: { name: string; description?: string; business_hours?: string; worst_outcomes?: string[] };
+  services: {
+    id: string;
+    name?: string;
+    tier?: string;
+    purpose?: string;
+    depends_on?: { target: string; kind?: string; protocol?: string; type?: string }[];
+    known_failure_modes?: string[];
+  }[];
+  escalation_hints?: string[];
+  sample_alerts?: { service_id: string; alert: string; expected_category: string; expected_severity: number }[];
+  notes?: string;
+}
+
+export interface ProfileSummary {
+  system: string;
+  services: number;
+  dependencies: number;
+  sample_alerts: number;
+  notes_chars: number;
+}
+
+export interface ProfileInput {
+  content: string;
+  filename: string;
+  notes?: string;
+  notes_filename?: string;
+  import_services?: boolean;
+}
+
+export interface ProfileCheck {
+  sha256: string;
+  summary: ProfileSummary;
+  warnings: string[];
+  content: ProfileContent;
+}
+
+export interface ProfileRow {
+  id: string;
+  sha256: string;
+  filename: string | null;
+  uploaded_by: string;
+  uploaded_at: string;
+  summary: ProfileSummary | null;
+}
+
+export interface ImportReport {
+  services_created: string[];
+  services_updated: string[];
+  services_unchanged: string[];
+  dependencies: Record<string, number>;
+  errors: string[];
+}
+
+export interface ProfileUploadResult extends ProfileRow {
+  warnings: string[];
+  import: ImportReport | null;
+}
+
+export interface QuestionSpec {
+  incident_category: { instructions: string; criteria: Record<string, string> };
+  severity: { instructions: string; levels: string[] };
+  needs_escalation: { instructions: string };
+}
+
+export interface WordingChange {
+  field: string;
+  before: string | null;
+  after: string | null;
+}
+
+export interface Gate {
+  passed: boolean;
+  failures: string[];
+}
+
+export interface CalibrationState {
+  status?: "running" | "completed" | "failed";
+  baseline_version?: number;
+  gate?: Gate;
+  error?: string;
+  started_at?: string;
+  finished_at?: string;
+}
+
+export interface CalibrationMetrics {
+  total: number;
+  category_correct: number;
+  severity_exact: number;
+  ai_runs: number;
+  reviews: number;
+  missed_serious: string[];
+  unknown_not_reviewed: string[];
+}
+
+export interface TriagePolicy {
+  severity_threshold: number;
+  escalation_threshold: number;
+  min_category_confidence: number;
+  min_severity_confidence: number;
+}
+
+export interface CalibrationDetails extends CalibrationState {
+  samples?: number;
+  failed_samples?: Record<string, string>;
+  policy?: TriagePolicy;
+  candidate?: { version: number; metrics: CalibrationMetrics };
+  baseline?: { version: number; metrics: CalibrationMetrics };
+}
+
+export type QuestionSetStatus = "built-in" | "draft" | "approved" | "active" | "retired" | "rejected";
+
+export interface QuestionSetSummary {
+  version: number;
+  status: QuestionSetStatus;
+  active: boolean;
+  rationale: string | null;
+  profile_id: string | null;
+  based_on_version: number | null;
+  drafted_by_model: string | null;
+  created_by: string | null;
+  created_at: string | null;
+  approved_by: string | null;
+  activated_at: string | null;
+  calibration: CalibrationState | null;
+}
+
+export interface QuestionSetList {
+  active_version: number;
+  versions: QuestionSetSummary[];
+  policy: TriagePolicy;
+}
+
+export interface QuestionSetDetail extends QuestionSetSummary {
+  questions: QuestionSpec;
+  warnings: string[];
+  review_note?: string | null;
+  changes_from_active: WordingChange[];
+  changes_from_builtin: WordingChange[];
+  calibration_details?: CalibrationDetails | null;
+}
+
+export interface QuestionSetInput {
+  questions: QuestionSpec;
+  rationale?: string;
+  profile_id?: string;
 }
 
 export type Disposition =

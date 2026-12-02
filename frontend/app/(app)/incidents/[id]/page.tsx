@@ -7,6 +7,7 @@ import { Suspense } from "react";
 
 import { AnalysisBadge, ReviewBadge, SeverityBadge } from "@/components/incident-badges";
 import { Markdown } from "@/components/markdown";
+import { ServiceFactsCard } from "@/components/service-facts";
 import { StatusControl } from "@/components/status-control";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { Alert } from "@/components/ui/field";
@@ -25,6 +26,7 @@ import {
   timeAgo,
 } from "@/lib/format";
 import type { Analysis, AuditEvent, Disposition, Incident, Person } from "@/lib/types";
+import { versionLabel } from "@/lib/questions";
 import { useQuery } from "@/lib/use-query";
 
 export default function IncidentPage() {
@@ -56,6 +58,9 @@ function IncidentDetail() {
     enabled: !!incident,
     intervalMs: busy ? 3_000 : 15_000,
   });
+
+  const serviceId = incident?.service_id ?? "";
+  const service = useQuery(`service:${serviceId}`, () => api.getService(serviceId), { enabled: !!serviceId });
 
   const submitted = params.get("from") === "alert" ? (params.get("d") as Disposition | null) : null;
 
@@ -132,6 +137,7 @@ function IncidentDetail() {
             }}
           />
           <FactsCard incident={incident} analysis={latest} />
+          <ServiceFactsCard serviceId={incident.service_id} service={service.data} error={service.error} />
           <RelatedCard incident={incident} analysis={latest} />
           <TimelineCard events={timeline.data} error={timeline.error} />
         </div>
@@ -272,6 +278,18 @@ function FactsCard({ incident, analysis }: { incident: Incident; analysis: Analy
               <Fact label="Chance it escalates">{percent(analysis.escalation_noul)}</Fact>
               <Fact label="Category confidence">{percent(analysis.category_confidence)}</Fact>
               <Fact label="Severity confidence">{percent(analysis.severity_confidence)}</Fact>
+              <Fact label="Triage questions">
+                {analysis.question_set_version === null || analysis.question_set_version === undefined ? (
+                  "Not recorded"
+                ) : (
+                  <Link
+                    href={`/triage/questions/${analysis.question_set_version}`}
+                    className="underline underline-offset-4"
+                  >
+                    {versionLabel(analysis.question_set_version)}
+                  </Link>
+                )}
+              </Fact>
             </>
           ) : null}
           <Fact label="Incident id">
@@ -284,6 +302,7 @@ function FactsCard({ incident, analysis }: { incident: Incident; analysis: Analy
 }
 
 function RelatedCard({ incident, analysis }: { incident: Incident; analysis: Analysis | undefined }) {
+  // What triage was told at the time; the Affected service card shows the map as it is now.
   const dependencies = analysis?.service_context ?? [];
   const affected = analysis?.blast_radius ?? [];
   const cause = incident.probable_cause;
@@ -305,7 +324,7 @@ function RelatedCard({ incident, analysis }: { incident: Incident; analysis: Ana
         ) : null}
         {dependencies.length ? (
           <ServiceList
-            title={`${incident.service_id} depends on`}
+            title={`${incident.service_id} depended on, when analysed`}
             items={dependencies.map((d) => `${d.name ?? d.id ?? "?"}${d.protocol ? ` (${d.protocol})` : ""}`)}
           />
         ) : null}

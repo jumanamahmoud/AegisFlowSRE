@@ -1,6 +1,6 @@
 # Design: triage questions tailored to the monitored system
 
-**Status:** steps A–E are built on the `tailored-triage` branch (not merged into `main`); how to use it: [tailored-triage.md](tailored-triage.md). Step F (dashboard page) is not built. Still for discussion with the supervisor (section 14).
+**Status:** steps A–F are built on the `phase-5-triage-ui` branch (not merged into `main`); how to use it: [tailored-triage.md](tailored-triage.md). The dashboard (step F) has a manual editor; AI drafting stays in the API and script. Still for discussion with the supervisor (section 14).
 **Related requirements:** FR-28 (feedback tunes triage), FR-29 / FR-30 (service map and catalog import), FR-17 (audit timeline), NFR AI safety and auditability.
 
 ## 1. The idea in one paragraph

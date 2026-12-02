@@ -12,6 +12,9 @@ import { hasRole, useAuth, useMe } from "@/lib/auth";
 const NAV = [
   { href: "/incidents", label: "Incidents", minimum: "viewer" as const },
   { href: "/alerts/new", label: "Report an alert", minimum: "responder" as const },
+  { href: "/services", label: "Services", minimum: "viewer" as const },
+  { href: "/triage/questions", label: "Triage questions", minimum: "viewer" as const },
+  { href: "/triage/profiles", label: "System profile", minimum: "admin" as const },
 ];
 
 export function AppShell({ children }: { children: React.ReactNode }) {
@@ -22,12 +25,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <div className="flex min-h-full flex-1 flex-col">
       <header className="sticky top-0 z-10 border-b bg-background/90 backdrop-blur">
-        <div className="mx-auto flex h-14 max-w-6xl items-center gap-3 px-4 sm:gap-6">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 gap-y-1.5 px-4 pt-2.5 sm:gap-x-6">
           <Link href="/incidents" className="flex shrink-0 items-center gap-2 font-semibold">
             <ShieldAlert className="size-5" aria-hidden />
             AegisFlow
           </Link>
-          <nav className="flex min-w-0 items-center gap-1 overflow-x-auto text-sm" aria-label="Main">
+          <nav className="order-last -mx-2.5 flex w-full min-w-0 items-center gap-1 overflow-x-auto pb-2 text-sm" aria-label="Main">
             {NAV.filter((item) => hasRole(me, item.minimum)).map((item) => {
               const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
               return (

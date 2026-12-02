@@ -151,6 +151,31 @@ class TestServiceMap:
         ev = env.db.tables["audit_events"][-1]
         assert ev["payload"]["changes"] == {"name": "Payments", "tier": "gold"}
 
+    def test_update_facts(self, env):
+        self._setup(env)
+        r = env.client.patch("/services/payment-service", json={
+            "tier": "critical", "purpose": "  Takes card payments. ", "known_failure_modes": ["pool exhausted"]})
+        assert r.status_code == 200
+        assert (r.json()["purpose"], r.json()["known_failure_modes"]) == ("Takes card payments.", ["pool exhausted"])
+        assert "service.updated" == env.audit()[-1]
+        # null / [] clear them
+        r = env.client.patch("/services/payment-service", json={"purpose": None, "known_failure_modes": []})
+        assert (r.json()["purpose"], r.json()["known_failure_modes"]) == (None, [])
+
+    @pytest.mark.parametrize("body", [
+        {"purpose": "x" * 501}, {"purpose": "   "}, {"known_failure_modes": ["x"] * 21},
+        {"known_failure_modes": ["x" * 201]}, {"known_failure_modes": [" "]},
+    ])
+    def test_update_facts_limits(self, env, body):
+        self._setup(env)
+        assert env.client.patch("/services/payment-service", json=body).status_code == 422
+
+    @pytest.mark.parametrize("who", [VIEWER, RESPONDER])
+    def test_only_admins_update_facts(self, env, who):
+        self._setup(env)
+        env.login(who)
+        assert env.client.patch("/services/payment-service", json={"purpose": "x"}).status_code == 403
+
     @pytest.mark.parametrize("body,code", [
         ({"id": "Bad Id", "name": "x"}, 422),
         ({"id": "-starts-with-dash", "name": "x"}, 422),

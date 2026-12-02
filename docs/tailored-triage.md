@@ -467,8 +467,22 @@ against 17 with 0.4 fewer reviews. Drafts stay optional, behind the gate.
 - `AEGIS_ESCALATION_THRESHOLD` wasn't in `backend/.env` when this ran; 0.24
   was set for these commands only.
 
+## In the dashboard
+
+| Page | Who | What |
+|---|---|---|
+| Triage questions | everyone reads, admins change | versions, differences from the active or built-in wording, manual editor, calibration, approve, activate, roll back to version 0 |
+| System profile | admins | check a YAML/JSON profile with optional Markdown notes, see what's in it, upload, optionally import its services |
+| Services | everyone reads, admins change | tier, purpose, known failure modes and dependencies |
+
+An incident's details show the question-set version used and the affected
+service's facts. The versions page shows the escalation threshold the backend
+is really using. `POST /triage/profiles/validate` is the dry run behind the
+profile check; `PATCH /services/{id}` also takes `purpose` and
+`known_failure_modes`.
+
 ## Not built yet
 
-- The dashboard's "Triage setup" page (design section 11). For now, use the
-  API or the script.
+- AI drafting in the dashboard (API and script only, on purpose: the built-in
+  wording is the default).
 - System-specific sub-categories (open question 3 in the design).

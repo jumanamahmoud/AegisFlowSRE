@@ -251,6 +251,32 @@ class TestProfilesAndDrafts:
         assert stored["sha256"] == profile["sha256"] and stored["content"]["system"]["name"] == "ShopFast"
         assert env.client.get("/triage/profiles").json()[0]["id"] == profile["id"]
 
+    def test_validate_shows_the_parsed_profile_and_saves_nothing(self, env):
+        r = env.client.post("/triage/profiles/validate", json={
+            "content": PROFILE, "filename": "shopfast.yaml", "notes": "# Notes", "notes_filename": "n.md",
+            "import_services": True})
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["summary"]["services"] == len(body["content"]["services"]) and body["content"]["notes"] == "# Notes"
+        assert env.graph.services == {} and env.events() == [] and not env.sb.tables.get("system_profiles")
+
+    def test_validate_lists_every_problem(self, env):
+        r = env.client.post("/triage/profiles/validate", json={
+            "content": "version: 1", "filename": "p.yaml", "notes": "x", "notes_filename": "n.docx"})
+        assert r.status_code == 422 and len(r.json()["detail"]["errors"]) >= 2
+
+    def test_validate_is_admin_only(self, env):
+        env.login(VIEWER)
+        assert env.client.post("/triage/profiles/validate", json={"content": PROFILE}).status_code == 403
+
+    def test_versions_show_the_policy_and_changes_from_builtin(self, env, monkeypatch):
+        monkeypatch.setenv("AEGIS_ESCALATION_THRESHOLD", "0.24")
+        assert env.client.post("/triage/question-sets", json={"questions": tailored_spec()}).status_code == 201
+        assert env.client.get("/triage/question-sets").json()["policy"]["escalation_threshold"] == 0.24
+        fields = {c["field"] for c in env.client.get("/triage/question-sets/1").json()["changes_from_builtin"]}
+        assert fields == {"incident_category.criteria.database", "severity.levels[3]"}
+        assert env.client.get("/triage/question-sets/0").json()["changes_from_builtin"] == []
+
     def test_import_needs_the_service_map(self, env):
         env.app.dependency_overrides[triage_setup.get_service_graph] = lambda: None
         r = env.client.post("/triage/profiles", json={"content": PROFILE, "import_services": True})

@@ -129,6 +129,18 @@ beforeEach(() => {
       { id: "checkout-service", name: "Checkout Service", type: "service", tier: null, retired_at: null },
       { id: "old-service", name: "Old", type: "service", tier: null, retired_at: "2026-01-01T00:00:00Z" },
     ]),
+    getService: vi.fn(async () => ({
+      id: "checkout-service",
+      name: "Checkout Service",
+      type: "service",
+      tier: "critical",
+      purpose: "Builds the basket and starts the card payment.",
+      known_failure_modes: ["payment timeouts surfacing as checkout errors"],
+      retired_at: null,
+      dependencies: [{ id: "redis", name: "redis-cache", type: "cache", kind: "external", protocol: "TCP" }],
+      dependents: [],
+      blast_radius: [],
+    })),
     submitAlert: vi.fn(),
     changeStatus: vi.fn(),
     assign: vi.fn(),
@@ -138,6 +150,31 @@ beforeEach(() => {
     ]),
     summary: vi.fn(async () => ({ open: 1, mitigating: 0, resolved: 0, closed: 0, active: 1 })),
   };
+});
+
+// --- triage details on an incident -------------------------------------------
+
+describe("Triage details", () => {
+  it("shows the question set used and the affected service's facts", async () => {
+    auth.api.getAnalyses.mockResolvedValue([analysis({ question_set_version: 0 })]);
+    render(<IncidentPage />);
+    expect(await screen.findByRole("link", { name: "Built-in (version 0)" })).toHaveAttribute(
+      "href",
+      "/triage/questions/0",
+    );
+    expect(await screen.findByText("Builds the basket and starts the card payment.")).toBeInTheDocument();
+    expect(screen.getByText("payment timeouts surfacing as checkout errors")).toBeInTheDocument();
+    expect(screen.getByText("redis-cache (TCP)")).toBeInTheDocument();
+    expect(auth.api.getService).toHaveBeenCalledWith("checkout-service");
+  });
+
+  it("copes with older analyses and services that aren't in the map", async () => {
+    auth.api.getAnalyses.mockResolvedValue([analysis({ question_set_version: null })]);
+    auth.api.getService.mockRejectedValue(new ApiError(404, "Service not found: checkout-service"));
+    render(<IncidentPage />);
+    expect(await screen.findByText("Not recorded")).toBeInTheDocument();
+    expect(await screen.findByText(/isn't in the service map/)).toBeInTheDocument();
+  });
 });
 
 // --- login -------------------------------------------------------------------

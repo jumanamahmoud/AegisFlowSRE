@@ -7,6 +7,7 @@ Endpoints                                         who
 ---------                                         ---
 POST /triage/profiles                             admin    upload a system profile (YAML/JSON text);
                                                            optionally import its services (FR-30)
+POST /triage/profiles/validate                    admin    check a profile and show what's in it; saves nothing
 GET  /triage/profiles                             admin    uploaded profiles, newest first
 GET  /triage/profiles/{id}                        admin    one profile
 GET  /triage/question-sets                        viewer   every version and which one is active
@@ -27,6 +28,7 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Literal, Optional
@@ -233,13 +235,8 @@ def _known_ids(profile: SystemProfile | None, graph) -> set[str]:
 # ---------------------------------------------------------------------------
 
 
-@router.post("/profiles", status_code=status.HTTP_201_CREATED)
-def upload_profile(
-    payload: ProfileUploadRequest,
-    sb: Client = Depends(get_supabase),
-    graph=Depends(get_service_graph),
-    user: Principal = Depends(admin),
-) -> dict:
+def _parse_upload(payload: ProfileUploadRequest) -> tuple[SystemProfile, str, str | None]:
+    """(profile with its notes attached, profile sha256, notes sha256), or a 422 listing every problem."""
     errors: list[str] = []
     profile = notes = notes_sha256 = None
     try:
@@ -253,14 +250,31 @@ def upload_profile(
             errors += [e if e.startswith("notes") else f"notes: {e}" for e in exc.errors]
     if errors:
         raise _problem(status.HTTP_422_UNPROCESSABLE_ENTITY, "The profile isn't valid", errors)
-    profile = attach_notes(profile, notes)
+    return attach_notes(profile, notes), sha256, notes_sha256
 
+
+@router.post("/profiles/validate")
+def validate_profile(payload: ProfileUploadRequest, user: Principal = Depends(admin)) -> dict:
+    """A dry run: the same checks as an upload, with nothing saved or imported."""
+    profile, sha256, _ = _parse_upload(payload)
+    return {"sha256": sha256, "summary": profile.summary(), "warnings": injection_warnings(profile),
+            "content": profile.model_dump(mode="json", exclude_none=True)}
+
+
+@router.post("/profiles", status_code=status.HTTP_201_CREATED)
+def upload_profile(
+    payload: ProfileUploadRequest,
+    sb: Client = Depends(get_supabase),
+    graph=Depends(get_service_graph),
+    user: Principal = Depends(admin),
+) -> dict:
+    profile, sha256, notes_sha256 = _parse_upload(payload)
     store = QuestionSetStore(sb)
     row = store.save_profile(profile.model_dump(mode="json", exclude_none=True), sha256, payload.filename, user.actor)
     warnings = injection_warnings(profile)
     _audit(sb, AuditEventType.TRIAGE_PROFILE_UPLOADED,
            {"profile_id": row["id"], "sha256": sha256, "filename": payload.filename, **profile.summary(),
-            "notes_sha256": notes_sha256, "notes_filename": payload.notes_filename if notes else None,
+            "notes_sha256": notes_sha256, "notes_filename": payload.notes_filename if profile.notes else None,
             "warnings": len(warnings)}, user.actor)
 
     report = None
@@ -305,7 +319,7 @@ def list_question_sets(sb: Client = Depends(get_supabase), user: Principal = Dep
     active = next((r["version"] for r in rows if r["status"] == "active"), BUILTIN_VERSION)
     versions = [_version_summary(r, active) for r in rows]
     versions.append({**_BUILTIN_SUMMARY, "active": active == BUILTIN_VERSION})
-    return {"active_version": active, "versions": versions}
+    return {"active_version": active, "versions": versions, "policy": asdict(TriagePolicy.from_env())}
 
 
 @router.get("/question-sets/{version}")
@@ -314,7 +328,8 @@ def get_question_set(version: int, sb: Client = Depends(get_supabase), user: Pri
     active = store.active_question_set()
     if version == BUILTIN_VERSION:
         return {**_BUILTIN_SUMMARY, "active": active.builtin, "questions": BUILTIN.spec,
-                "changes_from_active": diff_specs(active.spec, BUILTIN.spec), "warnings": []}
+                "changes_from_active": diff_specs(active.spec, BUILTIN.spec), "changes_from_builtin": [],
+                "warnings": []}
     row = store.get_set(version)
     if row is None:
         raise _problem(status.HTTP_404_NOT_FOUND, f"Question set version {version} not found")
@@ -324,6 +339,7 @@ def get_question_set(version: int, sb: Client = Depends(get_supabase), user: Pri
         "warnings": row.get("warnings") or [],
         "review_note": row.get("review_note"),
         "changes_from_active": diff_specs(active.spec, row["questions"]),
+        "changes_from_builtin": diff_specs(BUILTIN.spec, row["questions"]),
         "calibration_details": row.get("calibration"),
     }
 
