@@ -260,6 +260,26 @@ class TestProfilesAndDrafts:
         assert body["summary"]["services"] == len(body["content"]["services"]) and body["content"]["notes"] == "# Notes"
         assert env.graph.services == {} and env.events() == [] and not env.sb.tables.get("system_profiles")
 
+    def test_profile_can_be_edited_and_uploaded_again(self, env):
+        first = env.upload_with_notes()
+        got = env.client.get(f"/triage/profiles/{first['id']}").json()
+        assert "notes" not in got["yaml"].splitlines()[0] and got["yaml"].startswith("version: 1\n")
+        # unchanged text gives back exactly the same profile
+        same = env.client.post("/triage/profiles/validate", json={
+            "content": got["yaml"], "filename": "shopfast.yaml", "notes": got["content"]["notes"]}).json()
+        assert same["content"] == got["content"]
+        edited = got["yaml"].replace("ShopFast", "ShopFaster", 1)
+        second = env.client.post("/triage/profiles", json={"content": edited, "filename": "shopfast.yaml"}).json()
+        assert second["id"] != first["id"] and second["summary"]["system"] == "ShopFaster"
+        # the old profile is kept as it was
+        assert env.client.get(f"/triage/profiles/{first['id']}").json()["content"] == got["content"]
+
+    def test_profile_that_no_longer_fits_the_rules_has_no_yaml(self, env):
+        first = env.upload()
+        env.sb.tables["system_profiles"][0]["content"] = {"old": True}
+        got = env.client.get(f"/triage/profiles/{first['id']}").json()
+        assert got["yaml"] is None and got["content"] == {"old": True}
+
     def test_validate_lists_every_problem(self, env):
         r = env.client.post("/triage/profiles/validate", json={
             "content": "version: 1", "filename": "p.yaml", "notes": "x", "notes_filename": "n.docx"})

@@ -127,3 +127,11 @@ def test_retire(mapped):
         mapped.retire_service(sid("payment"))
     with pytest.raises(ServiceNotFoundError):
         mapped.set_dependency(sid("checkout"), sid("payment"))
+    restored = mapped.restore_service(sid("payment"))
+    assert restored["retired_at"] is None
+    assert sid("payment") in {s["id"] for s in mapped.list_services()}
+    assert mapped.get_dependencies(sid("payment")) == []  # its old links stay closed
+    with pytest.raises(ServiceNotFoundError):
+        mapped.restore_service(sid("payment"))
+    cleared = mapped.update_service(sid("payment"), {"tier": None, "known_failure_modes": []})
+    assert cleared["tier"] is None and cleared["known_failure_modes"] == []

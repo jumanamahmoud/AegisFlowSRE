@@ -92,7 +92,9 @@ function Editor({ source, builtin }: { source: QuestionSetDetail; builtin: Quest
   const [initial] = useState<Wording>(() => toWording(source.questions));
   const [wording, setWording] = useState<Wording>(initial);
   const [rationale, setRationale] = useState("");
-  const [profileId, setProfileId] = useState("");
+  // Starts with the profile of the version being copied, if any.
+  const sourceProfile = source.profile_id ?? "";
+  const [profileId, setProfileId] = useState(sourceProfile);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [problem, setProblem] = useState<{ message: string; errors: string[] } | null>(null);
   const [saving, setSaving] = useState(false);
@@ -107,7 +109,8 @@ function Editor({ source, builtin }: { source: QuestionSetDetail; builtin: Quest
   if (active.data) options.push(["active", `Version ${activeVersion} (active)`]);
   if (source.version !== 0 && source.version !== activeVersion) options.push(["source", versionLabel(source.version)]);
   const changes = wordingChanges(compare[against], wording);
-  const unchanged = wordingChanges(initial, wording).length === 0;
+  // Tying the same wording to another profile is a change too: its sample alerts join the calibration.
+  const unchanged = wordingChanges(initial, wording).length === 0 && profileId === sourceProfile;
 
   async function onSubmit(event: React.FormEvent) {
     event.preventDefault();
@@ -252,7 +255,7 @@ function Editor({ source, builtin }: { source: QuestionSetDetail; builtin: Quest
           ) : null}
           {problem ? <ProblemAlert title="The draft wasn't saved" {...problem} /> : null}
           <div className="flex items-center justify-end gap-3">
-            {unchanged ? <span className="text-xs text-muted-foreground">Change some wording first</span> : null}
+            {unchanged ? <span className="text-xs text-muted-foreground">Change some wording or choose a profile first</span> : null}
             <Button type="submit" size="lg" disabled={saving || unchanged}>
               {saving ? "Saving…" : "Save draft"}
             </Button>

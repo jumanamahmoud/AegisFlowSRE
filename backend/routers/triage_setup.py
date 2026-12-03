@@ -9,7 +9,7 @@ POST /triage/profiles                             admin    upload a system profi
                                                            optionally import its services (FR-30)
 POST /triage/profiles/validate                    admin    check a profile and show what's in it; saves nothing
 GET  /triage/profiles                             admin    uploaded profiles, newest first
-GET  /triage/profiles/{id}                        admin    one profile
+GET  /triage/profiles/{id}                        admin    one profile, also as YAML to edit and upload again
 GET  /triage/question-sets                        viewer   every version and which one is active
 GET  /triage/question-sets/{version}              viewer   one version, with what it changes vs the active one
 POST /triage/question-sets                        admin    save a hand-written draft
@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any, Callable, Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from supabase import Client
 
 from core.auth import Principal, Role, require_role
@@ -66,6 +66,7 @@ from engine.system_profile import (
     injection_warnings,
     parse_notes,
     parse_profile,
+    profile_yaml,
 )
 from engine.triage_policy import TriagePolicy
 from models.incident import AuditEventType
@@ -286,7 +287,9 @@ def upload_profile(
         _audit(sb, AuditEventType.TRIAGE_PROFILE_IMPORTED, {
             "profile_id": row["id"],
             "services_created": len(report["services_created"]),
+            "services_restored": len(report["services_restored"]),
             "services_updated": len(report["services_updated"]),
+            "services_retired": report["services_retired"],
             "dependencies": report["dependencies"],
             "errors": len(report["errors"]),
         }, user.actor)
@@ -304,7 +307,11 @@ def get_profile(profile_id: str, sb: Client = Depends(get_supabase), user: Princ
     row = QuestionSetStore(sb).get_profile(profile_id)
     if row is None:
         raise _problem(status.HTTP_404_NOT_FOUND, "Profile not found")
-    return {**_profile_summary(row), "content": row["content"]}
+    try:
+        text = profile_yaml(SystemProfile.model_validate(row["content"]))
+    except ValidationError:  # saved under older rules
+        text = None
+    return {**_profile_summary(row), "content": row["content"], "yaml": text}
 
 
 # ---------------------------------------------------------------------------

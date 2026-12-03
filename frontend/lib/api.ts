@@ -13,6 +13,7 @@ import type {
   Me,
   Person,
   ProfileCheck,
+  ProfileDetail,
   ProfileInput,
   ProfileRow,
   ProfileUploadResult,
@@ -196,6 +197,10 @@ export class ApiClient {
 
   listProfiles() {
     return this.request<ProfileRow[]>("/triage/profiles");
+  }
+
+  getProfile(id: string) {
+    return this.request<ProfileDetail>(`/triage/profiles/${encodeURIComponent(id)}`);
   }
 
   listQuestionSets() {

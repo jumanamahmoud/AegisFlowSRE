@@ -99,6 +99,14 @@ class FakeServiceGraph:
                 closed += 1
         return closed
 
+    def restore_service(self, service_id) -> dict:
+        self._check()
+        s = self.services.get(service_id)
+        if not s or not s["retired_at"]:
+            raise ServiceNotFoundError(service_id)
+        s.update(retired_at=None, updated_at=_now())
+        return dict(s)
+
     def set_dependency(self, service_id, target_id, target_kind="service", protocol="HTTPS",
                        target_type=None) -> str:
         self._check()

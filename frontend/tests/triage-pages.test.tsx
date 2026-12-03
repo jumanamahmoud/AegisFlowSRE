@@ -42,6 +42,7 @@ vi.mock("@/lib/auth", async (importOriginal) => {
 
 import ServicePage from "@/app/(app)/services/[id]/page";
 import ServicesPage from "@/app/(app)/services/page";
+import EditProfilePage from "@/app/(app)/triage/profiles/[id]/page";
 import ProfilesPage from "@/app/(app)/triage/profiles/page";
 import QuestionSetPage from "@/app/(app)/triage/questions/[version]/page";
 import NewQuestionSetPage from "@/app/(app)/triage/questions/new/page";
@@ -151,6 +152,7 @@ beforeEach(() => {
     rejectQuestionSet: vi.fn(),
     activateQuestionSet: vi.fn(),
     listProfiles: vi.fn(async () => []),
+    getProfile: vi.fn(),
     validateProfile: vi.fn(),
     uploadProfile: vi.fn(),
     listServices: vi.fn(async () => [SERVICE]),
@@ -360,6 +362,22 @@ describe("Manual editor", () => {
     expect(screen.getByRole("button", { name: "Save draft" })).toBeDisabled();
   });
 
+  it("saves unchanged wording tied to a profile", async () => {
+    auth.api.listProfiles.mockResolvedValue([
+      {
+        id: "p1", sha256: "a".repeat(64), filename: "shop.yaml", uploaded_by: "ana@example.com",
+        uploaded_at: "2026-12-02T10:00:00Z",
+        summary: { system: "Shop", services: 1, dependencies: 0, sample_alerts: 2, notes_chars: 0 },
+      },
+    ]);
+    render(<NewQuestionSetPage />);
+    await screen.findByLabelText("Database");
+    expect(screen.getByRole("button", { name: "Save draft" })).toBeDisabled();
+    await userEvent.selectOptions(await screen.findByLabelText("System profile (optional)"), "p1");
+    await userEvent.click(screen.getByRole("button", { name: "Save draft" }));
+    expect(auth.api.createQuestionSet).toHaveBeenCalledWith({ questions: SPEC, profile_id: "p1" });
+  });
+
   it("stops on a local problem", async () => {
     render(<NewQuestionSetPage />);
     fireEvent.change(await screen.findByLabelText("Critical"), { target: { value: "Worst" } });
@@ -435,24 +453,71 @@ describe("System profile upload", () => {
     expect(await screen.findByText("The service map was not changed.")).toBeInTheDocument();
   });
 
-  it("imports only after confirming, and reports what wasn't imported", async () => {
-    auth.api.validateProfile.mockResolvedValue(check);
-    auth.api.uploadProfile.mockResolvedValue({
-      id: "p1", warnings: [],
-      import: {
-        services_created: ["a"], services_updated: [], services_unchanged: [], dependencies: { created: 1 },
-        errors: ["old: retired in the service map; skipped"],
-      },
+  describe("importing", () => {
+    beforeEach(() => {
+      auth.api.validateProfile.mockResolvedValue(check);
+      auth.api.uploadProfile.mockResolvedValue({
+        id: "p1", warnings: [],
+        import: {
+          services_created: ["a"], services_restored: [], services_updated: [], services_unchanged: [],
+          services_retired: ["test-service"], dependencies: { created: 1, removed: 2 },
+          errors: ["a -> b: service not found"],
+        },
+      });
     });
+
+    async function startImport() {
+      render(<ProfilesPage />);
+      await choose(/Profile \(required\)/, yaml());
+      await userEvent.click(screen.getByRole("button", { name: "Check files" }));
+      await userEvent.click(await screen.findByRole("checkbox"));
+      await userEvent.click(screen.getByRole("button", { name: "Upload and import" }));
+    }
+
+    it("says what the map already has and replaces it only after confirming", async () => {
+      auth.api.listServices.mockResolvedValue([SERVICE, { ...SERVICE, id: "test-service" }]);
+      await startImport();
+      const dialog = within(await screen.findByRole("alertdialog"));
+      expect(dialog.getByText(/already has 2 services/)).toBeInTheDocument();
+      expect(dialog.getByText("1 service is not in this profile and will be removed:")).toBeInTheDocument();
+      expect(dialog.getAllByRole("listitem").map((li) => li.textContent)).toEqual(["test-service"]);
+      expect(auth.api.uploadProfile).not.toHaveBeenCalled();
+      await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+      expect(auth.api.uploadProfile).not.toHaveBeenCalled();
+      await userEvent.click(screen.getByRole("button", { name: "Upload and import" }));
+      await userEvent.click(
+        within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Replace" }),
+      );
+      expect(auth.api.uploadProfile.mock.calls[0][0]).toMatchObject({ import_services: true });
+      expect(await screen.findByText("a -> b: service not found")).toBeInTheDocument();
+      expect(screen.getByText(/1 removed\. Dependencies: .*2 removed\./)).toBeInTheDocument();
+    });
+
+    it("doesn't ask when the map is empty", async () => {
+      auth.api.listServices.mockResolvedValue([]);
+      await startImport();
+      expect(await screen.findByText("a -> b: service not found")).toBeInTheDocument();
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+    });
+
+    it("uploads nothing when the map can't be read", async () => {
+      auth.api.listServices.mockRejectedValue(new ApiError(503, "The service map can't be reached"));
+      await startImport();
+      expect(await screen.findByText("The service map can't be reached")).toBeInTheDocument();
+      expect(auth.api.uploadProfile).not.toHaveBeenCalled();
+    });
+  });
+
+  it("shows and offers an example of each file, and describes the fields", async () => {
     render(<ProfilesPage />);
-    await choose(/Profile \(required\)/, yaml());
-    await userEvent.click(screen.getByRole("button", { name: "Check files" }));
-    await userEvent.click(await screen.findByRole("checkbox"));
-    await userEvent.click(screen.getByRole("button", { name: "Upload and import" }));
-    expect(auth.api.uploadProfile).not.toHaveBeenCalled();
-    await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Upload and import" }));
-    expect(auth.api.uploadProfile.mock.calls[0][0]).toMatchObject({ import_services: true });
-    expect(await screen.findByText("old: retired in the service map; skipped")).toBeInTheDocument();
+    expect(screen.getByLabelText("Example")).toHaveTextContent("depends_on:");
+    expect(screen.getByText("critical, standard or low. Nothing else.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "JSON" }));
+    expect(JSON.parse(screen.getByLabelText("Example").textContent ?? "").version).toBe(1);
+    const link = screen.getByRole("link", { name: "Download profile-example.json" });
+    expect(link).toHaveAttribute("download", "profile-example.json");
+    await userEvent.click(screen.getByRole("button", { name: "Notes (Markdown)" }));
+    expect(screen.getByLabelText("Example")).toHaveTextContent("# Notes from the platform team");
   });
 
   it("lists every problem the backend found", async () => {
@@ -484,6 +549,75 @@ describe("System profile upload", () => {
     expect(await screen.findByRole("button", { name: "Upload profile" })).toBeInTheDocument();
     await choose(/Profile \(required\)/, new File(["{}"], "other.json"));
     expect(screen.queryByRole("button", { name: "Upload profile" })).toBeNull();
+  });
+});
+
+describe("Profile editing", () => {
+  const row = {
+    id: "p1", sha256: "a".repeat(64), filename: "shop.json", uploaded_by: "ana@example.com",
+    uploaded_at: "2026-12-02T10:00:00Z",
+    summary: { system: "Shop", services: 1, dependencies: 0, sample_alerts: 0, notes_chars: 7 },
+  };
+  const content = { system: { name: "Shop" }, services: [{ id: "cart-service" }], notes: "# Notes" };
+  const result = { sha256: "b".repeat(64), summary: row.summary, warnings: [], content };
+
+  beforeEach(() => {
+    nav.params = { id: "p1" };
+    auth.api.getProfile.mockResolvedValue({ ...row, content, yaml: "version: 1\n" });
+    auth.api.validateProfile.mockResolvedValue(result);
+    auth.api.uploadProfile.mockResolvedValue({ ...row, id: "p2", import: null, warnings: [] });
+  });
+
+  it("is linked from the list", async () => {
+    auth.api.listProfiles.mockResolvedValue([row]);
+    render(<ProfilesPage />);
+    expect(await screen.findByRole("link", { name: /^Edit Shop/ })).toHaveAttribute("href", "/triage/profiles/p1");
+  });
+
+  it("is for admins only", () => {
+    auth.state.me = responder;
+    render(<EditProfilePage />);
+    expect(screen.getByText("Only administrators can use this page")).toBeInTheDocument();
+    expect(auth.api.getProfile).not.toHaveBeenCalled();
+  });
+
+  it("checks the edited text and saves it as a new YAML profile", async () => {
+    render(<EditProfilePage />);
+    const box = await screen.findByLabelText("Profile (YAML)");
+    expect(screen.getByLabelText("Notes (Markdown, optional)")).toHaveValue("# Notes");
+    expect(screen.getByRole("button", { name: "Check changes" })).toBeDisabled();
+    fireEvent.change(box, { target: { value: "version: 1\n# edited" } });
+    await userEvent.click(screen.getByRole("button", { name: "Check changes" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Upload profile" }));
+    expect(auth.api.uploadProfile).toHaveBeenCalledWith({
+      content: "version: 1\n# edited", filename: "shop.yaml", notes: "# Notes", notes_filename: "notes.md",
+      import_services: false,
+    });
+    expect(await screen.findByText("The service map was not changed.")).toBeInTheDocument();
+  });
+
+  it("drops the check when the text changes again, and leaves out emptied notes", async () => {
+    render(<EditProfilePage />);
+    fireEvent.change(await screen.findByLabelText("Notes (Markdown, optional)"), { target: { value: " " } });
+    await userEvent.click(screen.getByRole("button", { name: "Check changes" }));
+    expect(auth.api.validateProfile).toHaveBeenCalledWith({ content: "version: 1\n", filename: "shop.yaml" });
+    expect(await screen.findByRole("button", { name: "Upload profile" })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Profile (YAML)"), { target: { value: "version: 2" } });
+    expect(screen.queryByRole("button", { name: "Upload profile" })).toBeNull();
+  });
+
+  it("shows every problem", async () => {
+    auth.api.validateProfile.mockRejectedValue(new ApiError(422, "The profile isn't valid", ["version: Input should be 1"]));
+    render(<EditProfilePage />);
+    fireEvent.change(await screen.findByLabelText("Profile (YAML)"), { target: { value: "version: 2" } });
+    await userEvent.click(screen.getByRole("button", { name: "Check changes" }));
+    expect(await screen.findByText("version: Input should be 1")).toBeInTheDocument();
+  });
+
+  it("says so when an old profile can't be edited", async () => {
+    auth.api.getProfile.mockResolvedValue({ ...row, summary: null, content: {}, yaml: null });
+    render(<EditProfilePage />);
+    expect(await screen.findByText(/can't be edited/)).toBeInTheDocument();
   });
 });
 

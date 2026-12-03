@@ -316,6 +316,22 @@ class Neo4jClient:
         with self.driver.session() as session:
             return session.execute_write(work)
 
+    def restore_service(self, service_id: str) -> dict:
+        """Bring a retired service back. Its old links stay closed."""
+
+        def work(tx):
+            record = tx.run(
+                "MATCH (s:Service {id: $id}) WHERE s.retired_at IS NOT NULL "
+                "REMOVE s.retired_at SET s.updated_at = datetime() RETURN s",
+                id=service_id,
+            ).single()
+            if record is None:
+                raise ServiceNotFoundError(service_id)
+            return _service_dict(record["s"])
+
+        with self.driver.session() as session:
+            return session.execute_write(work)
+
     def set_dependency(
         self, service_id: str, target_id: str, target_kind: str = "service", protocol: str = "HTTPS",
         target_type: str | None = None,

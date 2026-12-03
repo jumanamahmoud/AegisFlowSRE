@@ -191,10 +191,18 @@ export interface ProfileRow {
   summary: ProfileSummary | null;
 }
 
+export interface ProfileDetail extends ProfileRow {
+  content: ProfileContent;
+  /** The profile as an editable YAML file (without the notes); null if it no longer fits the rules. */
+  yaml: string | null;
+}
+
 export interface ImportReport {
   services_created: string[];
+  services_restored: string[];
   services_updated: string[];
   services_unchanged: string[];
+  services_retired: string[];
   dependencies: Record<string, number>;
   errors: string[];
 }

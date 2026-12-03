@@ -115,7 +115,10 @@ Sign in and use your access token: `Authorization: Bearer <token>` (see
 `scripts/get_token.py`).
 
 1. **Upload the profile.** Optionally import its services into the service
-   map (FR-30). The import only adds or updates; it never removes anything.
+   map (FR-30). The import **replaces** the service map: services and
+   links that aren't in the profile are retired, and facts it leaves out are
+   cleared. Nothing is deleted from Neo4j, so the map as it was during a past
+   incident can still be read back.
 
    ```http
    POST /triage/profiles

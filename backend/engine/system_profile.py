@@ -209,6 +209,13 @@ def attach_notes(profile: SystemProfile, notes: str | None) -> SystemProfile:
     return profile.model_copy(update={"notes": notes})
 
 
+def profile_yaml(profile: SystemProfile) -> str:
+    """The profile as a YAML file a person can edit and upload again
+    (without the notes, which are a separate file)."""
+    data = profile.model_dump(mode="json", exclude={"notes"}, exclude_none=True, exclude_defaults=True)
+    return yaml.safe_dump({"version": 1, **data}, sort_keys=False, allow_unicode=True, width=100)
+
+
 def _clean_strings(value):
     """Redact every string the same way alert text is redacted."""
     if isinstance(value, str):

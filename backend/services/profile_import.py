@@ -4,10 +4,11 @@ backend/services/profile_import.py
 Import a system profile's services and dependencies into the service map
 (FR-30: import from an existing service catalog).
 
-The import only **adds or updates**; it never removes a service or a link
-that the profile doesn't mention, so a partial profile can't wipe the map.
-History is kept by the service map itself (links are closed, not deleted).
-Running the same import twice changes nothing the second time.
+The import **replaces** the service map: afterwards the active services, their
+facts and their links are the ones in the profile. Whatever the profile doesn't
+mention is retired or closed, never deleted, so the map as it was during a past
+incident can still be read back. Running the same import twice changes nothing
+the second time.
 """
 
 from __future__ import annotations
@@ -21,47 +22,50 @@ logger = logging.getLogger(__name__)
 
 
 def import_profile(graph, profile: SystemProfile) -> dict:
-    """Create or update every service in ``profile``, then set its dependencies.
+    """Make the service map match ``profile``: create, restore or update its
+    services, set their dependencies, then close every other link and retire
+    every other service.
 
-    Returns a report: services created / updated / unchanged, dependency
-    results (created / updated / unchanged) and per-item errors. One bad
-    entry doesn't stop the rest.
+    Returns a report: services created / restored / updated / unchanged /
+    retired, dependency results (created / updated / unchanged / removed) and
+    per-item errors. One bad entry doesn't stop the rest. An entry that failed
+    is never removed for it, and if no service could be imported, nothing is
+    removed at all.
     """
     report = {
         "services_created": [],
+        "services_restored": [],
         "services_updated": [],
         "services_unchanged": [],
-        "dependencies": {"created": 0, "updated": 0, "unchanged": 0},
+        "services_retired": [],
+        "dependencies": {"created": 0, "updated": 0, "unchanged": 0, "removed": 0},
         "errors": [],
     }
 
+    listed = {svc.id for svc in profile.services}
     importable: set[str] = set()
     for svc in profile.services:
         try:
             existing = graph.get_service(svc.id)
-            if existing and existing.get("retired_at"):
-                report["errors"].append(f"{svc.id}: retired in the service map; skipped")
-                continue
+            # A fact the profile leaves out is cleared: None removes it from the node.
             wanted = {
-                "name": svc.name,
+                "name": svc.name or svc.id,
                 "tier": svc.tier,
                 "purpose": svc.purpose,
-                "known_failure_modes": list(svc.known_failure_modes) or None,
+                "known_failure_modes": list(svc.known_failure_modes),
             }
-            wanted = {k: v for k, v in wanted.items() if v is not None}
+            outcome = "unchanged"
             if existing is None:
-                graph.create_service(svc.id, svc.name or svc.id, "service", svc.tier)
-                extra = {k: v for k, v in wanted.items() if k in ("purpose", "known_failure_modes")}
-                if extra:
-                    graph.update_service(svc.id, extra)
-                report["services_created"].append(svc.id)
-            else:
-                changes = {k: v for k, v in wanted.items() if existing.get(k) != v}
-                if changes:
-                    graph.update_service(svc.id, changes)
-                    report["services_updated"].append(svc.id)
-                else:
-                    report["services_unchanged"].append(svc.id)
+                existing = graph.create_service(svc.id, wanted["name"], "service", svc.tier)
+                outcome = "created"
+            elif existing.get("retired_at"):
+                graph.restore_service(svc.id)
+                outcome = "restored"
+            changes = {k: v for k, v in wanted.items() if existing.get(k) != v}
+            if changes:
+                graph.update_service(svc.id, changes)
+                outcome = "updated" if outcome == "unchanged" else outcome
+            report[f"services_{outcome}"].append(svc.id)
             importable.add(svc.id)
         except Exception as exc:  # keep going: report it
             logger.warning("profile import: service failed", extra={"service_id": svc.id}, exc_info=True)
@@ -72,6 +76,8 @@ def import_profile(graph, profile: SystemProfile) -> dict:
             continue
         for dep in svc.depends_on:
             try:
+                if dep.kind == "service" and dep.target not in listed:  # about to be retired, or never existed
+                    raise ServiceNotFoundError(dep.target)
                 result = graph.set_dependency(svc.id, dep.target, dep.kind, dep.protocol, dep.type)
                 report["dependencies"][result] = report["dependencies"].get(result, 0) + 1
             except ServiceNotFoundError as exc:
@@ -82,4 +88,37 @@ def import_profile(graph, profile: SystemProfile) -> dict:
             except Exception as exc:
                 logger.warning("profile import: dependency failed", exc_info=True)
                 report["errors"].append(f"{svc.id} -> {dep.target}: {exc}")
+
+    if importable:
+        _remove_the_rest(graph, profile, importable, report)
     return report
+
+
+def _remove_the_rest(graph, profile: SystemProfile, importable: set[str], report: dict) -> None:
+    """Close the links and retire the services that the profile doesn't have."""
+    for svc in profile.services:
+        if svc.id not in importable:
+            continue
+        wanted = {(d.kind, d.target) for d in svc.depends_on}
+        try:
+            for link in graph.get_dependencies(svc.id):
+                if (link["kind"], link["id"]) not in wanted:
+                    report["dependencies"]["removed"] += graph.remove_dependency(svc.id, link["id"], link["kind"])
+        except Exception as exc:
+            logger.warning("profile import: closing links failed", extra={"service_id": svc.id}, exc_info=True)
+            report["errors"].append(f"{svc.id}: couldn't remove its old dependencies ({exc})")
+
+    listed = {svc.id for svc in profile.services}
+    try:
+        others = [s["id"] for s in graph.list_services() if s["id"] not in listed]
+    except Exception as exc:
+        logger.warning("profile import: listing services failed", exc_info=True)
+        report["errors"].append(f"couldn't look for services to remove ({exc})")
+        return
+    for sid in others:
+        try:
+            report["dependencies"]["removed"] += graph.retire_service(sid)
+            report["services_retired"].append(sid)
+        except Exception as exc:
+            logger.warning("profile import: retiring failed", extra={"service_id": sid}, exc_info=True)
+            report["errors"].append(f"{sid}: couldn't remove it ({exc})")

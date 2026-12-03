@@ -4,6 +4,7 @@ and the service facts sent to Jev."""
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -149,25 +150,75 @@ class TestImport:
         import_profile(graph, profile)
         report = import_profile(graph, profile)
         assert report["services_unchanged"] == ["payment-service", "checkout-service"]
-        assert report["dependencies"] == {"created": 0, "updated": 0, "unchanged": 2}
+        assert report["dependencies"] == {"created": 0, "updated": 0, "unchanged": 2, "removed": 0}
 
     def test_updates_existing_services(self):
         graph = FakeServiceGraph().add("payment-service")
         report = import_profile(graph, parse_profile(MINIMAL)[0])
-        assert report["services_updated"] == ["payment-service"]
+        assert report["services_updated"] == ["payment-service"] and report["services_retired"] == []
         assert graph.get_service("payment-service")["tier"] == "critical"
 
-    def test_never_removes_what_the_profile_omits(self):
-        graph = FakeServiceGraph().add("payment-service", "fraud-service")
-        import_profile(graph, parse_profile(MINIMAL)[0])
-        assert "fraud-service" in {d["id"] for d in graph.get_dependencies("payment-service")}
+    def test_replaces_what_the_map_had(self):
+        graph = (FakeServiceGraph().add("payment-service", "fraud-service")
+                 .add("payment-service", "old-db", kind="external").add("test-service", "payment-service"))
+        report = import_profile(graph, parse_profile(MINIMAL)[0])
+        assert {s["id"] for s in graph.list_services()} == {"payment-service", "checkout-service"}
+        assert [d["id"] for d in graph.get_dependencies("payment-service")] == ["payment-db"]
+        assert [d["id"] for d in graph.get_dependents("payment-service")] == ["checkout-service"]
+        assert report["services_retired"] == ["fraud-service", "test-service"]
+        assert report["dependencies"]["removed"] == 3 and report["errors"] == []
+        # Closed and retired, not deleted: past incidents can still be read back.
+        assert graph.get_service("test-service")["retired_at"]
+        assert {h["id"] for h in graph.get_dependency_history("payment-service")} == {
+            "fraud-service", "old-db", "payment-db"}
 
-    def test_retired_services_are_skipped(self):
-        graph = FakeServiceGraph().add("payment-service")
+    def test_clears_facts_the_profile_leaves_out(self):
+        graph = FakeServiceGraph().add("checkout-service")
+        graph.update_service("checkout-service", {"name": "Old", "tier": "low", "purpose": "Old.",
+                                                  "known_failure_modes": ["old"]})
+        import_profile(graph, parse_profile(MINIMAL)[0])
+        svc = graph.get_service("checkout-service")
+        assert (svc["name"], svc["tier"], svc["purpose"], svc["known_failure_modes"]) == (
+            "checkout-service", None, None, [])
+
+    def test_brings_back_a_retired_service(self):
+        graph = FakeServiceGraph().add("payment-service", "fraud-service")
         graph.retire_service("payment-service")
         report = import_profile(graph, parse_profile(MINIMAL)[0])
-        assert any("retired" in e for e in report["errors"])
-        assert any("checkout-service -> payment-service" in e for e in report["errors"])
+        assert report["services_restored"] == ["payment-service"] and report["errors"] == []
+        assert graph.get_service("payment-service")["tier"] == "critical"
+        assert [d["id"] for d in graph.get_dependencies("payment-service")] == ["payment-db"]
+
+    def test_a_target_outside_the_profile_is_not_linked(self):
+        graph = FakeServiceGraph().add("ledger-service")
+        profile = parse_profile(MINIMAL.replace("target: payment-service, protocol: gRPC",
+                                                "target: ledger-service, protocol: gRPC"))[0]
+        report = import_profile(graph, profile)
+        assert report["services_retired"] == ["ledger-service"]
+        assert any("checkout-service -> ledger-service" in e for e in report["errors"])
+        assert graph.get_dependency_history("checkout-service") == []
+
+    def test_a_listed_service_that_fails_is_kept(self, monkeypatch):
+        graph = FakeServiceGraph().add("payment-service").add("test-service")
+        update = graph.update_service
+
+        def fail_one(sid, changes):
+            if sid == "payment-service":
+                raise RuntimeError("write failed")
+            return update(sid, changes)
+
+        monkeypatch.setattr(graph, "update_service", fail_one)
+        report = import_profile(graph, parse_profile(MINIMAL)[0])
+        assert {s["id"] for s in graph.list_services()} == {"payment-service", "checkout-service"}
+        assert report["services_retired"] == ["test-service"]
+        assert any("write failed" in e for e in report["errors"])
+
+    def test_removes_nothing_when_nothing_could_be_imported(self, monkeypatch):
+        graph = FakeServiceGraph().add("test-service")
+        monkeypatch.setattr(graph, "create_service", MagicMock(side_effect=RuntimeError("read only")))
+        report = import_profile(graph, parse_profile(MINIMAL)[0])
+        assert [s["id"] for s in graph.list_services()] == ["test-service"]
+        assert report["services_retired"] == [] and report["errors"]
 
     def test_missing_target_is_reported_not_fatal(self):
         profile = parse_profile(MINIMAL.replace("target: payment-service, protocol: gRPC",
@@ -210,3 +261,14 @@ class TestServiceFacts:
 
     def test_unknown_service_gives_no_facts(self):
         assert self._facts(FakeServiceGraph()) == {}
+
+
+def test_dashboard_examples_are_valid():
+    """The examples on the System profile page must be accepted as they are, and say the same thing."""
+    source = Path(__file__).resolve().parents[2] / "frontend" / "lib" / "profile-example.ts"
+    text = source.read_text(encoding="utf-8")
+    examples = dict(re.findall(r"export const (PROFILE_YAML|PROFILE_JSON) = `(.*?)`;", text, re.S))
+    from_yaml, _ = parse_profile(examples["PROFILE_YAML"], "example.yaml")
+    from_json, _ = parse_profile(examples["PROFILE_JSON"], "example.json")
+    assert from_yaml == from_json
+    assert injection_warnings(from_yaml) == []
