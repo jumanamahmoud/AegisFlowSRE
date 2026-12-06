@@ -244,6 +244,16 @@ export function GateResults({ cal }: { cal: CalibrationDetails }) {
           </ul>
         </Alert>
       )}
+      {cal.gate_notes?.length ? (
+        <section aria-label="Before you trust this result" className="text-sm">
+          <h4 className="font-medium">Before you trust this result</h4>
+          <ul className="mt-1 list-disc space-y-0.5 pl-5 text-muted-foreground">
+            {cal.gate_notes.map((n) => (
+              <li key={n}>{n}</li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
       {p ? (
         <dl className="flex flex-wrap gap-x-6 gap-y-1 text-xs text-muted-foreground" aria-label="Triage rule used">
           <div>

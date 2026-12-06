@@ -203,6 +203,62 @@ def render_report(results: list[dict], current: TriagePolicy, ranked: list[tuple
 # ---------------------------------------------------------------------------
 
 
+#: The same wording, run twice, scored up to this many alerts apart (3 Dec:
+#: version 1, identical to the built-in, got 39 and 37 of 46). A difference
+#: this small is not a measurable gain or loss.
+NOISE_MARGIN = 2
+
+
+def answer_breakdown(results: list[dict]) -> dict:
+    """Wrong categories split into cautious ("unknown": a person looks at
+    it) and confident (another category: nobody is told it's in doubt)."""
+    wrong = [r for r in results if r["incident_category"] != r["expected_category"]]
+    cautious = [r["id"] for r in wrong if r["incident_category"] == "unknown"]
+    return {"correct": len(results) - len(wrong), "cautious": cautious,
+            "confident_wrong": [r["id"] for r in wrong if r["incident_category"] != "unknown"]}
+
+
+def _same_wording(a: dict | None, b: dict | None) -> bool:
+    def norm(x):
+        if isinstance(x, dict):
+            return {k: norm(v) for k, v in x.items()}
+        if isinstance(x, list):
+            return [norm(v) for v in x]
+        return " ".join(x.split()) if isinstance(x, str) else x
+
+    return a is not None and b is not None and norm(a) == norm(b)
+
+
+def gate_notes(candidate: Metrics, baseline: Metrics, cand_results: list[dict], base_results: list[dict],
+               candidate_spec: dict | None = None, baseline_spec: dict | None = None) -> list[str]:
+    """What a person should know before trusting the gate's verdict. Never
+    changes it: the gate's rules stay as they are."""
+    notes: list[str] = []
+    if _same_wording(candidate_spec, baseline_spec):
+        notes.append("The wording is identical to the version in use, so any difference between them is "
+                     "Jev's run-to-run variation, not the wording.")
+    diff = candidate.category_correct - baseline.category_correct
+    if abs(diff) <= NOISE_MARGIN:
+        notes.append(f"Category accuracy is {candidate.category_correct} vs {baseline.category_correct} of "
+                     f"{candidate.total}: the same wording can score up to {NOISE_MARGIN} alerts apart between "
+                     f"runs, so this is no measurable gain or loss.")
+    elif diff > 0:
+        notes.append(f"Category accuracy is {diff} alerts better ({candidate.category_correct} vs "
+                     f"{baseline.category_correct}), more than run-to-run variation ({NOISE_MARGIN}).")
+    if candidate.severity_exact < baseline.severity_exact:
+        notes.append(f"Severity is exactly right on {candidate.severity_exact} alerts vs "
+                     f"{baseline.severity_exact} with the version in use (not part of the gate).")
+    if candidate.reviews != baseline.reviews or candidate.ai_runs != baseline.ai_runs:
+        notes.append(f"Alerts sent to a person: {candidate.reviews} vs {baseline.reviews}; AI analyses: "
+                     f"{candidate.ai_runs} vs {baseline.ai_runs} (not part of the gate).")
+    c, b = answer_breakdown(cand_results), answer_breakdown(base_results)
+    if c["cautious"] or b["cautious"]:
+        notes.append(f"Of the wrong categories, {len(c['cautious'])} (vs {len(b['cautious'])}) were "
+                     f"\"unknown\", which a person reviews, and {len(c['confident_wrong'])} (vs "
+                     f"{len(b['confident_wrong'])}) were another category.")
+    return notes
+
+
 def gate_check(candidate: Metrics, baseline: Metrics) -> dict:
     """May the candidate question set be approved?
 
@@ -260,6 +316,8 @@ def collect_results(samples: list[dict], classify_fn, question_set, facts_fn=Non
             raise JevUnavailableError(f"Jev failed on {in_a_row} alerts in a row; last error: "
                                       f"{failed[list(failed)[-1]]}")
         facts = facts_fn(s["service_id"]) if facts_fn else None
+        if facts and s.get("hold_out_mode"):
+            facts = _without_mode(facts, s["hold_out_mode"])
         for attempt in range(1, attempts + 1):
             try:
                 jev = classify_fn(sanitize_alert(s["alert"]).text, s["service_id"], facts=facts,
@@ -282,6 +340,16 @@ def collect_results(samples: list[dict], classify_fn, question_set, facts_fn=Non
     if failed and not results:
         raise JevUnavailableError(f"Jev failed on every alert; last error: {failed[list(failed)[-1]]}")
     return results, failed
+
+
+def _without_mode(facts: dict, mode: str) -> dict | None:
+    """``facts`` without the failure mode an alert was made from, so Jev
+    can't answer it by matching the alert to its own source text."""
+    modes = [m for m in facts.get("known_failure_modes", []) if m.strip().lower() != mode.strip().lower()]
+    out = {k: v for k, v in facts.items() if k != "known_failure_modes"}
+    if modes:
+        out["known_failure_modes"] = modes
+    return out or None
 
 
 def compare_question_sets(samples: list[dict], candidate, baseline, policy: TriagePolicy,
@@ -315,6 +383,9 @@ def compare_question_sets(samples: list[dict], candidate, baseline, policy: Tria
         "candidate": {"version": candidate.version, "metrics": cand.as_dict()},
         "baseline": {"version": baseline.version, "metrics": base.as_dict()},
         "gate": gate,
+        "gate_notes": gate_notes(cand, base, cand_results, base_results,
+                                 getattr(candidate, "spec", None), getattr(baseline, "spec", None)),
+        "answers": {"candidate": answer_breakdown(cand_results), "baseline": answer_breakdown(base_results)},
         "results": {"candidate": cand_results, "baseline": base_results},
     }
 

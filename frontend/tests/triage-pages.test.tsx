@@ -375,6 +375,8 @@ describe("Version page", () => {
           gate: { status: passed ? "completed" : "failed", at: "2026-12-03T10:04:00Z" },
         },
         progress: { done: 4, total: 4 },
+        gate_notes: passed ? ["The wording is identical to the version in use, so any difference between them is "
+          + "Jev's run-to-run variation, not the wording."] : [],
         alert_set: ALERT_SET,
         results: { candidate: cand, baseline: [jevAnswer("gen-payment-service-03", "payment-service", "database", 2, "database", 2, 0.7)] },
         diagnostics: passed ? { passed, failures: [], alerts: [], actions: [] } : {
@@ -461,6 +463,8 @@ describe("Version page", () => {
     expect(screen.getByText(/Alerts tested \(2, matched to the profile\)/)).toBeInTheDocument();
     expect(screen.getByText("From the profile's services")).toBeInTheDocument();
     expect(screen.getByText(/Left out of the test \(1\)/)).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Before you trust this result" })).toHaveTextContent(
+      /identical to the version in use/);
     expect(screen.getByRole("link", { name: "Edit wording in the manual editor" })).toHaveAttribute(
       "href", "/triage/questions/new?from=1");
     expect(screen.getByRole("link", { name: "Start again from the built-in" })).toHaveAttribute(

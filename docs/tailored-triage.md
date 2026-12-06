@@ -617,6 +617,51 @@ notes, 5 new drafts, 43 alerts (9 standard, 25 derived, 9 profile), 477 Jev call
   from the same answers with `profile-01` as `dependency` and the other two
   left out, the no-facts gap is −1.2 on 41 alerts.
 
+### Drafter conventions, gate notes and held-out failure modes, n = 5 (2026-12-06)
+
+Changed:
+
+* **Drafter** (`engine/question_drafter.py`): the prompt states how alerts are
+  labelled (the kind of fault, whatever its impact; host faults are
+  infrastructure; only alerts with no fault, cause or system are `unknown`;
+  sending unclear alerts to a person is the triage rule's job). The base
+  `unknown` criterion is copied word for word into every draft, in code.
+* **Gate notes** (`engine/calibration.py`, shown under the verdict as "Before
+  you trust this result"): identical wording, a difference within run-to-run
+  variation (±2 alerts), severity and review/AI-run changes, and wrong answers
+  split into cautious (`unknown`, a person reviews them) and confident. The
+  gate's rules and verdict are unchanged.
+* **Held-out failure modes** (`--hold-out-modes`, experiments only): an alert
+  made from a known failure mode is scored without that mode in its facts.
+  The dashboard still sends every mode, like live triage.
+
+Batch: `docs/calibration/category-batch-20261206-0900.json`, same profile,
+notes and 43 alerts as 4 Dec.
+
+| | Built-in | Drafts (mean, range) | Gap | Gate passed |
+|---|---|---|---|---|
+| 4 Dec, no facts | 41 | 40.2 (39–42) | −0.8 | 2/5 |
+| **6 Dec, no facts** | **41** | **40.4 (37–43)** | **−0.6** | **3/5** |
+| 4 Dec, facts | 39 | 36.6 (34–38) | −2.4 | 0/5 |
+| **6 Dec, facts, modes held out** | **35** | **37.2 (36–39)** | **+2.2** | **5/5** |
+
+* **Drafter rules: no clear change.** Without facts the mean moved 40.2 →
+  40.4, within the noise. One draft got all 43 right; one failed the gate
+  because an `unknown` alert (`cal-20`) would not have gone to review, which
+  the gate caught.
+* **The 4 Dec facts result was inflated by text matching.** With each alert's
+  own failure mode held out, the built-in with facts drops from 39 to 35: four
+  alerts it got right only because the facts repeated them now go to
+  dependency, database or security. The drafts lose less, so with facts every
+  draft passes the gate.
+* **Facts still don't help overall.** Without facts the built-in (41) and the
+  drafts (40.4) both do better than with them.
+* **What's left is label judgement:** `cal-01` (full 503 outage, no cause),
+  `profile-07`, `profile-01` and `profile-08` (the profile's own labels), and
+  two derived alerts with a debatable label: `gen-auth-service-01` (token
+  latency during login surges, read as security) and `gen-inventory-service-02`
+  (reservation cleanup lag, read as database).
+
 ## In the dashboard
 
 | Page | Who | What |

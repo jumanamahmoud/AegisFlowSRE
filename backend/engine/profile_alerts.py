@@ -383,8 +383,8 @@ def derive_alerts(profile: SystemProfile) -> list[dict]:
 
 
 def _with_checks(alert: dict, profile: SystemProfile, kept: list[dict], excluded: list[dict]) -> None:
-    alert = {k: v for k, v in alert.items() if k != "failure_mode"}
     if "skip" in alert:
+        alert = {k: v for k, v in alert.items() if k != "failure_mode"}
         reason = alert.pop("skip")
         excluded.append({**alert, "reasons": [reason]})
         return
@@ -461,7 +461,17 @@ def build_alert_set(profile: SystemProfile, standard: Iterable[dict] = (), overr
             "services": sorted({a["service_id"] for a in kept})}
 
 
-def samples_for_calibration(alert_set: dict) -> list[dict]:
-    """The labelled samples ``engine.calibration`` needs, in the set's order."""
-    return [{k: a[k] for k in ("id", "service_id", "alert", "expected_category", "expected_severity")}
-            for a in alert_set["alerts"]]
+def samples_for_calibration(alert_set: dict, hold_out_modes: bool = False) -> list[dict]:
+    """The labelled samples ``engine.calibration`` needs, in the set's order.
+
+    ``hold_out_modes``: an alert made from a known failure mode is scored
+    without that failure mode in its facts. Otherwise the facts repeat the
+    alert's own text, and "do facts help?" partly measures text matching.
+    Experiments use it; the dashboard doesn't (live triage gets every mode)."""
+    out = []
+    for a in alert_set["alerts"]:
+        s = {k: a[k] for k in ("id", "service_id", "alert", "expected_category", "expected_severity")}
+        if hold_out_modes and a.get("failure_mode"):
+            s["hold_out_mode"] = a["failure_mode"]
+        out.append(s)
+    return out

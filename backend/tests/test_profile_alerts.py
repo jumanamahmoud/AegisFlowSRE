@@ -333,3 +333,12 @@ class TestExplainGate:
     def test_passed_gate_has_nothing_to_explain(self):
         out = explain_gate(calibration([], [], []))
         assert out == {"passed": True, "failures": [], "alerts": [], "actions": []}
+
+
+def test_samples_can_hold_out_their_own_failure_mode(dec3):
+    s = build_alert_set(dec3, STANDARD)
+    plain = samples_for_calibration(s)
+    held = {x["id"]: x for x in samples_for_calibration(s, hold_out_modes=True)}
+    assert all("hold_out_mode" not in x for x in plain)
+    assert held["gen-fraud-service-01"]["hold_out_mode"] == "fraud-service model failing open on inference timeout"
+    assert "hold_out_mode" not in held["profile-01"] and "hold_out_mode" not in held["cal-08"]

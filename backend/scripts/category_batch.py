@@ -126,9 +126,10 @@ def run_batch(args) -> Path:
         # Alerts that match this profile (engine/profile_alerts.py); the notes add ids it may name.
         overrides = json.loads(args.overrides.read_text(encoding="utf-8")) if args.overrides else []
         alert_set = build_alert_set(with_notes, standard, overrides)
-        samples = samples_for_calibration(alert_set)
+        samples = samples_for_calibration(alert_set, hold_out_modes=args.hold_out_modes)
         print(f"{len(samples)} profile-matched alerts {alert_set['counts']}; "
-              f"{len(alert_set['excluded'])} alerts left out", flush=True)
+              f"{len(alert_set['excluded'])} alerts left out"
+              + ("; failure modes held out of their own alerts' facts" if args.hold_out_modes else ""), flush=True)
     else:
         samples = standard + [{"id": f"profile-{i:02}", **s.model_dump()}
                               for i, s in enumerate(profile.sample_alerts, 1)]
@@ -142,7 +143,7 @@ def run_batch(args) -> Path:
         path = OUT_DIR / f"category-batch-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M')}.json"
         report = {"profile": str(args.profile), "profile_sha256": sha, "notes": str(args.notes),
                   "notes_sha256": notes_sha, "draft_model": args.draft_model, "jev_model": JEV_MODEL,
-                  "samples": len(samples), "alerts": args.alerts, "alert_set": alert_set,
+                  "samples": len(samples), "alerts": args.alerts, "hold_out_modes": args.hold_out_modes, "alert_set": alert_set,
                   "baseline": {}, "runs": []}
     report["facts"] = {sid: facts_fns["facts"](sid) for sid in sorted({s["service_id"] for s in samples})}
 
@@ -194,6 +195,9 @@ def main() -> int:
                              "that match the profile's services (engine/profile_alerts.py)")
     parser.add_argument("--overrides", type=Path, help="with --alerts profile: a JSON list of alert overrides "
                                                        "(exclude, relabel or add alerts by id)")
+    parser.add_argument("--hold-out-modes", action="store_true",
+                        help="with --alerts profile: score an alert made from a known failure mode without that "
+                             "mode in its facts, so the facts arm doesn't just match the alert to its source text")
     parser.add_argument("--cache", type=Path, default=DEFAULT_CACHE)
     parser.add_argument("--resume", type=Path, help="continue an interrupted category-batch-<time>.json")
     parser.add_argument("--report", type=Path, help="only print the scores of a saved batch (no calls)")

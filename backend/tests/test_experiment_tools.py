@@ -165,10 +165,29 @@ class TestCategoryOnly:
         assert "only incident_category may be returned, not severity" in llm.messages[1][-1]["content"]
 
     def test_category_rules_still_apply(self):
-        bad = {"incident_category": {**CATEGORY, "criteria": {**CATEGORY["criteria"], "unknown": "Other."}}}
+        criteria = {k: v for k, v in CATEGORY["criteria"].items() if k != "security"}
+        bad = {"incident_category": {**CATEGORY, "criteria": criteria}}
         with pytest.raises(DraftError) as exc:
             draft_question_set(PROFILE, BUILTIN, llm=FakeLlm(json.dumps(bad), json.dumps(bad)), scope="category")
-        assert any("unknown" in e for e in exc.value.errors)
+        assert any("security" in e for e in exc.value.errors)
+
+    @pytest.mark.parametrize("scope", ["category", "full"])
+    def test_unknown_keeps_the_base_wording(self, scope):
+        widened = {**CATEGORY, "criteria": {**CATEGORY["criteria"],
+                                             "unknown": "Partial or low-impact alerts that need a person to look."}}
+        answer = {"incident_category": widened} if scope == "category" else {**copy.deepcopy(BUILTIN_SPEC),
+                                                                             "incident_category": widened}
+        draft = draft_question_set(PROFILE, BUILTIN, llm=FakeLlm(json.dumps(answer)), scope=scope)
+        assert draft.spec["incident_category"]["criteria"]["unknown"] ==             BUILTIN_SPEC["incident_category"]["criteria"]["unknown"]
+        assert draft.spec["incident_category"]["criteria"]["database"] == CATEGORY["criteria"]["database"]
+
+    def test_prompt_states_the_labelling_conventions(self):
+        from engine.question_drafter import build_messages
+
+        for scope in ("category", "full"):
+            system = build_messages(PROFILE, BUILTIN, scope=scope)[0]["content"]
+            assert "How alerts are labelled" in system and "word for word" in system
+            assert "is \"infrastructure\", even with no customer impact" in system
 
     def test_missing_category_is_rejected(self):
         with pytest.raises(DraftError) as exc:

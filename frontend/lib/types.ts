@@ -372,6 +372,8 @@ export interface CalibrationDetails extends CalibrationState {
   alert_set?: AlertSet;
   alert_overrides?: AlertOverride[];
   diagnostics?: GateDiagnostics;
+  /** What to know before trusting the verdict (never changes it). */
+  gate_notes?: string[];
   results?: { candidate: JevResult[]; baseline: JevResult[] };
 }
 

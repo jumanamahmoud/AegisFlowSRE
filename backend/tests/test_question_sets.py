@@ -349,3 +349,55 @@ class TestCalibrationWhenJevFails:
             compare_question_sets(samples, QuestionSet(7, BUILTIN_SPEC), BUILTIN, TriagePolicy(),
                                   classify, sleep=lambda s: None)
         assert len(calls) == 3 * 2  # 3 alerts, 2 tries each
+
+
+class TestGateNotes:
+    """Notes never change the verdict; they say how far to trust it."""
+
+    SAMPLES = [
+        {"id": f"s{i}", "service_id": "payment-service", "alert": f"alert {i}", "expected_category": "database",
+         "expected_severity": 1} for i in range(5)
+    ]
+
+    @staticmethod
+    def classify(answers):
+        def fn(alert, service_id, facts=None, question_set=None):
+            category = answers[question_set.version].pop(0)
+            return {"incident_category": category, "severity_score": 1, "escalation_noul": 0.1,
+                    "category_confidence": 0.9, "severity_confidence": 0.9}
+        return fn
+
+    def run(self, cand, base, spec=BUILTIN_SPEC):
+        return compare_question_sets(self.SAMPLES, QuestionSet(7, spec), BUILTIN, TriagePolicy(),
+                                     self.classify({7: cand, 0: base}))
+
+    def test_identical_wording_and_a_tie_are_called_out(self):
+        result = self.run(["database"] * 5, ["database"] * 4 + ["unknown"])
+        assert result["gate"] == {"passed": True, "failures": []}
+        notes = " ".join(result["gate_notes"])
+        assert "identical to the version in use" in notes and "no measurable gain" in notes
+        assert result["answers"]["baseline"]["cautious"] == ["s4"]
+
+    def test_cautious_and_confident_mistakes_are_counted_apart(self):
+        spec = copy.deepcopy(BUILTIN_SPEC)
+        spec["incident_category"]["instructions"] = "What kind of problem does `alert` show?"
+        result = self.run(["unknown", "application"] + ["database"] * 3, ["database"] * 5, spec)
+        assert not any("identical" in n for n in result["gate_notes"])
+        assert result["answers"]["candidate"] == {"correct": 3, "cautious": ["s0"], "confident_wrong": ["s1"]}
+        assert any("1 (vs 0) were \"unknown\"" in n for n in result["gate_notes"])
+
+    def test_held_out_failure_mode_is_not_in_the_facts(self):
+        from engine.calibration import collect_results
+
+        seen = []
+
+        def classify(alert, service_id, facts=None, question_set=None):
+            seen.append(facts)
+            return {"incident_category": "database", "severity_score": 1, "escalation_noul": 0.1,
+                    "category_confidence": 0.9, "severity_confidence": 0.9}
+
+        facts = {"tier": "critical", "known_failure_modes": ["pool exhausted", "Slow queries"]}
+        samples = [{**self.SAMPLES[0], "hold_out_mode": "slow queries"}, self.SAMPLES[1]]
+        collect_results(samples, classify, BUILTIN, facts_fn=lambda sid: dict(facts))
+        assert seen[0] == {"tier": "critical", "known_failure_modes": ["pool exhausted"]}
+        assert seen[1] == facts
