@@ -13,8 +13,12 @@ live pipeline (step A: tier, purpose, dependencies, known failure modes).
 * Jev answers come from the score cache when they can, and everything is
   saved after each step (--resume continues).
 
-Run from backend/ (per run: 1 draft, 22 Jev calls per arm):
+--alerts profile tests on alerts that match the profile's own services
+instead of the fixed ones (see engine/profile_alerts.py).
+
+Run from backend/ (per run: 1 draft, one Jev call per alert per arm):
     python -m scripts.category_batch samples/profiles/shopfast.yaml --notes samples/profiles/shopfast-notes.md --runs 5
+    python -m scripts.category_batch samples/profiles/shopfast-20261203.yaml --notes samples/profiles/shopfast-20261203-notes.md --alerts profile --runs 5
     python -m scripts.category_batch --report ../docs/calibration/category-batch-<time>.json   # no calls
 """
 
@@ -41,42 +45,12 @@ from engine.question_sets import (  # noqa: E402
     validate_spec,
 )
 from engine.score_cache import ScoreCache, cached_classifier, wording_hash  # noqa: E402
-from engine.service_facts import service_facts  # noqa: E402
-from engine.system_profile import SystemProfile, attach_notes, parse_notes, parse_profile  # noqa: E402
+from engine.profile_alerts import ProfileGraph, build_alert_set, profile_facts, samples_for_calibration  # noqa: E402,F401
+from engine.system_profile import attach_notes, parse_notes, parse_profile  # noqa: E402
 from engine.triage_policy import TriagePolicy  # noqa: E402
 from scripts.compare_configs import DEFAULT_CACHE, OUT_DIR, SAMPLES, _draft, _save, _stats  # noqa: E402
 
 ARMS = ("no_facts", "facts")
-
-
-class ProfileGraph:
-    """The two service-map reads ``service_facts`` needs, answered from a profile."""
-
-    def __init__(self, profile: SystemProfile) -> None:
-        self._services = {s.id: s for s in profile.services}
-
-    def get_service(self, service_id: str) -> dict | None:
-        s = self._services.get(service_id)
-        return s and {"id": s.id, "tier": s.tier, "purpose": s.purpose,
-                      "known_failure_modes": list(s.known_failure_modes)}
-
-    def get_service_context(self, service_id: str) -> list[dict]:
-        s = self._services.get(service_id)
-        if s is None:
-            return []
-        names = {sid: svc.name or sid for sid, svc in self._services.items()}
-        return [{"name": names.get(d.target, d.target) if d.kind == "service" else d.target,
-                 "protocol": d.protocol} for d in s.depends_on]
-
-
-def profile_facts(profile: SystemProfile):
-    """``facts_fn`` for calibration: the facts the live pipeline would send."""
-    graph = ProfileGraph(profile)
-
-    def facts(service_id: str) -> dict | None:
-        return service_facts(graph, service_id, graph.get_service_context(service_id)) or None
-
-    return facts
 
 
 def check_draft(spec: dict, known_ids: set[str]) -> list[str]:
@@ -146,8 +120,18 @@ def run_batch(args) -> Path:
     profile, sha = parse_profile(args.profile.read_bytes(), args.profile.name)
     notes, notes_sha = parse_notes(args.notes.read_bytes(), args.notes.name)
     with_notes = attach_notes(profile, notes)
-    samples = json.loads(SAMPLES.read_text(encoding="utf-8"))["alerts"]
-    samples += [{"id": f"profile-{i:02}", **s.model_dump()} for i, s in enumerate(profile.sample_alerts, 1)]
+    standard = json.loads(SAMPLES.read_text(encoding="utf-8"))["alerts"]
+    alert_set = None
+    if args.alerts == "profile":
+        # Alerts that match this profile (engine/profile_alerts.py); the notes add ids it may name.
+        overrides = json.loads(args.overrides.read_text(encoding="utf-8")) if args.overrides else []
+        alert_set = build_alert_set(with_notes, standard, overrides)
+        samples = samples_for_calibration(alert_set)
+        print(f"{len(samples)} profile-matched alerts {alert_set['counts']}; "
+              f"{len(alert_set['excluded'])} alerts left out", flush=True)
+    else:
+        samples = standard + [{"id": f"profile-{i:02}", **s.model_dump()}
+                              for i, s in enumerate(profile.sample_alerts, 1)]
     cache = ScoreCache(args.cache)
     jev = cached_classifier(classify, cache, samples, JEV_MODEL)
     facts_fns = {"no_facts": None, "facts": profile_facts(profile)}
@@ -158,7 +142,8 @@ def run_batch(args) -> Path:
         path = OUT_DIR / f"category-batch-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M')}.json"
         report = {"profile": str(args.profile), "profile_sha256": sha, "notes": str(args.notes),
                   "notes_sha256": notes_sha, "draft_model": args.draft_model, "jev_model": JEV_MODEL,
-                  "samples": len(samples), "baseline": {}, "runs": []}
+                  "samples": len(samples), "alerts": args.alerts, "alert_set": alert_set,
+                  "baseline": {}, "runs": []}
     report["facts"] = {sid: facts_fns["facts"](sid) for sid in sorted({s["service_id"] for s in samples})}
 
     for arm in ARMS:
@@ -204,6 +189,11 @@ def main() -> int:
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--escalation-threshold", type=float, default=0.24)
     parser.add_argument("--draft-model", default="openai/gpt-oss-120b", help="pin the drafting model")
+    parser.add_argument("--alerts", choices=("standard", "profile"), default="standard",
+                        help="standard: the fixed calibration alerts plus the profile's samples. profile: alerts "
+                             "that match the profile's services (engine/profile_alerts.py)")
+    parser.add_argument("--overrides", type=Path, help="with --alerts profile: a JSON list of alert overrides "
+                                                       "(exclude, relabel or add alerts by id)")
     parser.add_argument("--cache", type=Path, default=DEFAULT_CACHE)
     parser.add_argument("--resume", type=Path, help="continue an interrupted category-batch-<time>.json")
     parser.add_argument("--report", type=Path, help="only print the scores of a saved batch (no calls)")

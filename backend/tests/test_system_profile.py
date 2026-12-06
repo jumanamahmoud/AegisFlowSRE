@@ -241,9 +241,22 @@ class TestServiceFacts:
     def test_collects_tier_purpose_modes_and_dependencies(self):
         graph = FakeServiceGraph()
         import_profile(graph, parse_profile(MINIMAL)[0])
-        facts = self._facts(graph, [{"name": "payment-db", "type": "database", "protocol": "TCP"}])
+        facts = self._facts(graph, [{"id": "payment-db", "name": "payment-db", "kind": "external",
+                                     "type": "database", "protocol": "TCP"}])
         assert facts == {"tier": "critical", "purpose": "Takes card payments.",
-                         "known_failure_modes": ["pool exhausted"], "depends_on": ["payment-db"]}
+                         "known_failure_modes": ["pool exhausted"], "depends_on": ["payment-db (external database)"]}
+
+    def test_dependencies_use_the_ids_alerts_use_and_say_what_they_are(self):
+        context = [
+            {"id": "fraud-service", "name": "Fraud Screening Service", "kind": "service", "type": "service"},
+            {"id": "redis-cache", "name": "redis-cache", "kind": "external", "type": "cache"},
+            {"id": "mystery", "name": "mystery", "kind": "external", "type": "ExternalSystem"},
+            {"name": "legacy-db", "type": "db"},  # an older map entry: no id or kind
+            {"kind": "service"},  # nothing to name it by
+        ]
+        assert self._facts(FakeServiceGraph(), context)["depends_on"] == [
+            "fraud-service (internal service)", "redis-cache (external cache)", "mystery (external system)",
+            "legacy-db (db)"]
 
     def test_redacts_sensitive_values(self):
         graph = FakeServiceGraph().add("payment-service")

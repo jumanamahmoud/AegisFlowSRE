@@ -16,7 +16,8 @@ from engine.triage_policy import (
     TriagePolicy,
 )
 
-POLICY = TriagePolicy()
+# The spec's original rule (escalation >= 0.5); the tests below were written for it.
+POLICY = TriagePolicy(escalation_threshold=0.5)
 
 
 def jev(category="database", sev=1, noul=0.2, cat_conf=0.9, sev_conf=0.9):
@@ -74,9 +75,10 @@ class TestDecision:
         assert TriagePolicy.from_env().decide(jev(sev=1, noul=0.0)).run_ai
 
     def test_defaults_match_spec(self):
-        # Spec FR-6: AI runs when severity >= 2 or escalation likelihood >= 50%.
+        # Spec FR-6 said severity >= 2 or escalation >= 50%; calibration lowered the escalation
+        # threshold to 0.24 (docs/tailored-triage.md), so no serious alert skips the AI.
         p = TriagePolicy()
-        assert (p.severity_threshold, p.escalation_threshold) == (2, 0.5)
+        assert (p.severity_threshold, p.escalation_threshold) == (2, 0.24)
 
 
 # ---------------------------------------------------------------------------

@@ -234,7 +234,7 @@ class JevUnavailableError(RuntimeError):
 
 def collect_results(samples: list[dict], classify_fn, question_set, facts_fn=None,
                     attempts: int = SAMPLE_ATTEMPTS, pause_s: float | None = None,
-                    sleep=None) -> tuple[list[dict], dict[str, str]]:
+                    sleep=None, on_result=None) -> tuple[list[dict], dict[str, str]]:
     """Run ``classify_fn`` (engine.jev_check.classify) with ``question_set``
     on labelled samples, as the live pipeline would (sanitized alert text,
     service facts when ``facts_fn`` is given).
@@ -243,7 +243,8 @@ def collect_results(samples: list[dict], classify_fn, question_set, facts_fn=Non
     out) is tried again after a pause; if it still fails it is listed in
     ``failed`` (id -> error) and the run goes on. Raises
     ``JevUnavailableError`` if Jev fails on ``MAX_FAILURES_IN_A_ROW`` alerts
-    in a row, or on every alert.
+    in a row, or on every alert. ``on_result(sample_id)`` is called after
+    each sample, answered or not (for progress).
     """
     import time
 
@@ -276,6 +277,8 @@ def collect_results(samples: list[dict], classify_fn, question_set, facts_fn=Non
                                                       "expected_severity")}, **jev})
                 in_a_row = 0
             break
+        if on_result:
+            on_result(s["id"])
     if failed and not results:
         raise JevUnavailableError(f"Jev failed on every alert; last error: {failed[list(failed)[-1]]}")
     return results, failed

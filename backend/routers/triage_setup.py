@@ -10,11 +10,14 @@ POST /triage/profiles                             admin    upload a system profi
 POST /triage/profiles/validate                    admin    check a profile and show what's in it; saves nothing
 GET  /triage/profiles                             admin    uploaded profiles, newest first
 GET  /triage/profiles/{id}                        admin    one profile, also as YAML to edit and upload again
+GET  /triage/profiles/{id}/test-alerts            admin    the labelled alerts calibration would use for it
 GET  /triage/question-sets                        viewer   every version and which one is active
 GET  /triage/question-sets/{version}              viewer   one version, with what it changes vs the active one
 POST /triage/question-sets                        admin    save a hand-written draft
 POST /triage/question-sets/draft                  admin    draft a version from a profile with the AI
-POST /triage/question-sets/{version}/calibrate    admin    run the calibration gate (in the background)
+POST /triage/question-sets/{version}/calibrate    admin    run the calibration gate (in the background);
+                                                           a version tied to a profile is tested on
+                                                           alerts that match that profile
 POST /triage/question-sets/{version}/approve      admin    approve a draft that passed the gate
 POST /triage/question-sets/{version}/reject       admin    reject a draft
 POST /triage/question-sets/{version}/activate     admin    make it the wording triage uses
@@ -46,6 +49,8 @@ from database.question_set_store import (
 )
 from database.supabase_client import get_supabase
 from engine.calibration import compare_question_sets
+from engine.gate_explain import explain_gate
+from engine.profile_alerts import build_alert_set, profile_facts, samples_for_calibration
 from engine.question_drafter import Draft, DraftError, draft_question_set
 from engine.service_facts import service_facts
 from engine.question_sets import (
@@ -147,6 +152,22 @@ class ManualDraftRequest(BaseModel):
     profile_id: Optional[str] = None
 
 
+class AlertOverride(BaseModel):
+    """A person's correction to the test alerts: leave one out, relabel it, or add one."""
+    id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9._-]+$")
+    exclude: bool = False
+    service_id: Optional[str] = Field(default=None, max_length=100)
+    alert: Optional[str] = Field(default=None, min_length=1, max_length=2000)
+    expected_category: Optional[str] = Field(default=None, max_length=30)
+    expected_severity: Optional[int] = Field(default=None, ge=0, le=3)
+
+
+class CalibrateRequest(BaseModel):
+    alert_overrides: list[AlertOverride] = Field(default_factory=list, max_length=200)
+    include_standard: bool = Field(default=True, description="With a profile: also use the standard alerts "
+                                                             "that fit it")
+
+
 class NoteRequest(BaseModel):
     note: Optional[str] = Field(default=None, max_length=2000)
 
@@ -173,7 +194,10 @@ def _graph_service_ids(graph) -> set[str]:
     try:
         ids = {s["id"] for s in graph.list_services(include_retired=True)}
         for sid in list(ids):
-            ids.update(d["name"] for d in graph.get_service_context(sid) or [] if isinstance(d.get("name"), str))
+            for d in graph.get_service_context(sid) or []:
+                ident = d.get("id") or d.get("name")
+                if isinstance(ident, str):
+                    ids.add(ident)
         return ids
     except Exception:
         logger.warning("could not list services for validation", exc_info=True)
@@ -314,6 +338,19 @@ def get_profile(profile_id: str, sb: Client = Depends(get_supabase), user: Princ
     return {**_profile_summary(row), "content": row["content"], "yaml": text}
 
 
+@router.get("/profiles/{profile_id}/test-alerts")
+def profile_test_alerts(profile_id: str, sb: Client = Depends(get_supabase),
+                        samples: list[dict] = Depends(get_calibration_samples),
+                        user: Principal = Depends(admin)) -> dict:
+    """The labelled alerts a calibration tied to this profile would use, and
+    the standard alerts left out because they don't match it."""
+    _, profile = _load_profile(QuestionSetStore(sb), profile_id)
+    alert_set = build_alert_set(profile, samples)
+    facts = profile_facts(profile)
+    return {**alert_set, "facts": {sid: facts(sid) for sid in alert_set["services"]},
+            "summary": _alert_summary(alert_set)}
+
+
 # ---------------------------------------------------------------------------
 # Question sets: reading
 # ---------------------------------------------------------------------------
@@ -413,14 +450,29 @@ def draft_from_profile(
 # ---------------------------------------------------------------------------
 
 
-def _profile_samples(store: QuestionSetStore, profile_id: str | None) -> list[dict]:
-    if not profile_id:
-        return []
-    row = store.get_profile(profile_id)
-    if row is None:
-        return []
-    profile = SystemProfile.model_validate(row["content"])
-    return [{"id": f"profile-{i:02}", **s.model_dump()} for i, s in enumerate(profile.sample_alerts, 1)]
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _step(status_: str, detail: str | None = None, error: str | None = None) -> dict:
+    out = {"status": status_, "at": _now()}
+    if detail:
+        out["detail"] = detail
+    if error:
+        out["error"] = error
+    return out
+
+
+def _alert_summary(alert_set: dict) -> str:
+    c = alert_set["counts"]
+    parts = [f"{n} {label}" for label, n in (("from the profile's samples", c.get("profile", 0)),
+                                             ("derived from its services", c.get("derived", 0)),
+                                             ("standard", c.get("standard", 0)),
+                                             ("added or relabelled by a person", c.get("override", 0))) if n]
+    out = f"{len(alert_set['alerts'])} alerts: " + ", ".join(parts)
+    if alert_set["excluded"]:
+        out += f"; {len(alert_set['excluded'])} left out because they don't match the profile"
+    return out
 
 
 def _facts_fn(graph):
@@ -436,19 +488,47 @@ def _facts_fn(graph):
     return facts
 
 
+#: Progress is saved after this many Jev answers.
+PROGRESS_EVERY = 5
+
+
 def run_calibration(sb: Client, version: int, candidate: QuestionSet, baseline: QuestionSet,
-                    samples: list[dict], classify_fn, facts_fn, actor: str) -> None:
+                    samples: list[dict], classify_fn, facts_fn, actor: str,
+                    profile_services: set[str] | None = None) -> None:
     """Runs in the background: both versions on every sample (2 Jev calls each)."""
     store = QuestionSetStore(sb)
     started = (store.get_set(version) or {}).get("calibration") or {}
+    total = 2 * len(samples)
+    done = {"n": 0}
+
+    def on_result(*_):
+        done["n"] += 1
+        if done["n"] % PROGRESS_EVERY == 0 and done["n"] < total:
+            try:
+                store.set_calibration(version, {**started, "progress": {"done": done["n"], "total": total}})
+            except Exception:  # progress is only a nicety
+                logger.warning("could not save calibration progress", exc_info=True)
+
+    steps = dict(started.get("steps") or {})
     try:
-        result = compare_question_sets(samples, candidate, baseline, TriagePolicy.from_env(), classify_fn, facts_fn)
-        calibration = {**started, "status": "completed", "finished_at": datetime.now(timezone.utc).isoformat(),
-                       **result}
+        result = compare_question_sets(samples, candidate, baseline, TriagePolicy.from_env(), classify_fn, facts_fn,
+                                       on_result=on_result)
+        steps["evaluation"] = _step("completed", f"{total} Jev answers, {len(result['failed_samples'])} missing")
+        gate = result["gate"]
+        steps["gate"] = _step("completed" if gate["passed"] else "failed",
+                              "Passed" if gate["passed"] else f"{len(gate['failures'])} criteria failed")
+        calibration = {**started, "status": "completed", "finished_at": _now(), **result,
+                       "progress": {"done": total, "total": total}, "steps": steps}
+        alerts = (started.get("alert_set") or {}).get("alerts") or []
+        facts = (started.get("alert_set") or {}).get("facts") or {}
+        calibration["diagnostics"] = explain_gate(calibration, alerts=alerts, facts=facts,
+                                                  candidate_spec=candidate.spec, profile_services=profile_services)
     except Exception as exc:
         logger.exception("question set calibration failed", extra={"version": version})
-        calibration = {**started, "status": "failed", "finished_at": datetime.now(timezone.utc).isoformat(),
-                       "error": f"{type(exc).__name__}: {str(exc)[:300]}"}
+        error = f"{type(exc).__name__}: {str(exc)[:300]}"
+        steps["evaluation"] = _step("failed", error=error)
+        steps["gate"] = _step("skipped", "The alerts couldn't be evaluated")
+        calibration = {**started, "status": "failed", "finished_at": _now(), "error": error, "steps": steps}
     store.set_calibration(version, calibration)
     gate = calibration.get("gate") or {}
     _audit(sb, AuditEventType.QUESTION_SET_CALIBRATED, {
@@ -476,7 +556,9 @@ def calibrate(
     classify_fn=Depends(get_classifier),
     samples: list[dict] = Depends(get_calibration_samples),
     user: Principal = Depends(admin),
+    payload: CalibrateRequest | None = None,
 ) -> dict:
+    payload = payload or CalibrateRequest()
     if version == BUILTIN_VERSION:
         raise _problem(status.HTTP_400_BAD_REQUEST, "The built-in version is the reference; calibrate a draft instead")
     store = QuestionSetStore(sb)
@@ -491,16 +573,65 @@ def calibrate(
     baseline = store.active_question_set()
     if baseline.version == version:
         raise _problem(status.HTTP_409_CONFLICT, "This version is already active")
-    all_samples = list(samples) + _profile_samples(store, row.get("profile_id"))
-    store.set_calibration(version, {
-        "status": "running", "started_at": datetime.now(timezone.utc).isoformat(),
-        "baseline_version": baseline.version, "samples": len(all_samples), "started_by": user.actor,
-    })
+    started_at = _now()
+    record: dict = {"status": "running", "started_at": started_at, "baseline_version": baseline.version,
+                    "started_by": user.actor, "steps": {},
+                    "alert_overrides": [o.model_dump(exclude_none=True) for o in payload.alert_overrides]}
+    profile_id = row.get("profile_id")
+    profile_services: set[str] | None = None
+    if profile_id:
+        # Test on alerts that match the profile, with the facts the profile gives.
+        prow = store.get_profile(profile_id)
+        try:
+            if prow is None:
+                raise ValueError("the profile tied to this version no longer exists")
+            profile = SystemProfile.model_validate(prow["content"])
+        except (ValueError, ValidationError) as exc:
+            record["steps"]["profile"] = _step("failed", error=f"Couldn't read the system profile: {exc}"[:300])
+            _fail_before_start(store, version, record, "The system profile couldn't be read")
+        record["steps"]["profile"] = _step("completed", f"{profile.system.name}: "
+                                                        f"{len(profile.services)} services")
+        alert_set = build_alert_set(profile, samples, [o.model_dump(exclude_none=True)
+                                                       for o in payload.alert_overrides],
+                                    include_standard=payload.include_standard)
+        if not alert_set["alerts"]:
+            record["steps"]["alerts"] = _step("failed", error="No test alert matches this profile")
+            _fail_before_start(store, version, record, "No test alert matches this profile",
+                               [f"{e['id']}: {'; '.join(e['reasons'])}" for e in alert_set["excluded"]][:20])
+        facts_fn = profile_facts(profile)
+        alert_set["facts"] = {sid: facts_fn(sid) for sid in alert_set["services"]}
+        alert_set["source"] = "profile"
+        alert_set["profile_id"] = profile_id
+        profile_services = {s.id for s in profile.services}
+        all_samples = samples_for_calibration(alert_set)
+    else:
+        record["steps"]["profile"] = _step("skipped", "No system profile is tied to this version")
+        all_samples = [{k: s[k] for k in ("id", "service_id", "alert", "expected_category", "expected_severity")}
+                       for s in samples]
+        facts_fn = _facts_fn(graph)
+        alert_set = {"source": "standard", "alerts": [{**s, "source": "standard", "warnings": []}
+                                                      for s in all_samples],
+                     "excluded": [], "overrides": [], "services": sorted({s["service_id"] for s in all_samples}),
+                     "counts": {"standard": len(all_samples)}}
+        alert_set["facts"] = {sid: facts_fn(sid) if facts_fn else None for sid in alert_set["services"]}
+    record["steps"]["alerts"] = _step("completed", _alert_summary(alert_set))
+    record["steps"]["evaluation"] = _step("running", f"{2 * len(all_samples)} Jev calls")
+    record.update(samples=len(all_samples), alert_set=alert_set,
+                  progress={"done": 0, "total": 2 * len(all_samples)})
+    store.set_calibration(version, record)
     candidate = QuestionSet(version, row["questions"])
     background.add_task(run_calibration, sb, version, candidate, baseline, all_samples, classify_fn,
-                        _facts_fn(graph), user.actor)
+                        facts_fn, user.actor, profile_services)
     return {"version": version, "status": "running", "baseline_version": baseline.version,
-            "samples": len(all_samples), "jev_calls": 2 * len(all_samples)}
+            "samples": len(all_samples), "jev_calls": 2 * len(all_samples),
+            "alert_counts": alert_set["counts"], "excluded": len(alert_set["excluded"])}
+
+
+def _fail_before_start(store: QuestionSetStore, version: int, record: dict, message: str,
+                       errors: list[str] | None = None):
+    """Record why the calibration couldn't start (the process view shows it), then answer 422."""
+    store.set_calibration(version, {**record, "status": "failed", "finished_at": _now(), "error": message})
+    raise _problem(status.HTTP_422_UNPROCESSABLE_ENTITY, message, errors)
 
 
 @router.post("/question-sets/{version}/approve")

@@ -255,12 +255,124 @@ export interface TriagePolicy {
   min_severity_confidence: number;
 }
 
+export type StepStatus = "pending" | "running" | "completed" | "failed" | "skipped";
+export type StepName = "profile" | "alerts" | "evaluation" | "gate";
+
+export interface CalibrationStep {
+  status: StepStatus;
+  at?: string;
+  detail?: string;
+  error?: string;
+}
+
+export type AlertSource = "standard" | "derived" | "profile" | "override";
+
+/** A labelled alert the calibration tests on (backend/engine/profile_alerts.py). */
+export interface TestAlert {
+  id: string;
+  service_id: string;
+  alert: string;
+  expected_category: string;
+  expected_severity: number;
+  source: AlertSource;
+  label_basis?: string;
+  warnings?: string[];
+  overrides?: AlertSource;
+}
+
+export interface ExcludedAlert extends Partial<TestAlert> {
+  id: string;
+  reasons: string[];
+}
+
+export interface ServiceFacts {
+  tier?: string;
+  purpose?: string;
+  known_failure_modes?: string[];
+  depends_on?: string[];
+}
+
+export interface AlertSet {
+  source: "profile" | "standard";
+  profile_id?: string;
+  alerts: TestAlert[];
+  excluded: ExcludedAlert[];
+  counts: Partial<Record<AlertSource, number>>;
+  overrides: string[];
+  services: string[];
+  facts?: Record<string, ServiceFacts | null>;
+}
+
+/** A person's correction to the test alerts, sent with a calibration run. */
+export interface AlertOverride {
+  id: string;
+  exclude?: boolean;
+  service_id?: string;
+  alert?: string;
+  expected_category?: string;
+  expected_severity?: number;
+}
+
+/** What Jev answered for one alert. */
+export interface JevResult {
+  id: string;
+  service_id: string;
+  expected_category: string;
+  expected_severity: number;
+  incident_category: string;
+  severity_score: number;
+  escalation_noul: number;
+  category_confidence?: number | null;
+  severity_confidence?: number | null;
+}
+
+export interface AlertAnswer {
+  category: string;
+  severity: number;
+  escalation: number;
+  category_confidence: number | null;
+  severity_confidence: number | null;
+  run_ai: boolean;
+  needs_review: boolean;
+  decision: string;
+}
+
+export type FailureKind = "missed_serious" | "unknown_not_reviewed" | "category_regressed" | "no_answer";
+
+export interface ExplainedAlert {
+  id: string;
+  service_id: string | null;
+  alert: string | null;
+  source: AlertSource | null;
+  label_basis: string | null;
+  kinds: FailureKind[];
+  expected: { category: string; severity: number };
+  candidate: AlertAnswer | null;
+  baseline: AlertAnswer | null;
+  facts: ServiceFacts | null;
+  reasons: string[];
+  actions: string[];
+}
+
+export interface GateDiagnostics {
+  passed: boolean;
+  failures: string[];
+  alerts: ExplainedAlert[];
+  actions: string[];
+}
+
 export interface CalibrationDetails extends CalibrationState {
   samples?: number;
   failed_samples?: Record<string, string>;
   policy?: TriagePolicy;
   candidate?: { version: number; metrics: CalibrationMetrics };
   baseline?: { version: number; metrics: CalibrationMetrics };
+  steps?: Partial<Record<StepName, CalibrationStep>>;
+  progress?: { done: number; total: number };
+  alert_set?: AlertSet;
+  alert_overrides?: AlertOverride[];
+  diagnostics?: GateDiagnostics;
+  results?: { candidate: JevResult[]; baseline: JevResult[] };
 }
 
 export type QuestionSetStatus = "built-in" | "draft" | "approved" | "active" | "retired" | "rejected";

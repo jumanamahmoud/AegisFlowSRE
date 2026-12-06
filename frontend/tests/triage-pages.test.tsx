@@ -48,6 +48,7 @@ import QuestionSetPage from "@/app/(app)/triage/questions/[version]/page";
 import NewQuestionSetPage from "@/app/(app)/triage/questions/new/page";
 import QuestionSetsPage from "@/app/(app)/triage/questions/page";
 import { AppShell } from "@/components/app-shell";
+import { calibrationSteps } from "@/components/calibration-views";
 
 const admin: Me = { user_id: "u1", email: "ana@example.com", role: "admin" };
 const viewer: Me = { user_id: "u2", email: "vic@example.com", role: "viewer" };
@@ -281,8 +282,10 @@ describe("Version page", () => {
   it("explains a failed gate and doesn't offer approval", async () => {
     auth.api.getQuestionSet.mockResolvedValue(draft(calibrated(false)));
     render(<QuestionSetPage />);
-    expect(await screen.findByText(/serious alerts would skip the AI analysis: cal-09/)).toBeInTheDocument();
+    expect(await screen.findByText("Why it failed")).toBeInTheDocument();
+    expect(screen.getAllByText(/serious alerts would skip the AI analysis: cal-09/)).toHaveLength(2);
     expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(screen.queryByText("Final review")).toBeNull();
     expect(screen.getByText("16 of 22")).toBeInTheDocument();
   });
 
@@ -321,6 +324,207 @@ describe("Version page", () => {
       expect(screen.queryByRole("button", { name })).toBeNull();
     }
     expect(screen.queryByRole("link", { name: "New version from this" })).toBeNull();
+  });
+
+  // --- profile-matched calibration: process, gate, final review, failure explanation ---
+
+  const ALERTS = [
+    {
+      id: "gen-payment-service-03", service_id: "payment-service", source: "derived" as const,
+      alert: "payment-service: payment-db connection pool exhaustion for the last 10 minutes.",
+      expected_category: "database", expected_severity: 2,
+      label_basis: "known failure mode; names payment-db → database; tier critical → High", warnings: [],
+    },
+    {
+      id: "profile-09", service_id: "checkout-api", source: "profile" as const,
+      alert: "Unclassified synthetic probe event with missing error code",
+      expected_category: "unknown", expected_severity: 1, warnings: [],
+    },
+  ];
+  const ALERT_SET = {
+    source: "profile" as const, profile_id: "p1", alerts: ALERTS, overrides: [],
+    services: ["checkout-api", "payment-service"], counts: { derived: 1, profile: 1 },
+    excluded: [{ id: "cal-09", service_id: "order-service", reasons: ["service 'order-service' is not in this profile"] }],
+  };
+  const STEPS = {
+    profile: { status: "completed" as const, at: "2026-12-03T10:00:00Z", detail: "ShopFast Commerce Platform: 6 services" },
+    alerts: { status: "completed" as const, at: "2026-12-03T10:00:01Z", detail: "2 alerts: 1 from the profile's samples, 1 derived from its services" },
+  };
+  const jevAnswer = (id: string, sid: string, cat: string, sev: number, gotCat: string, gotSev: number, esc: number) => ({
+    id, service_id: sid, expected_category: cat, expected_severity: sev, incident_category: gotCat,
+    severity_score: gotSev, escalation_noul: esc, category_confidence: 0.9, severity_confidence: 0.9,
+  });
+
+  function profileRun(passed: boolean): Partial<QuestionSetDetail> {
+    const base = calibrated(passed);
+    const details = base.calibration_details!;
+    const cand = passed
+      ? [jevAnswer("gen-payment-service-03", "payment-service", "database", 2, "database", 2, 0.6)]
+      : [jevAnswer("gen-payment-service-03", "payment-service", "database", 2, "database", 1, 0.19)];
+    return {
+      profile_id: "p1",
+      calibration: { ...base.calibration!, gate: passed ? { passed, failures: [] } : {
+        passed, failures: ["serious alerts would skip the AI analysis: gen-payment-service-03"] } },
+      calibration_details: {
+        ...details,
+        gate: passed ? { passed, failures: [] } : {
+          passed, failures: ["serious alerts would skip the AI analysis: gen-payment-service-03"] },
+        steps: {
+          ...STEPS,
+          evaluation: { status: "completed", at: "2026-12-03T10:04:00Z", detail: "4 Jev answers, 0 missing" },
+          gate: { status: passed ? "completed" : "failed", at: "2026-12-03T10:04:00Z" },
+        },
+        progress: { done: 4, total: 4 },
+        alert_set: ALERT_SET,
+        results: { candidate: cand, baseline: [jevAnswer("gen-payment-service-03", "payment-service", "database", 2, "database", 2, 0.7)] },
+        diagnostics: passed ? { passed, failures: [], alerts: [], actions: [] } : {
+          passed, failures: ["serious alerts would skip the AI analysis: gen-payment-service-03"],
+          alerts: [{
+            id: "gen-payment-service-03", service_id: "payment-service", source: "derived",
+            alert: ALERTS[0].alert, label_basis: ALERTS[0].label_basis ?? null, kinds: ["missed_serious"],
+            expected: { category: "database", severity: 2 },
+            candidate: { category: "database", severity: 1, escalation: 0.19, category_confidence: 0.9,
+              severity_confidence: 0.9, run_ai: false, needs_review: false, decision: "severity 1 < 2 and escalation 0.19 < 0.24" },
+            baseline: { category: "database", severity: 2, escalation: 0.7, category_confidence: 0.9,
+              severity_confidence: 0.9, run_ai: true, needs_review: false, decision: "severity 2 >= 2" },
+            facts: { tier: "critical", depends_on: ["fraud-service", "payment-db"] },
+            reasons: ["Threshold boundary: escalation 0.19 is just under 0.24, and severity 1 is under 2.",
+              "The reference wording sent this alert to the AI, so the new wording caused the miss."],
+            actions: ["Adjust the question wording in the editor (start a new version from this one) and calibrate again."],
+          }],
+          actions: ["Adjust the question wording in the editor (start a new version from this one) and calibrate again.",
+            "Check the alert's expected label; relabel or leave it out if it is wrong, then re-run calibration."],
+        },
+      },
+    };
+  }
+
+  it("shows each step while the calibration runs", async () => {
+    const started = new Date().toISOString();
+    auth.api.getQuestionSet.mockResolvedValue(draft({
+      profile_id: "p1",
+      calibration: { status: "running", started_at: started, baseline_version: 0 },
+      calibration_details: {
+        status: "running", started_at: started, baseline_version: 0, samples: 46, alert_set: ALERT_SET,
+        progress: { done: 10, total: 92 },
+        steps: { ...STEPS, evaluation: { status: "running", at: started, detail: "92 Jev calls" } },
+      },
+    }));
+    render(<QuestionSetPage />);
+    const steps = await screen.findByRole("list", { name: "Calibration steps" });
+    const items = within(steps).getAllByRole("listitem");
+    expect(items.map((li) => li.getAttribute("aria-label"))).toEqual([
+      "Read the system profile: Done",
+      "Prepare test alerts that match the profile: Done",
+      "Ask Jev with both wordings: Running",
+      "Check the gate: Waiting",
+    ]);
+    expect(within(steps).getByText("ShopFast Commerce Platform: 6 services")).toBeInTheDocument();
+    expect(within(steps).getByRole("progressbar", { name: "Jev answers" })).toHaveAttribute("aria-valuenow", "10");
+    expect(within(steps).getByText("10 of 92 Jev answers")).toBeInTheDocument();
+    expect(screen.queryByText("Gate results")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Run again" })).toBeNull();
+  });
+
+  it("shows a step that failed, with its error", async () => {
+    auth.api.getQuestionSet.mockResolvedValue(draft({
+      profile_id: "p1",
+      calibration: { status: "failed", baseline_version: 0, error: "Jev failed on 3 alerts in a row" },
+      calibration_details: {
+        status: "failed", baseline_version: 0, error: "Jev failed on 3 alerts in a row",
+        steps: { ...STEPS, evaluation: { status: "failed", error: "Jev failed on 3 alerts in a row" },
+          gate: { status: "skipped", detail: "The alerts couldn't be evaluated" } },
+      },
+    }));
+    render(<QuestionSetPage />);
+    const steps = await screen.findByRole("list", { name: "Calibration steps" });
+    expect(within(steps).getByText("Jev failed on 3 alerts in a row")).toBeInTheDocument();
+    expect(within(steps).getAllByRole("listitem").map((li) => li.getAttribute("aria-label")).slice(2)).toEqual([
+      "Ask Jev with both wordings: Failed", "Check the gate: Skipped"]);
+    expect(screen.getByRole("button", { name: "Run again" })).toBeInTheDocument();
+    expect(screen.queryByText("Why it failed")).toBeNull();
+  });
+
+  it("fills in the steps of an older run", () => {
+    const steps = calibrationSteps(draft(calibrated(true)));
+    expect(Object.values(steps).map((s) => s.status)).toEqual(["skipped", "pending", "completed", "completed"]);
+    expect(Object.values(calibrationSteps(draft())).map((s) => s.status)).toEqual([
+      "pending", "pending", "pending", "pending"]);
+  });
+
+  it("a passed gate shows what was tested and opens the final review with the editor", async () => {
+    auth.api.getQuestionSet.mockResolvedValue(draft(profileRun(true)));
+    render(<QuestionSetPage />);
+    expect(await screen.findByText("Final review")).toBeInTheDocument();
+    expect(screen.getAllByText("Passed the gate")).toHaveLength(1);
+    expect(screen.getByLabelText("Triage rule used")).toHaveTextContent("Escalation threshold 0.24");
+    expect(screen.getByText(/Alerts tested \(2, matched to the profile\)/)).toBeInTheDocument();
+    expect(screen.getByText("From the profile's services")).toBeInTheDocument();
+    expect(screen.getByText(/Left out of the test \(1\)/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Edit wording in the manual editor" })).toHaveAttribute(
+      "href", "/triage/questions/new?from=1");
+    expect(screen.getByRole("link", { name: "Start again from the built-in" })).toHaveAttribute(
+      "href", "/triage/questions/new?from=0");
+    expect(screen.queryByText("Why it failed")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Approve" }));
+    await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Approve" }));
+    expect(auth.api.approveQuestionSet).toHaveBeenCalledWith(1);
+  });
+
+  it("a failed gate explains each alert and re-runs with the person's alert changes", async () => {
+    auth.api.getQuestionSet.mockResolvedValue(draft(profileRun(false)));
+    render(<QuestionSetPage />);
+    expect(await screen.findByText("Why it failed")).toBeInTheDocument();
+    expect(screen.queryByText("Final review")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    const card = within(screen.getByRole("listitem", { name: "Alert gen-payment-service-03" }));
+    expect(card.getByText("Serious alert skipped the AI")).toBeInTheDocument();
+    expect(card.getByText("payment-service")).toBeInTheDocument();
+    expect(card.getByText(ALERTS[0].alert)).toBeInTheDocument();
+    expect(card.getByText(/Label: known failure mode/)).toBeInTheDocument();
+    expect(card.getByText(/Skips the AI: severity 1 < 2 and escalation 0.19 < 0.24/)).toBeInTheDocument();
+    expect(card.getByText(/Facts Jev had: tier critical; depends on fraud-service, payment-db/)).toBeInTheDocument();
+    expect(card.getByText(/^Threshold boundary: escalation 0.19 is just under 0.24/)).toBeInTheDocument();
+    const next = within(screen.getByRole("region", { name: "What to do next" }));
+    expect(next.getByText(/Check the alert's expected label/)).toBeInTheDocument();
+    expect(next.getByRole("link", { name: "Adjust the wording in the editor" })).toHaveAttribute(
+      "href", "/triage/questions/new?from=1");
+    expect(next.getByRole("link", { name: "Edit the profile's sample alerts" })).toHaveAttribute(
+      "href", "/triage/profiles/p1");
+
+    await userEvent.selectOptions(card.getByLabelText("Expected severity"), "1");
+    await userEvent.click(next.getByRole("button", { name: "Re-run with 1 alert change" }));
+    const dialog = within(screen.getByRole("alertdialog"));
+    expect(dialog.getByText(/1 change\(s\) to the test alerts are included/)).toBeInTheDocument();
+    await userEvent.click(dialog.getByRole("button", { name: "Run calibration" }));
+    expect(auth.api.calibrateQuestionSet).toHaveBeenCalledWith(1, {
+      alert_overrides: [{ id: "gen-payment-service-03", expected_severity: 1 }],
+    });
+  });
+
+  it("leaving an alert out is sent as an exclusion, and earlier changes are kept", async () => {
+    const run = profileRun(false);
+    run.calibration_details!.alert_overrides = [{ id: "profile-09", exclude: true }];
+    auth.api.getQuestionSet.mockResolvedValue(draft(run));
+    render(<QuestionSetPage />);
+    const card = within(await screen.findByRole("listitem", { name: "Alert gen-payment-service-03" }));
+    expect(screen.getByText("1 earlier alert change is kept")).toBeInTheDocument();
+    await userEvent.click(card.getByLabelText("Leave out of the next run"));
+    expect(card.getByLabelText("Expected severity")).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: "Re-run with 1 alert change" }));
+    await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Run calibration" }));
+    expect(auth.api.calibrateQuestionSet).toHaveBeenCalledWith(1, {
+      alert_overrides: [{ id: "profile-09", exclude: true }, { id: "gen-payment-service-03", exclude: true }],
+    });
+  });
+
+  it("viewers see the explanation but can't change or re-run anything", async () => {
+    auth.state.me = viewer;
+    auth.api.getQuestionSet.mockResolvedValue(draft(profileRun(false)));
+    render(<QuestionSetPage />);
+    expect(await screen.findByText("Why it failed")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Leave out of the next run")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Re-run/ })).toBeNull();
   });
 
   it("rejects a version that isn't a number", () => {

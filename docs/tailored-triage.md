@@ -470,11 +470,158 @@ against 17 with 0.4 fewer reviews. Drafts stay optional, behind the gate.
 - `AEGIS_ESCALATION_THRESHOLD` wasn't in `backend/.env` when this ran; 0.24
   was set for these commands only.
 
+## Test alerts that match the profile (2026-12-03)
+
+**The problem.** The standard calibration alerts
+(`backend/samples/calibration/alerts.json`) were written for the example
+ShopFast profile (`api-gateway`, `checkout-service`, `order-service`,
+`notification-service` ...). Scored against another profile they skew the
+result: alerts on services the profile doesn't have get no service facts, the
+tailored category wording can't apply to them, and the alert count changes
+with every profile. With the 3 December profile, 11 of the 20 standard alerts
+were on services it doesn't have.
+
+**What a calibration now tests on** (`backend/engine/profile_alerts.py`).
+A version tied to a profile is calibrated on one set of alerts for that
+profile, from four sources:
+
+| Source | What | Labels |
+|---|---|---|
+| standard | the standard alerts whose service is in the profile and that name nothing outside it (or outside what the service is connected to) | as written |
+| derived | made from the profile's services: one per known failure mode, one per dependency the failure modes don't already cover, a full outage of each critical service, one quiet "all is fine" alert per tier and one vague alert | fixed rules, each with its reason (`label_basis`); no AI |
+| profile | the profile's `sample_alerts` | the profile author's |
+| override | a person's corrections: leave an alert out, relabel it or add one | the person's |
+
+Every alert is checked. An unknown service, a system the profile doesn't
+have, a system the service isn't connected to, or an invalid label leaves the
+alert out (and says why). A doubtful label, such as a low-tier service
+labelled Critical, is kept with a warning. Labels are a person's call.
+
+**Fair comparison.** Both versions (the draft and the reference) answer the
+same alerts with the same service facts, taken from the profile itself rather
+than the live service map, under the same triage rule.
+
+**Threshold.** `AEGIS_ESCALATION_THRESHOLD` now defaults to **0.24** (it was
+0.5), so live triage and calibration use the calibrated threshold even when
+`backend/.env` doesn't set it. The variable still overrides it.
+
+**Where to see it.**
+
+- `GET /triage/profiles/{id}/test-alerts`: the alerts a calibration would use,
+  what was left out and why, and the facts per service.
+- `POST /triage/question-sets/{version}/calibrate` takes an optional
+  `{"alert_overrides": [...]}`; the run records its steps, progress, the
+  alerts, and an explanation of every alert behind a gate failure.
+- `python -m scripts.category_batch PROFILE --notes NOTES --alerts profile`
+  runs the category-only batch on profile-matched alerts.
+
+### Results: category-only batch on profile-matched alerts, n = 5 (2026-12-03)
+
+The 3 December profile (`samples/profiles/shopfast-20261203.yaml`, 6
+services, 9 sample alerts) with its 6,080-character notes, Configuration B,
+pinned `gpt-oss-120b`, threshold 0.24, scored without and with service facts.
+46 alerts: 9 standard, 28 derived, 9 profile samples; 11 standard alerts left
+out (their services aren't in the profile). All 5 drafts pass every check
+(one needed a second attempt). 543 new Jev calls. Data:
+`docs/calibration/category-batch-20261203-2057.json`.
+
+| | Category right, mean (min–max) | Missed serious | "Unknown" not reviewed | Reviews, mean | AI runs, mean | Gate passed |
+|---|---|---|---|---|---|---|
+| Built-in, no facts | 41/46 | 0 | 0 | 18 | 38 | — |
+| B, no facts | 34.8 (33–38) | 0 | 0 | 21.0 | 40.0 | 0/5 |
+| Built-in, facts | 37/46 | 0 | 0 | 16 | 37 | — |
+| B, facts | 34.8 (34–37) | 0 | 0 | 21.0 | 38.0 | 1/5 |
+
+By source (category right; drafts are the mean of 5):
+
+| Alerts | No facts: built-in / drafts | Facts: built-in / drafts |
+|---|---|---|
+| standard (9) | 7 / 6.8 | 6 / 6.6 |
+| derived (28) | 26 / 21.6 | 24 / 22.0 |
+| profile samples (9) | 8 / 6.4 | 7 / 6.2 |
+
+**What it shows:**
+
+- **Safe either way:** no draft and no built-in run misses a serious alert or
+  leaves an unknown alert unreviewed.
+- **The drafts lose categories mainly to `unknown`.** The quiet "CPU at 55%,
+  all normal" alerts and profile-08 go to `unknown` in all 5 drafts, and
+  several application alerts (queue backlog, card authorisations timing out)
+  in 3–5. The notes tell the AI to "route ambiguous or partial telemetry alerts
+  ... to human review", and the drafts widen `unknown` to match. That costs
+  about 3 extra reviews per 46 alerts.
+- **On these alerts the facts lower the built-in's score (41 → 37),** unlike
+  on the standard alerts (15 → 17). With facts, alerts whose text matches a
+  known failure mode or names a dependency are more often filed as
+  `dependency` (gen-payment-service-01, gen-notification-worker-01,
+  profile-01, profile-07: application → dependency).
+- **The derived labels are a judgement too.** Labelling a healthy CPU alert
+  `infrastructure` follows the standard set (cal-16), but the built-in wording
+  also files two of the three as `unknown`. Check derived labels before
+  relying on a gate result; override any you disagree with.
+
+**Recommendation (unchanged): keep the built-in wording.** On alerts matched to
+the profile it beats every category-only draft without facts and all but one
+with facts. If tailoring continues, keep the notes' "route ambiguous alerts to
+review" guidance out of the category criteria, so drafts stop widening
+`unknown`.
+
+### Label and facts fixes, then the batch again, n = 5 (2026-12-04)
+
+An audit of the 3 Dec misses found most of them came from the test set, not the
+wording. Changed in `engine/profile_alerts.py` and `engine/service_facts.py`:
+
+* **Quiet alerts** ("CPU at 55%, all normal") had no fault, so `unknown` was a
+  fair answer. They now describe a minor host fault with no impact
+  (infrastructure, Low).
+* **Failure modes whose wording doesn't show the category** ("card
+  authorisations timing out", "outbound email queue backlog") are left out
+  instead of falling back to `application`; a person can label them with an
+  override. A failure mode that repeats one of the profile's own sample alerts
+  is left out so it isn't counted twice.
+* **Standard alerts about an external system** follow the profile: `cal-08`
+  (`redis-cache` evictions) is filed under `auth-service`, which uses it, and
+  labelled `dependency`, since the profile lists `redis-cache` as an external
+  cache. The change is listed on the alert.
+* **New label warnings** (alert kept, shown in the dashboard): a category the
+  text gives no reason for, a normal reading with no fault, and a label that
+  contradicts how the profile describes the system the alert is about. On the
+  3 Dec profile they flag `cal-01`, `profile-01`, `profile-07` and `profile-08`.
+* **Facts:** dependencies are sent by the id alerts use, with what they are
+  (`payment-db (external database)`, `fraud-service (internal service)`),
+  instead of display names with no type. The service map now returns each
+  dependency's id and kind, so live triage gets the same facts.
+
+Batch: `docs/calibration/category-batch-20261204-1042.json`, 3 Dec profile and
+notes, 5 new drafts, 43 alerts (9 standard, 25 derived, 9 profile), 477 Jev calls.
+
+| | Built-in | Drafts (mean, range) | Gap | Gate passed |
+|---|---|---|---|---|
+| Before, no facts (46 alerts) | 41 (89%) | 34.8 (33–38) | −6.2 | 0/5 |
+| Before, facts | 37 (80%) | 34.8 (34–37) | −2.2 | 1/5 |
+| **After, no facts (43 alerts)** | **41 (95%)** | **40.2 (39–42)** | **−0.8** | **2/5** |
+| After, facts | 39 (91%) | 36.6 (34–38) | −2.4 | 0/5 |
+
+* **The label fixes closed most of the gap.** Without facts the drafts are now
+  within one alert of the built-in, and two of five pass the gate (one beats
+  it, 42 vs 41). New drafts were made for this run, and three of the five kept
+  the built-in's `unknown` wording, so part of the gain may be draft
+  variation.
+* **The facts change made no difference.** On the 39 alerts that didn't change,
+  the built-in with facts gets 35 right both before and after. Facts still
+  cost accuracy, the same way as before: listing a service's dependencies
+  makes Jev blame one of them for alerts that name no cause (`cal-01` full
+  503 outage, `cal-13` late scoring job, `profile-07` email queue).
+* **What's left is mostly the profile's own labels.** `profile-07`,
+  `profile-08` and `profile-01` are the alerts the new warnings flag. Scored
+  from the same answers with `profile-01` as `dependency` and the other two
+  left out, the no-facts gap is −1.2 on 41 alerts.
+
 ## In the dashboard
 
 | Page | Who | What |
 |---|---|---|
-| Triage questions | everyone reads, admins change | versions, differences from the active or built-in wording, manual editor, calibration, approve, activate, roll back to version 0 |
+| Triage questions | everyone reads, admins change | versions, differences from the active or built-in wording, manual editor, calibration steps as they run, gate results with every alert tested, a final review (editor, approve, activate) when the gate passes, and an alert-by-alert explanation with next steps when it fails; roll back to version 0 |
 | System profile | admins | check a YAML/JSON profile with optional Markdown notes, see what's in it, upload, optionally import its services |
 | Services | everyone reads, admins change | tier, purpose, known failure modes and dependencies |
 

@@ -324,7 +324,7 @@ class TestCategoryBatch:
         from pathlib import Path
 
         from engine.service_facts import service_facts
-        from scripts.category_batch import profile_facts
+        from engine.profile_alerts import profile_facts
         from services.profile_import import import_profile
         from tests.fake_graph import FakeServiceGraph
 

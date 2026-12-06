@@ -173,7 +173,7 @@ class FakeServiceGraph:
         return [self._edge_out(e) for e in reversed(self.edges) if e["src"] == service_id]
 
     def get_service_context(self, service_id) -> list[dict]:
-        return [{"name": d["name"], "type": d["type"], "protocol": d["protocol"]}
+        return [{"id": d["id"], "name": d["name"], "kind": d["kind"], "type": d["type"], "protocol": d["protocol"]}
                 for d in self.get_dependencies(service_id)]
 
     def _reach(self, start: str, max_hops: int) -> dict:

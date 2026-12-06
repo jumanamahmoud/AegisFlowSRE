@@ -16,6 +16,7 @@ from core.auth import Principal, Role, get_current_user
 from database.question_set_store import QuestionSetStore
 from database.supabase_client import get_supabase
 from engine.question_drafter import Draft, DraftError
+from engine.profile_alerts import build_alert_set
 from engine.question_sets import BUILTIN_SPEC, active_question_set, configure_active_source
 from engine.system_profile import parse_profile
 from routers import triage_setup
@@ -39,6 +40,10 @@ SAMPLES = [
 
 PROFILE_SAMPLES = [{"id": f"profile-{i:02}", **s.model_dump()}
                    for i, s in enumerate(parse_profile(PROFILE, "shopfast.yaml")[0].sample_alerts, 1)]
+#: What a calibration tied to the ShopFast profile tests on: the standard alerts
+#: that fit it, alerts derived from its services and its own samples.
+ALERT_SET = build_alert_set(parse_profile(PROFILE, "shopfast.yaml")[0], SAMPLES)
+LABELS = {a["alert"]: a for a in SAMPLES + ALERT_SET["alerts"]}
 
 
 def tailored_spec() -> dict:
@@ -58,7 +63,7 @@ class FakeJev:
 
     def __call__(self, alert, service_id, facts=None, question_set=None):
         self.calls.append((service_id, facts, question_set.version))
-        sample = next(s for s in SAMPLES + PROFILE_SAMPLES if s["alert"] == alert)
+        sample = LABELS[alert]
         q = self.quality.get(question_set.version, "good")
         category = sample["expected_category"]
         if q == "meh" and sample["id"] == "s2":
@@ -146,8 +151,11 @@ class TestDoneWhen:
 
         r = env.client.post("/triage/question-sets/1/calibrate")
         assert r.status_code == 202
-        assert r.json() == {"version": 1, "status": "running", "baseline_version": 0,
-                            "samples": 5, "jev_calls": 10}  # 3 standard + 2 from the profile
+        n = len(ALERT_SET["alerts"])
+        assert r.json() == {"version": 1, "status": "running", "baseline_version": 0, "samples": n,
+                            "jev_calls": 2 * n, "alert_counts": ALERT_SET["counts"],
+                            "excluded": len(ALERT_SET["excluded"])}
+        assert ALERT_SET["counts"]["standard"] == 3 and ALERT_SET["counts"]["profile"] == 2
         cal = env.client.get("/triage/question-sets/1").json()["calibration"]
         assert cal["status"] == "completed" and cal["gate"] == {"passed": True, "failures": []}
         # Service facts from the imported profile reached Jev.
@@ -236,6 +244,84 @@ class TestGate:
         QuestionSetStore(env.sb).set_calibration(1, {"status": "running",
                                                      "started_at": "2999-01-01T00:00:00+00:00"})
         assert env.client.post("/triage/question-sets/1/calibrate").status_code == 409
+
+
+
+class TestProfileMatchedCalibration:
+    """A version tied to a profile is tested on alerts that match that profile."""
+
+    def details(self, env, version=1):
+        return env.client.get(f"/triage/question-sets/{version}").json()["calibration_details"]
+
+    def test_preview_of_the_test_alerts(self, env):
+        profile = env.upload()
+        body = env.client.get(f"/triage/profiles/{profile['id']}/test-alerts").json()
+        assert body["counts"] == ALERT_SET["counts"] and len(body["alerts"]) == len(ALERT_SET["alerts"])
+        assert {a["source"] for a in body["alerts"]} == {"standard", "derived", "profile"}
+        assert body["facts"]["payment-service"]["tier"] == "critical"
+        assert body["summary"].startswith(f"{len(ALERT_SET['alerts'])} alerts: 2 from the profile's samples")
+        env.login(VIEWER)
+        assert env.client.get(f"/triage/profiles/{profile['id']}/test-alerts").status_code == 403
+
+    def test_records_every_step_the_alerts_and_the_explanation(self, env):
+        env.draft(env.upload()["id"])  # no import: the facts must come from the profile itself
+        env.client.post("/triage/question-sets/1/calibrate")
+        cal = self.details(env)
+        assert [k for k in cal["steps"]] == ["profile", "alerts", "evaluation", "gate"]
+        assert all(step["status"] == "completed" and step["at"] for step in cal["steps"].values())
+        assert cal["steps"]["profile"]["detail"] == "ShopFast: 6 services"
+        assert cal["alert_set"]["source"] == "profile" and cal["alert_set"]["profile_id"]
+        assert cal["progress"] == {"done": 2 * cal["samples"], "total": 2 * cal["samples"]}
+        assert cal["diagnostics"] == {"passed": True, "failures": [], "alerts": [], "actions": []}
+        assert cal["policy"]["escalation_threshold"] == 0.24
+        assert any(facts and facts.get("tier") == "critical" for _, facts, _ in env.jev.calls)
+        # Both versions saw the same alerts with the same facts.
+        cand = [(s, f) for s, f, v in env.jev.calls if v == 1]
+        base = [(s, f) for s, f, v in env.jev.calls if v == 0]
+        assert cand == base and len(cand) == cal["samples"]
+
+    def test_failed_gate_explains_each_alert(self, env):
+        env.jev.quality[1] = "bad"  # severity 0 for everything
+        env.draft(env.upload()["id"])
+        env.client.post("/triage/question-sets/1/calibrate")
+        cal = self.details(env)
+        assert cal["steps"]["gate"]["status"] == "failed"
+        diag = cal["diagnostics"]
+        assert diag["passed"] is False and diag["failures"] == cal["gate"]["failures"]
+        missed = [a for a in diag["alerts"] if "missed_serious" in a["kinds"]]
+        assert {a["id"] for a in missed} == set(cal["candidate"]["metrics"]["missed_serious"])
+        first = missed[0]
+        assert first["alert"] and first["service_id"] and first["expected"]["severity"] >= 2
+        assert first["candidate"]["run_ai"] is False and first["baseline"]["run_ai"] is True
+        assert first["facts"] and first["reasons"] and first["actions"]
+        assert diag["actions"]
+
+    def test_overrides_change_the_alerts(self, env):
+        env.draft(env.upload()["id"])
+        r = env.client.post("/triage/question-sets/1/calibrate", json={"alert_overrides": [
+            {"id": "s1", "exclude": True}, {"id": "profile-01", "expected_severity": 3}]})
+        assert r.status_code == 202 and r.json()["samples"] == len(ALERT_SET["alerts"]) - 1
+        alerts = {a["id"]: a for a in self.details(env)["alert_set"]["alerts"]}
+        assert "s1" not in alerts and alerts["profile-01"]["source"] == "override"
+
+    def test_no_matching_alert_is_recorded_and_refused(self, env):
+        env.draft(env.upload()["id"])
+        overrides = [{"id": a["id"], "exclude": True} for a in ALERT_SET["alerts"]]
+        r = env.client.post("/triage/question-sets/1/calibrate", json={"alert_overrides": overrides})
+        detail = r.json()["detail"]
+        assert r.status_code == 422 and detail["message"] == "No test alert matches this profile"
+        # What was left out on its own (failure modes whose wording can't be labelled) is listed.
+        assert detail["errors"] == [f"{e['id']}: {'; '.join(e['reasons'])}" for e in ALERT_SET["excluded"]]
+        cal = self.details(env)
+        assert cal["status"] == "failed" and cal["steps"]["alerts"]["status"] == "failed"
+        assert env.jev.calls == []
+
+    def test_without_a_profile_the_standard_alerts_are_used(self, env):
+        assert env.client.post("/triage/question-sets", json={"questions": tailored_spec()}).status_code == 201
+        env.client.post("/triage/question-sets/1/calibrate")
+        cal = self.details(env)
+        assert cal["steps"]["profile"]["status"] == "skipped"
+        assert cal["alert_set"]["source"] == "standard" and cal["samples"] == len(SAMPLES)
 
 
 class TestProfilesAndDrafts:

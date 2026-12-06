@@ -2,6 +2,7 @@
 // person's access token; the backend checks it and the person's role.
 
 import type {
+  AlertOverride,
   Analysis,
   AuditEvent,
   Health,
@@ -215,9 +216,11 @@ export class ApiClient {
     return this.request<QuestionSetSummary>("/triage/question-sets", { method: "POST", body: JSON.stringify(input) });
   }
 
-  calibrateQuestionSet(version: number) {
+  /** ``body.alert_overrides``: leave out, relabel or add test alerts for this run. */
+  calibrateQuestionSet(version: number, body?: { alert_overrides: AlertOverride[] }) {
     return this.request<{ samples: number; jev_calls: number }>(`/triage/question-sets/${version}/calibrate`, {
       method: "POST",
+      ...(body ? { body: JSON.stringify(body) } : {}),
     });
   }
 

@@ -47,10 +47,28 @@ def service_facts(graph, service_id: str, context: list) -> dict:
             clean = [t for t in (_fact_text(m) for m in modes[:FACT_LIST_LIMIT]) if t]
             if clean:
                 facts["known_failure_modes"] = clean
-    depends_on = [
-        str(d["name"]) for d in (context or [])[:FACT_LIST_LIMIT]
-        if isinstance(d, dict) and isinstance(d.get("name"), str)
-    ]
+    depends_on = [t for t in (_dependency_text(d) for d in (context or [])[:FACT_LIST_LIMIT]) if t]
     if depends_on:
         facts["depends_on"] = depends_on
     return facts
+
+
+def _dependency_text(dep) -> str | None:
+    """One dependency as Jev sees it: the id alerts use, and what it is, so the
+    answer can tell a database or third-party failure from the service's own,
+    e.g. ``"payment-db (external database)"``, ``"fraud-service (internal service)"``."""
+    if not isinstance(dep, dict):
+        return None
+    ident = dep.get("id") if isinstance(dep.get("id"), str) and dep["id"].strip() else dep.get("name")
+    if not isinstance(ident, str) or not ident.strip():
+        return None
+    kind = dep.get("kind")
+    type_ = dep.get("type") if isinstance(dep.get("type"), str) and dep["type"].strip() else None
+    if kind == "service":
+        what = "internal service"
+    elif kind == "external":
+        what = f"external {type_}" if type_ and type_.lower() not in ("external", "externalsystem") \
+            else "external system"
+    else:
+        what = type_
+    return _fact_text(f"{ident} ({what})" if what else ident)

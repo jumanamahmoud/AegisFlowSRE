@@ -215,15 +215,18 @@ class Neo4jClient:
     def get_service_context(self, service_id: str) -> list[dict]:
         """Return the direct active DEPENDS_ON neighbors of *service_id*.
 
-        Each entry contains ``name``, ``type`` (the node's ``type`` property,
-        falling back to its label) and ``protocol`` (from the DEPENDS_ON
-        relationship). Returns an empty list if the service has no active
-        dependencies.
+        Each entry contains ``id`` (a service's id, an external system's
+        name), ``name`` (display name), ``kind`` ("service" or "external"),
+        ``type`` (the node's ``type`` property, falling back to its label) and
+        ``protocol`` (from the DEPENDS_ON relationship). Returns an empty list
+        if the service has no active dependencies.
         """
         query = """
         MATCH (:Service {id: $service_id})-[r:DEPENDS_ON]->(target)
         WHERE r.valid_to IS NULL
-        RETURN coalesce(target.name, target.id) AS name,
+        RETURN coalesce(target.id, target.name) AS id,
+               coalesce(target.name, target.id) AS name,
+               CASE WHEN target:Service THEN 'service' ELSE 'external' END AS kind,
                coalesce(target.type, labels(target)[0]) AS type,
                r.protocol AS protocol
         """
@@ -231,7 +234,9 @@ class Neo4jClient:
             result = session.run(query, service_id=service_id)
             return [
                 {
+                    "id": record["id"],
                     "name": record["name"],
+                    "kind": record["kind"],
                     "type": record["type"],
                     "protocol": record["protocol"],
                 }

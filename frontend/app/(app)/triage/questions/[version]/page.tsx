@@ -1,11 +1,12 @@
 "use client";
 
 import { cn } from "cn";
-import { ArrowLeft, Loader2 } from "lucide-react";
+import { ArrowLeft } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useState } from "react";
 
+import { FailureExplanation, FinalReview, GateResults, ProcessView } from "@/components/calibration-views";
 import { ProblemAlert, QuestionSetBadge, RollbackButton, WordingDiff } from "@/components/question-sets";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
@@ -15,7 +16,7 @@ import { ApiError } from "@/lib/api";
 import { hasRole, useAuth, useMe } from "@/lib/auth";
 import { formatDateTime } from "@/lib/format";
 import { FIELD_GROUPS, calibrationRunning, gatePassed, toWording, versionLabel } from "@/lib/questions";
-import type { CalibrationMetrics, QuestionSetDetail, QuestionSetList } from "@/lib/types";
+import type { AlertOverride, QuestionSetDetail, QuestionSetList } from "@/lib/types";
 import { useQuery } from "@/lib/use-query";
 
 export default function QuestionSetPage() {
@@ -108,7 +109,7 @@ function QuestionSetView({ version }: { version: number }) {
             </Alert>
           ) : null}
 
-          {version !== 0 ? <CalibrationCard set={data} list={list.data} admin={admin} onChanged={refresh} /> : null}
+          {version !== 0 ? <CalibrationSection set={data} list={list.data} admin={admin} onChanged={refresh} /> : null}
           <DiffCard set={data} activeVersion={list.data?.active_version} />
           <WordingCard set={data} />
         </>
@@ -126,7 +127,7 @@ const CONFIRM: Record<Action, { title: string; label: string; destructive?: bool
     title: "Run the calibration?",
     label: "Run calibration",
     body: () =>
-      "Every sample alert is sent to Jev twice, once with this wording and once with the active one. It takes a few minutes and uses Jev quota.",
+      "Every test alert is sent to Jev twice, once with this wording and once with the active one. A version tied to a system profile is tested on alerts that match that profile. It takes a few minutes and uses Jev quota.",
   },
   approve: {
     title: "Approve this version?",
@@ -146,7 +147,7 @@ const CONFIRM: Record<Action, { title: string; label: string; destructive?: bool
   },
 };
 
-function CalibrationCard({
+function CalibrationSection({
   set,
   list,
   admin,
@@ -161,6 +162,8 @@ function CalibrationCard({
   const [confirming, setConfirming] = useState<Action | null>(null);
   const [busy, setBusy] = useState<Action | null>(null);
   const [problem, setProblem] = useState<{ message: string; errors: string[] } | null>(null);
+  // Alert changes to send with the next calibration (from the failure explanation).
+  const [overrides, setOverrides] = useState<AlertOverride[] | null>(null);
 
   const cal = set.calibration_details ?? null;
   const running = calibrationRunning(set);
@@ -169,20 +172,28 @@ function CalibrationCard({
   const passed = activeVersion !== undefined && gatePassed(set, activeVersion);
   const outdated =
     cal?.status === "completed" && activeVersion !== undefined && !set.active && cal.baseline_version !== activeVersion;
+  const gateFailed = cal?.status === "completed" && cal.gate?.passed === false && !running;
 
-  const actions: Action[] = [];
-  if (canCalibrate) actions.push("calibrate");
-  if (set.status === "draft" && passed && !running) actions.push("approve");
-  if ((set.status === "approved" || set.status === "retired") && !running) actions.push("activate");
-  if ((set.status === "draft" || set.status === "approved") && !running) actions.push("reject");
+  const runActions: Action[] = [];
+  if (canCalibrate) runActions.push("calibrate");
+  if ((set.status === "draft" || set.status === "approved") && !running) runActions.push("reject");
+  const finalActions: Action[] = [];
+  if (set.status === "draft" && passed && !running) finalActions.push("approve");
+  if ((set.status === "approved" || set.status === "retired") && !running) finalActions.push("activate");
+  const showFinal = finalActions.length > 0;
 
   async function run(action: Action) {
     setConfirming(null);
     setBusy(action);
     setProblem(null);
     try {
-      if (action === "calibrate") await api.calibrateQuestionSet(set.version);
-      else if (action === "approve") await api.approveQuestionSet(set.version);
+      if (action === "calibrate") {
+        // Changes to the test alerts are kept from one run to the next.
+        const sent = overrides ?? cal?.alert_overrides ?? [];
+        if (sent.length) await api.calibrateQuestionSet(set.version, { alert_overrides: sent });
+        else await api.calibrateQuestionSet(set.version);
+        setOverrides(null);
+      } else if (action === "approve") await api.approveQuestionSet(set.version);
       else if (action === "reject") await api.rejectQuestionSet(set.version);
       else await api.activateQuestionSet(set.version);
     } catch (err) {
@@ -197,75 +208,69 @@ function CalibrationCard({
     }
   }
 
+  const button = (a: Action) => (
+    <Button
+      key={a}
+      variant={a === "reject" ? "destructive" : a === "calibrate" && cal?.status ? "outline" : "default"}
+      disabled={busy !== null}
+      onClick={() => setConfirming(a)}
+    >
+      {busy === a ? "Working…" : a === "calibrate" && cal?.status ? "Run again" : CONFIRM[a].label}
+    </Button>
+  );
+
   return (
-    <Card>
-      <CardHeader
-        title="Calibration"
-        description="The gate: no serious alert skips the AI, unknown alerts still go to review, and categories are no worse"
-      />
-      <CardBody className="space-y-4">
-        {problem ? <ProblemAlert title="That didn't work" {...problem} /> : null}
+    <>
+      <Card>
+        <CardHeader
+          title="Calibration"
+          description="The gate: no serious alert skips the AI, unknown alerts still go to review, and categories are no worse"
+        />
+        <CardBody className="space-y-4">
+          {problem ? <ProblemAlert title="That didn't work" {...problem} /> : null}
+          {!cal?.status ? <p className="text-sm text-muted-foreground">Not calibrated yet.</p> : null}
+          <ProcessView set={set} />
+          {running ? <p className="text-xs text-muted-foreground">The page updates by itself.</p> : null}
+          {outdated ? (
+            <Alert tone="warning">
+              It was compared with version {cal?.baseline_version}, but version {activeVersion} is active now. Run the
+              calibration again before approving.
+            </Alert>
+          ) : null}
+          {cal?.finished_at ? (
+            <p className="text-xs text-muted-foreground">Finished {formatDateTime(cal.finished_at)}</p>
+          ) : null}
+          {admin && runActions.length ? (
+            <div className="flex flex-wrap justify-end gap-2">{runActions.map(button)}</div>
+          ) : null}
+        </CardBody>
+      </Card>
 
-        {running ? (
-          <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
-            <Loader2 className="size-4 animate-spin" aria-hidden />
-            Calibrating{cal?.samples ? ` on ${cal.samples} alerts` : ""}… The page updates by itself.
-          </p>
-        ) : !cal?.status ? (
-          <p className="text-sm text-muted-foreground">Not calibrated yet.</p>
-        ) : cal.status === "running" ? (
-          <Alert tone="warning">The last calibration never finished. Run it again.</Alert>
-        ) : cal.status === "failed" ? (
-          <Alert tone="danger" title="The calibration failed">
-            {cal.error ?? "No details were recorded."}
-          </Alert>
-        ) : (
-          <>
-            {cal.gate?.passed ? (
-              <Alert tone="success" title="Passed the gate" />
-            ) : (
-              <Alert tone="danger" title="Didn't pass the gate, so it can't be approved">
-                <ul className="list-disc pl-5">
-                  {(cal.gate?.failures ?? []).map((f) => (
-                    <li key={f}>{f}</li>
-                  ))}
-                </ul>
-              </Alert>
-            )}
-            {outdated ? (
-              <Alert tone="warning">
-                It was compared with version {cal.baseline_version}, but version {activeVersion} is active now. Run the
-                calibration again before approving.
-              </Alert>
-            ) : null}
-            {cal.candidate && cal.baseline ? (
-              <MetricsTable
-                candidate={cal.candidate}
-                baseline={cal.baseline}
-                threshold={cal.policy?.escalation_threshold}
-              />
-            ) : null}
-            {cal.finished_at ? (
-              <p className="text-xs text-muted-foreground">Finished {formatDateTime(cal.finished_at)}</p>
-            ) : null}
-          </>
-        )}
+      {cal?.status === "completed" ? (
+        <Card>
+          <CardHeader
+            title="Gate results"
+            description="Both wordings on the same alerts, with the same service facts and triage rule"
+          />
+          <CardBody>
+            <GateResults cal={cal} />
+          </CardBody>
+        </Card>
+      ) : null}
 
-        {admin && actions.length ? (
-          <div className="flex flex-wrap justify-end gap-2">
-            {actions.map((a) => (
-              <Button
-                key={a}
-                variant={a === "reject" ? "destructive" : a === "calibrate" && cal?.status ? "outline" : "default"}
-                disabled={busy !== null}
-                onClick={() => setConfirming(a)}
-              >
-                {busy === a ? "Working…" : a === "calibrate" && cal?.status ? "Run again" : CONFIRM[a].label}
-              </Button>
-            ))}
-          </div>
-        ) : null}
-      </CardBody>
+      {showFinal ? <FinalReview set={set} admin={admin} actions={finalActions.map(button)} /> : null}
+
+      {gateFailed ? (
+        <FailureExplanation
+          set={set}
+          admin={admin && canCalibrate}
+          busy={busy !== null}
+          onRerun={(o) => {
+            setOverrides(o);
+            setConfirming("calibrate");
+          }}
+        />
+      ) : null}
 
       {confirming ? (
         <ConfirmDialog
@@ -274,57 +279,18 @@ function CalibrationCard({
           confirmLabel={CONFIRM[confirming].label}
           destructive={CONFIRM[confirming].destructive}
           onConfirm={() => void run(confirming)}
-          onCancel={() => setConfirming(null)}
+          onCancel={() => {
+            setConfirming(null);
+            setOverrides(null);
+          }}
         >
           {CONFIRM[confirming].body(set.version)}
+          {confirming === "calibrate" && (overrides ?? cal?.alert_overrides ?? []).length
+            ? ` ${(overrides ?? cal?.alert_overrides ?? []).length} change(s) to the test alerts are included.`
+            : ""}
         </ConfirmDialog>
       ) : null}
-    </Card>
-  );
-}
-
-function MetricsTable({
-  candidate,
-  baseline,
-  threshold,
-}: {
-  candidate: { version: number; metrics: CalibrationMetrics };
-  baseline: { version: number; metrics: CalibrationMetrics };
-  threshold: number | undefined;
-}) {
-  const list = (ids: string[]) => (ids.length ? `${ids.length} (${ids.join(", ")})` : "0");
-  const rows: [string, (m: CalibrationMetrics) => string][] = [
-    ["Category right", (m) => `${m.category_correct} of ${m.total}`],
-    ["Serious alerts skipping the AI", (m) => list(m.missed_serious)],
-    ["Unknown alerts not reviewed", (m) => list(m.unknown_not_reviewed)],
-    ["Sent to review", (m) => `${m.reviews} of ${m.total}`],
-    ["AI runs", (m) => `${m.ai_runs} of ${m.total}`],
-  ];
-  return (
-    <div className="overflow-x-auto">
-      <table className="w-full text-left text-sm">
-        <thead className="text-xs text-muted-foreground">
-          <tr className="border-b">
-            <th className="py-2 pr-4 font-medium">
-              {threshold === undefined ? "Measure" : `At escalation threshold ${threshold}`}
-            </th>
-            <th className="py-2 pr-4 font-medium">Version {candidate.version}</th>
-            <th className="py-2 font-medium">Version {baseline.version} (reference)</th>
-          </tr>
-        </thead>
-        <tbody className="divide-y">
-          {rows.map(([label, value]) => (
-            <tr key={label}>
-              <th scope="row" className="py-2 pr-4 font-normal text-muted-foreground">
-                {label}
-              </th>
-              <td className="py-2 pr-4">{value(candidate.metrics)}</td>
-              <td className="py-2">{value(baseline.metrics)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    </>
   );
 }
 

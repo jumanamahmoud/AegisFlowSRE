@@ -185,9 +185,9 @@ class TestRouteAfterJev:
         return pipeline.route_after_jev
 
     def test_route_after_jev_emits_short_circuit(self, monkeypatch):
-        """severity_score=1 and escalation_noul=0.3 → short-circuit to emit_response."""
+        """severity_score=1 and escalation_noul=0.1 → short-circuit to emit_response."""
         route = self._get_route_fn(monkeypatch)
-        result = route({"jev_results": {"severity_score": 1, "escalation_noul": 0.3}})
+        result = route({"jev_results": {"severity_score": 1, "escalation_noul": 0.1}})
         assert result == "emit_response"
 
     def test_route_after_jev_emits_llm_reason_on_high_severity(self, monkeypatch):
@@ -533,16 +533,16 @@ class TestPipelineTrace:
         import engine.jev_check as jev_mod
 
         mock_client = MagicMock()
-        mock_client.system_one.return_value = _make_jev_response("network", 1.2, 0.3)
+        mock_client.system_one.return_value = _make_jev_response("network", 1.2, 0.1)
         with patch.object(jev_mod, "get_jev_client", return_value=mock_client):
             result = pipeline.jev_gate(_base_state(trace=[]))
         event = result["trace"][0]
         assert event["event_type"] == "triage.completed"
         assert event["payload"] == {
-            "incident_category": "network", "severity_score": 1, "escalation_noul": 0.3,
+            "incident_category": "network", "severity_score": 1, "escalation_noul": 0.1,
             "category_confidence": None, "severity_confidence": None,  # mock reports none
             "question_set_version": 0,
-            "decision": "severity 1 < 2 and escalation 0.30 < 0.5",
+            "decision": "severity 1 < 2 and escalation 0.10 < 0.24",
         }
 
     def test_emit_response_marks_short_circuit_as_skipped(self, monkeypatch):
@@ -603,7 +603,8 @@ class TestExecutePipeline:
         jev_client = MagicMock()
         jev_client.system_one.return_value = _make_jev_response("database", 3.0, 0.9)
         neo4j = MagicMock()
-        neo4j.get_service_context.return_value = [{"name": "payment-db", "type": "db", "protocol": "TCP"}]
+        neo4j.get_service_context.return_value = [{"id": "payment-db", "name": "payment-db", "kind": "external",
+                                                   "type": "database", "protocol": "TCP"}]
         neo4j.get_service.return_value = {"id": "payment-service", "tier": "critical",
                                           "purpose": "Card payments", "known_failure_modes": ["pool exhausted"]}
         neo4j.get_blast_radius.return_value = []
@@ -614,7 +615,7 @@ class TestExecutePipeline:
             state = pipeline.execute_pipeline("alert text", "payment-service")
         sent = jev_client.system_one.call_args.kwargs["state"]["system"]
         assert sent == {"tier": "critical", "purpose": "Card payments", "known_failure_modes": ["pool exhausted"],
-                        "depends_on": ["payment-db"], "name": "payment-service"}
+                        "depends_on": ["payment-db (external database)"], "name": "payment-service"}
         assert state["jev_results"]["question_set_version"] == 0
 
     def test_short_circuit_path_state(self, monkeypatch):

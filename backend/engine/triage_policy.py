@@ -7,7 +7,7 @@ After System 1 (Jev) classifies an alert, this rule decides two things:
 
 1. **Run the AI analysis?** Yes when the alert is serious enough:
        severity_score >= SEVERITY_THRESHOLD   (default 2 = High)
-    or escalation_noul >= ESCALATION_THRESHOLD (default 0.5)
+    or escalation_noul >= ESCALATION_THRESHOLD (default 0.24)
    and also whenever a human review is needed (point 2), so the reviewer has
    an analysis to read instead of a silently skipped one.
 
@@ -21,7 +21,7 @@ touching code; scripts/calibrate_triage.py measures how well a setting works
 on labelled sample alerts and suggests values.
 
     AEGIS_SEVERITY_THRESHOLD          default 2
-    AEGIS_ESCALATION_THRESHOLD        default 0.5
+    AEGIS_ESCALATION_THRESHOLD        default 0.24 (calibrated: docs/tailored-triage.md)
     AEGIS_MIN_CATEGORY_CONFIDENCE     default 0.6
     AEGIS_MIN_SEVERITY_CONFIDENCE     default 0.6
 
@@ -62,7 +62,7 @@ class TriageDecision:
 @dataclass(frozen=True)
 class TriagePolicy:
     severity_threshold: int = 2
-    escalation_threshold: float = 0.5
+    escalation_threshold: float = 0.24
     min_category_confidence: float = 0.6
     min_severity_confidence: float = 0.6
 
@@ -71,7 +71,7 @@ class TriagePolicy:
         env = os.environ.get
         return cls(
             severity_threshold=int(env("AEGIS_SEVERITY_THRESHOLD", "2")),
-            escalation_threshold=float(env("AEGIS_ESCALATION_THRESHOLD", "0.5")),
+            escalation_threshold=float(env("AEGIS_ESCALATION_THRESHOLD", "0.24")),
             min_category_confidence=float(env("AEGIS_MIN_CATEGORY_CONFIDENCE", "0.6")),
             min_severity_confidence=float(env("AEGIS_MIN_SEVERITY_CONFIDENCE", "0.6")),
         )
