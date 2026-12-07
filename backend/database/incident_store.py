@@ -321,6 +321,53 @@ class IncidentStore:
         self.append_event(incident_id, AuditEventType.TRIAGE_REVIEWED, {"note": note}, actor=actor)
         return rows[0]
 
+    def correct_triage(
+        self,
+        incident_id: str,
+        actor: str,
+        category: str | None = None,
+        severity: str | None = None,
+        note: str | None = None,
+    ) -> dict:
+        """A person sets the category and/or severity (FR-44).
+
+        The change is recorded as a ``triage.corrected`` event with the old and
+        new values, and later analyses keep it (see ``save_analysis``). A
+        pending review is completed too: correcting the triage is checking it.
+        Raises ``IncidentClosedError`` for closed incidents and ``ValueError``
+        when nothing would change.
+        """
+        current = self.get_incident(incident_id)
+        if current["status"] == IncidentStatus.CLOSED.value:
+            raise IncidentClosedError(incident_id)
+        changes: dict = {}
+        if category is not None and category != current.get("incident_category"):
+            changes["incident_category"] = category
+        if severity is not None and severity != current.get("severity"):
+            changes["severity"] = severity
+        if not changes:
+            raise ValueError("The category and severity are already set to these values")
+
+        now = _now_iso()
+        update = {**changes, "triage_corrected_at": now, "triage_corrected_by": actor}
+        review_done = bool(current.get("needs_review"))
+        if review_done:
+            update.update(needs_review=False, reviewed_at=now, reviewed_by=actor)
+        rows = self._sb.table(INCIDENTS).update(update).eq("id", incident_id).execute().data
+        if not rows:
+            raise IncidentNotFoundError(incident_id)
+        self.append_event(
+            incident_id, AuditEventType.TRIAGE_CORRECTED,
+            {
+                "from": {"category": current.get("incident_category"), "severity": current.get("severity")},
+                "to": {"category": rows[0].get("incident_category"), "severity": rows[0].get("severity")},
+                "note": note,
+                "review_completed": review_done,
+            },
+            actor=actor,
+        )
+        return rows[0]
+
     def get_incident(self, incident_id: str) -> dict:
         # incidents.id is a Postgres uuid: a malformed value would make the
         # query itself fail (22P02 -> HTTP 500). It can't match any row, so
@@ -397,6 +444,9 @@ class IncidentStore:
 
         An uncertain triage (FR-14) also flags the incident for human review;
         a later confident analysis never clears a pending review by itself.
+        Once a person has corrected the triage (FR-44) their category and
+        severity stand: a new analysis is saved but neither overwrites them
+        nor asks for another review.
         """
         saved = (
             self._sb.table(ANALYSES)
@@ -404,11 +454,16 @@ class IncidentStore:
             .execute()
             .data[0]
         )
-        changes = {"incident_category": record["incident_category"], "severity": record["severity"]}
-        if record.get("needs_review"):
+        # select("*") so this still works on a database without the Phase 6 columns.
+        corrected = bool(self.get_incident(incident_id).get("triage_corrected_at"))
+        changes: dict = {}
+        if not corrected:
+            changes = {"incident_category": record["incident_category"], "severity": record["severity"]}
+        if record.get("needs_review") and not corrected:
             changes.update(needs_review=True, review_reasons=record.get("review_reasons") or [],
                            reviewed_at=None, reviewed_by=None)
-        self._sb.table(INCIDENTS).update(changes).eq("id", incident_id).execute()
+        if changes:
+            self._sb.table(INCIDENTS).update(changes).eq("id", incident_id).execute()
         return saved
 
     def list_analyses(self, incident_id: str) -> list[dict]:
@@ -426,17 +481,24 @@ class IncidentStore:
     # Background analysis status
     # ------------------------------------------------------------------
 
-    def enqueue_analysis(self, incident_id: str, actor: str, request_id: str | None = None) -> dict:
+    def enqueue_analysis(
+        self, incident_id: str, actor: str, request_id: str | None = None, *, force_ai: bool = False
+    ) -> dict:
         """Mark an incident ``queued`` (compare-and-set) and record who asked.
 
         Raises ``AnalysisAlreadyPendingError`` if a run is already queued or
         running, so double-clicks can't start two analyses of one incident.
+        ``force_ai`` (FR-45): the run uses the AI even for a low-risk alert;
+        it is stored on the row so it survives a restart.
         """
-        self.get_incident(incident_id)  # 404 for unknown ids
+        current = self.get_incident(incident_id)  # 404 for unknown ids
+        changes: dict = {"analysis_status": "queued", "analysis_error": None, "analysis_updated_at": _now_iso()}
+        # Only touch the Phase 6 column when it matters, so databases without it keep working.
+        if force_ai or current.get("analysis_force_ai"):
+            changes["analysis_force_ai"] = force_ai
         updated = (
             self._sb.table(INCIDENTS)
-            .update({"analysis_status": "queued", "analysis_error": None,
-                     "analysis_updated_at": _now_iso()})
+            .update(changes)
             .eq("id", incident_id)
             .in_("analysis_status", list(ANALYSIS_IDLE))
             .execute()
@@ -444,9 +506,10 @@ class IncidentStore:
         )
         if not updated:
             raise AnalysisAlreadyPendingError(f"Analysis already pending for incident {incident_id}")
-        self.append_event(
-            incident_id, AuditEventType.ANALYSIS_QUEUED, {"request_id": request_id}, actor=actor
-        )
+        payload: dict = {"request_id": request_id}
+        if force_ai:
+            payload["force_ai"] = True
+        self.append_event(incident_id, AuditEventType.ANALYSIS_QUEUED, payload, actor=actor)
         return updated[0]
 
     def mark_analysis_running(self, incident_id: str) -> bool:

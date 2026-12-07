@@ -142,6 +142,26 @@ class TestJevGate:
         assert jev.get("service_tier") == tier
         assert pipeline.route_after_jev({"jev_results": jev}) == ("llm_reason" if run_ai else "emit_response")
 
+    @pytest.mark.parametrize("force", [True, False])
+    def test_a_person_can_ask_for_the_ai_on_a_low_risk_alert(self, monkeypatch, force):
+        """FR-45: force_ai runs the AI whatever the triage rule decides, and
+        the trace says why."""
+        pipeline, jev_mod = self._load_modules(monkeypatch)
+        mock_client = MagicMock()
+        mock_client.system_one.return_value = _make_jev_response(category="application", severity_score=0.2, noul=0.1)
+        original = jev_mod.get_jev_client
+        jev_mod.get_jev_client = lambda: mock_client
+        try:
+            result = pipeline.jev_gate({**_base_state(), "force_ai": force})
+        finally:
+            jev_mod.get_jev_client = original
+
+        jev = result["jev_results"]
+        assert jev["run_ai"] is force and jev["needs_review"] is False
+        assert pipeline.route_after_jev({"jev_results": jev}) == ("llm_reason" if force else "emit_response")
+        decision = result["trace"][-1]["payload"]["decision"]
+        assert ("a person asked for the AI analysis" in decision) is force
+
     def test_jev_gate_stores_all_three_fields(self, monkeypatch):
         """jev_gate must write incident_category (str), severity_score (int),
         and escalation_noul (float) into jev_results."""

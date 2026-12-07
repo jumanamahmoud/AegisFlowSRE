@@ -3,13 +3,19 @@
 
 import type {
   AlertOverride,
+  AlertSourceName,
+  ApiKey,
+  ApiKeyCreated,
   Analysis,
   AuditEvent,
+  Category,
   Health,
   Incident,
   IncidentFilters,
   IncidentStatus,
   IntakeResult,
+  MaintenanceWindow,
+  MaintenanceWindowInput,
   ManualAlertInput,
   Me,
   Person,
@@ -22,10 +28,13 @@ import type {
   QuestionSetInput,
   QuestionSetList,
   QuestionSetSummary,
+  Role,
   Service,
   ServiceDetail,
   ServiceFactsInput,
+  Severity,
   StatusSummary,
+  UserAccount,
 } from "./types";
 
 export class ApiError extends Error {
@@ -164,12 +173,89 @@ export class ApiClient {
     });
   }
 
+  /** Mark an unsure triage as checked, without changing it (FR-14). */
+  completeReview(id: string, note?: string) {
+    return this.request<Incident>(`/incidents/${encodeURIComponent(id)}/review`, {
+      method: "POST",
+      body: JSON.stringify(note?.trim() ? { note: note.trim() } : {}),
+    });
+  }
+
+  /** Set the category and/or severity by hand (FR-44); also completes a pending review. */
+  correctTriage(id: string, change: { incident_category?: Category; severity?: Severity; note?: string }) {
+    const body: Record<string, unknown> = {};
+    if (change.incident_category) body.incident_category = change.incident_category;
+    if (change.severity) body.severity = change.severity;
+    if (change.note?.trim()) body.note = change.note.trim();
+    return this.request<Incident>(`/incidents/${encodeURIComponent(id)}/triage`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    });
+  }
+
+  /** Run the analysis again with the AI, even for a low-risk alert (FR-45). */
+  requestAiAnalysis(id: string) {
+    return this.request<{ incident_id: string; analysis_status: string }>(
+      `/incidents/${encodeURIComponent(id)}/ai-analysis`,
+      { method: "POST" },
+    );
+  }
+
   getAnalyses(id: string) {
     return this.request<Analysis[]>(`/incidents/${encodeURIComponent(id)}/analyses`);
   }
 
   getTimeline(id: string) {
     return this.request<AuditEvent[]>(`/incidents/${encodeURIComponent(id)}/timeline`);
+  }
+
+  // --- maintenance windows (FR-4, FR-46) ---
+
+  /** Current and upcoming windows that haven't been cancelled. */
+  listMaintenanceWindows() {
+    return this.request<MaintenanceWindow[]>("/maintenance-windows");
+  }
+
+  createMaintenanceWindow(input: MaintenanceWindowInput) {
+    const body: Record<string, unknown> = { service_id: input.service_id, ends_at: input.ends_at };
+    if (input.starts_at) body.starts_at = input.starts_at;
+    if (input.reason?.trim()) body.reason = input.reason.trim();
+    return this.request<MaintenanceWindow>("/maintenance-windows", { method: "POST", body: JSON.stringify(body) });
+  }
+
+  /** Cancel an upcoming window, or end an active one now. */
+  cancelMaintenanceWindow(id: string) {
+    return this.request<MaintenanceWindow>(`/maintenance-windows/${encodeURIComponent(id)}/cancel`, {
+      method: "POST",
+    });
+  }
+
+  // --- administration (FR-47) ---
+
+  listUsers() {
+    return this.request<UserAccount[]>("/admin/users");
+  }
+
+  changeRole(userId: string, role: Role) {
+    return this.request<UserAccount>(`/admin/users/${encodeURIComponent(userId)}/role`, {
+      method: "PUT",
+      body: JSON.stringify({ role }),
+    });
+  }
+
+  listApiKeys() {
+    return this.request<ApiKey[]>("/admin/api-keys");
+  }
+
+  createApiKey(name: string, source: AlertSourceName | null) {
+    return this.request<ApiKeyCreated>("/admin/api-keys", {
+      method: "POST",
+      body: JSON.stringify({ name: name.trim(), source }),
+    });
+  }
+
+  revokeApiKey(id: string) {
+    return this.request<ApiKey>(`/admin/api-keys/${encodeURIComponent(id)}/revoke`, { method: "POST" });
   }
 
   listServices() {

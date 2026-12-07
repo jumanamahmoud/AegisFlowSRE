@@ -143,6 +143,9 @@ beforeEach(() => {
     })),
     submitAlert: vi.fn(),
     changeStatus: vi.fn(),
+    correctTriage: vi.fn(),
+    completeReview: vi.fn(),
+    requestAiAnalysis: vi.fn(async () => ({ incident_id: "inc-1", analysis_status: "queued" })),
     assign: vi.fn(),
     listPeople: vi.fn(async () => [
       { user_id: "u1", email: "sam@example.com", role: "responder" },
@@ -462,8 +465,12 @@ describe("Incident detail", () => {
     expect(await screen.findByText("The payment API is failing.")).toBeInTheDocument();
     expect(screen.getByText("1) Likely root cause").tagName).toBe("STRONG");
     expect(screen.getByText("87%")).toBeInTheDocument();
-    expect(screen.getByText("Payment Service (gRPC)")).toBeInTheDocument();
-    expect(screen.getByText(/API Gateway · 1 step away/)).toBeInTheDocument();
+    const picture = screen.getByRole("group", { name: "Services around this incident" });
+    const deps = within(within(picture).getByRole("region", { name: "It depends on" }));
+    expect(deps.getByText("Payment Service")).toBeInTheDocument();
+    expect(deps.getByText("service · gRPC")).toBeInTheDocument();
+    const direct = within(within(picture).getByRole("region", { name: "Depend on it directly" }));
+    expect(direct.getByText("API Gateway")).toBeInTheDocument();
     expect(await screen.findByText("Incident opened")).toBeInTheDocument();
   });
 
@@ -518,8 +525,26 @@ describe("Incident detail", () => {
       incident({ grouped_services: ["order-service"], probable_cause: { id: "payment-service", name: "Payment Service" } }),
     );
     render(<IncidentPage />);
-    expect(await screen.findByText("Probable cause")).toBeInTheDocument();
+    // Once the analysis has loaded, the cause is the direct dependency it names.
+    await waitFor(() => {
+      const deps = within(screen.getByRole("region", { name: "It depends on" }));
+      expect(deps.getByText("Payment Service").closest("li")).toHaveTextContent("Probable cause");
+    });
+    expect(screen.getByText("Also alerting, through a shared dependency")).toBeInTheDocument();
     expect(screen.getByText("order-service")).toBeInTheDocument();
+  });
+
+  it("marks a dependency that has its own active incident", async () => {
+    auth.api.listServices.mockResolvedValue([
+      { id: "payment-service", name: "Payment Service", type: "service", tier: "critical", retired_at: null },
+    ]);
+    auth.api.listIncidents.mockImplementation(async (filters: { status?: string }) =>
+      filters.status === "open" ? [incident(), incident({ id: "inc-pay", service_id: "payment-service" })] : [],
+    );
+    render(<IncidentPage />);
+    const link = await screen.findByRole("link", { name: /Also alerting: open Payment Service's active incident/ });
+    expect(link).toHaveAttribute("href", "/incidents/inc-pay");
+    expect(auth.api.listIncidents).toHaveBeenCalledWith({ status: "mitigating", limit: 200 });
   });
 
   it("changes the status from the detail page and reloads the timeline", async () => {
@@ -543,6 +568,77 @@ describe("Incident detail", () => {
     auth.api.getAnalyses.mockResolvedValue([analysis({ llm_reasoning: null, analysis_source: "jev_only" })]);
     render(<IncidentPage />);
     expect(await screen.findByText(/rated this incident low risk/)).toBeInTheDocument();
+  });
+
+  it("corrects the category and severity during review", async () => {
+    auth.api.getIncident.mockResolvedValue(
+      incident({ needs_review: true, review_reasons: ["category_unknown"], incident_category: "unknown", severity: "Low" }),
+    );
+    auth.api.correctTriage.mockResolvedValue(incident({ incident_category: "dependency", severity: "High" }));
+    render(<IncidentPage />);
+    const notice = (await screen.findByText("This incident needs a person to check it")).closest("[role]") ?? document.body;
+    const form = within(notice as HTMLElement);
+    expect(form.getByRole("button", { name: "Confirm it's right" })).toBeEnabled();
+    await userEvent.selectOptions(form.getByLabelText("Category"), "dependency");
+    await userEvent.selectOptions(form.getByLabelText("Severity"), "High");
+    await userEvent.type(form.getByLabelText("Note (optional)"), "card provider outage");
+    await userEvent.click(form.getByRole("button", { name: "Save correction" }));
+    await waitFor(() =>
+      expect(auth.api.correctTriage).toHaveBeenCalledWith("inc-1", {
+        incident_category: "dependency",
+        severity: "High",
+        note: "card provider outage",
+      }),
+    );
+    expect(auth.api.completeReview).not.toHaveBeenCalled();
+  });
+
+  it("confirms an unsure triage without changing it", async () => {
+    auth.api.getIncident.mockResolvedValue(incident({ needs_review: true, review_reasons: ["low_severity_confidence"] }));
+    auth.api.completeReview.mockResolvedValue(incident());
+    render(<IncidentPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Confirm it's right" }));
+    await waitFor(() => expect(auth.api.completeReview).toHaveBeenCalledWith("inc-1", ""));
+    expect(auth.api.correctTriage).not.toHaveBeenCalled();
+  });
+
+  it("lets a responder correct the triage later, and shows who did", async () => {
+    auth.api.getIncident.mockResolvedValue(
+      incident({ triage_corrected_at: "2026-12-08T09:30:00", triage_corrected_by: "sam@example.com" }),
+    );
+    auth.api.correctTriage.mockRejectedValue(new ApiError(409, "A closed incident can't be changed"));
+    render(<IncidentPage />);
+    expect(await screen.findByText(/Set by sam@example.com on 8 Dec 2026, 09:30/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Correct the category or severity" }));
+    expect(screen.getByRole("button", { name: "Confirm it's right" })).toBeDisabled(); // nothing changed yet
+    await userEvent.selectOptions(screen.getByLabelText("Severity"), "Moderate");
+    await userEvent.click(screen.getByRole("button", { name: "Save correction" }));
+    expect(await screen.findByText("A closed incident can't be changed")).toBeInTheDocument();
+    expect(auth.api.correctTriage).toHaveBeenCalledWith("inc-1", { incident_category: undefined, severity: "Moderate", note: "" });
+  });
+
+  it("does not offer corrections or the AI to viewers", async () => {
+    auth.state = { status: "signed_in", me: viewer };
+    auth.api.getAnalyses.mockResolvedValue([analysis({ llm_reasoning: null, analysis_source: "skipped" })]);
+    render(<IncidentPage />);
+    expect(await screen.findByText(/rated this incident low risk/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Correct the category or severity" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Run the AI analysis/ })).not.toBeInTheDocument();
+  });
+
+  it("runs the AI analysis on request when it was skipped", async () => {
+    auth.api.getAnalyses.mockResolvedValue([analysis({ llm_reasoning: null, analysis_source: "skipped" })]);
+    render(<IncidentPage />);
+    const calls = auth.api.getIncident.mock.calls.length;
+    await userEvent.click(await screen.findByRole("button", { name: "Run the AI analysis anyway" }));
+    await waitFor(() => expect(auth.api.requestAiAnalysis).toHaveBeenCalledWith("inc-1"));
+    await waitFor(() => expect(auth.api.getIncident.mock.calls.length).toBeGreaterThan(calls));
+  });
+
+  it("does not offer the AI again when it already ran", async () => {
+    render(<IncidentPage />);
+    await screen.findByText("The payment API is failing.");
+    expect(screen.queryByRole("button", { name: /Run the AI analysis/ })).not.toBeInTheDocument();
   });
 
   it("says when the incident doesn't exist", async () => {

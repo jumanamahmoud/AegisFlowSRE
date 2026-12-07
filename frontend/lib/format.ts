@@ -162,6 +162,17 @@ export function localInputToIso(value: string): string | undefined {
   return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
 }
 
+/** A Date as a datetime-local input value ("2026-11-25T14:30", local time). */
+export function dateToLocalInput(d: Date): string {
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** Is a maintenance window running now, or still to come? */
+export function windowState(w: { starts_at: string; ends_at: string }, now: Date = new Date()): "active" | "upcoming" | "ended" {
+  if (new Date(w.ends_at) <= now) return "ended";
+  return new Date(w.starts_at) <= now ? "active" : "upcoming";
+}
+
 /** Makes "Inventory disk full", "InventoryDiskFull" and "inventory-disk-full" compare equal. */
 export function searchKey(text: string): string {
   return text.toLowerCase().replace(/[^a-z0-9]+/g, "");
@@ -228,6 +239,7 @@ const EVENT_LABELS: Record<string, string> = {
   "alert.grouped": "Related alert grouped in",
   "triage.review_requested": "Sent for human review",
   "triage.reviewed": "Reviewed by a person",
+  "triage.corrected": "Triage corrected by a person",
   "incident.assigned": "Assignee changed",
 };
 
@@ -264,6 +276,22 @@ export function eventDetail(event: Pick<AuditEvent, "event_type" | "payload">): 
       const to = str(p.to);
       return to ? `Now: ${to}` : "Unassigned";
     }
+    case "triage.corrected": {
+      const obj = (v: unknown) => (v && typeof v === "object" ? (v as Record<string, unknown>) : {});
+      const from = obj(p.from);
+      const to = obj(p.to);
+      const parts: string[] = [];
+      if (str(from.category) !== str(to.category) && str(to.category)) {
+        parts.push(`${from.category ? humanize(String(from.category)) : "Pending"} → ${humanize(String(to.category))}`);
+      }
+      if (str(from.severity) !== str(to.severity) && str(to.severity)) {
+        parts.push(`${str(from.severity) ?? "Pending"} → ${str(to.severity)}`);
+      }
+      const note = str(p.note);
+      return [parts.join(", "), note && `"${note}"`].filter(Boolean).join(" · ") || null;
+    }
+    case "analysis.queued":
+      return p.force_ai === true ? "A person asked for the AI analysis" : null;
     case "ai.invoked":
     case "analysis.saved":
       return str(p.model_name) ?? str(p.model);

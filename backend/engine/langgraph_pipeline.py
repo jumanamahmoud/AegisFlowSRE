@@ -74,6 +74,8 @@ class IncidentState(TypedDict):
                       prompt_tokens, completion_tokens, total_tokens,
                       llm_latency_ms.
     trace           : Timestamped step events, persisted to the audit timeline.
+    force_ai        : A person asked for the AI analysis (FR-45): it runs even
+                      when the triage rule would skip it.
     """
 
     alert: str
@@ -85,6 +87,7 @@ class IncidentState(TypedDict):
     trace: list
     service_facts: dict
     suspected_injection: bool
+    force_ai: bool
     final_response: dict
 
 
@@ -150,9 +153,14 @@ def jev_gate(state: IncidentState) -> dict:
     if tier:
         jev = {**jev, "service_tier": tier}
     decision = TriagePolicy.from_env().decide(jev)
+    explanation = decision.explanation
+    run_ai = decision.run_ai
+    if state.get("force_ai") and not run_ai:
+        run_ai = True
+        explanation += "; a person asked for the AI analysis, so it runs anyway"
     jev_results = {
         **jev,
-        "run_ai": decision.run_ai,
+        "run_ai": run_ai,
         "needs_review": decision.needs_review,
         "review_reasons": decision.reasons,
     }
@@ -163,7 +171,7 @@ def jev_gate(state: IncidentState) -> dict:
                "escalation_noul": round(jev["escalation_noul"], 4),
                "needs_review": decision.needs_review},
     )
-    trace = _trace(state, "triage.completed", {**jev, "decision": decision.explanation})
+    trace = _trace(state, "triage.completed", {**jev, "decision": explanation})
     if decision.needs_review:
         logger.warning("pipeline: triage uncertain, human review requested",
                        extra={"reasons": decision.reasons})
@@ -500,7 +508,7 @@ _compiled_pipeline = _graph.compile()
 # Public API
 # ---------------------------------------------------------------------------
 
-def execute_pipeline(alert: str, service_id: str) -> IncidentState:
+def execute_pipeline(alert: str, service_id: str, force_ai: bool = False) -> IncidentState:
     """Invoke the compiled pipeline and return the **whole** final state.
 
     Used by the service layer, which needs the triage scores, LLM metadata
@@ -508,6 +516,7 @@ def execute_pipeline(alert: str, service_id: str) -> IncidentState:
 
     The raw alert never reaches Jev or the LLM: it is redacted and neutralised
     first (engine/prompt_safety.py) and the result is recorded on the trace.
+    ``force_ai`` runs the AI analysis whatever the triage rule decides (FR-45).
     """
     clean = sanitize_alert(alert)
     if clean.suspected_injection:
@@ -518,6 +527,7 @@ def execute_pipeline(alert: str, service_id: str) -> IncidentState:
         {
             "alert": clean.text,
             "suspected_injection": clean.suspected_injection,
+            "force_ai": force_ai,
             "service_id": service_id,
             "service_context": [],
             "service_facts": {},

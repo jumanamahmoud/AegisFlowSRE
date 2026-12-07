@@ -1,17 +1,21 @@
 "use client";
 
-import { ArrowLeft, Loader2 } from "lucide-react";
+import { ArrowLeft, Loader2, Sparkles } from "lucide-react";
 import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
-import { Suspense } from "react";
+import { Suspense, useState } from "react";
 
+import { type ImpactContext, ImpactMap, alertingByService, impactLayers } from "@/components/impact-map";
 import { AnalysisBadge, ReviewBadge, SeverityBadge } from "@/components/incident-badges";
 import { Markdown } from "@/components/markdown";
 import { ServiceFactsCard } from "@/components/service-facts";
 import { StatusControl } from "@/components/status-control";
+import { TriageCheck } from "@/components/triage-check";
+import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { Alert } from "@/components/ui/field";
 import { AssigneeControl } from "@/components/assignee-control";
+import { ApiError } from "@/lib/api";
 import { hasRole, useAuth, useMe } from "@/lib/auth";
 import {
   analysisInProgress,
@@ -59,6 +63,20 @@ function IncidentDetail() {
     intervalMs: busy ? 3_000 : 15_000,
   });
 
+  // For the affected-services picture: which services have active incidents of their own,
+  // and the map's names (older analyses saved names, not ids).
+  const active = useQuery(
+    "active-incidents",
+    async () => {
+      const lists = await Promise.all(
+        (["open", "mitigating", "acknowledged"] as const).map((status) => api.listIncidents({ status, limit: 200 })),
+      );
+      return lists.flat();
+    },
+    { intervalMs: () => 30_000 },
+  );
+  const services = useQuery("services", () => api.listServices());
+
   const serviceId = incident?.service_id ?? "";
   const service = useQuery(`service:${serviceId}`, () => api.getService(serviceId), { enabled: !!serviceId });
 
@@ -79,6 +97,10 @@ function IncidentDetail() {
   }
 
   const latest = analyses.data?.[0];
+  const refreshAll = () => {
+    void incidentQuery.refresh();
+    void timeline.refresh();
+  };
 
   return (
     <div className="space-y-5">
@@ -115,11 +137,22 @@ function IncidentDetail() {
         ) : null}
       </div>
 
-      {incident.needs_review ? <ReviewNotice incident={incident} /> : null}
+      {incident.needs_review ? <ReviewNotice incident={incident} onChanged={refreshAll} /> : null}
 
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_320px]">
         <div className="space-y-5">
-          <AnalysisCard incident={incident} analysis={latest} error={analyses.error} />
+          <AnalysisCard incident={incident} analysis={latest} error={analyses.error} onRequested={refreshAll} />
+          {/* Wait for the analysis, so the picture isn't drawn twice. */}
+          {analyses.data ? (
+            <AffectedServicesCard
+              incident={incident}
+              analysis={latest}
+              context={{
+                services: services.data,
+                alertingElsewhere: active.data ? alertingByService(active.data, incident.id) : undefined,
+              }}
+            />
+          ) : null}
           <Card>
             <CardHeader title="Alert" description="What the monitoring tool or responder reported" />
             <CardBody>
@@ -136,9 +169,8 @@ function IncidentDetail() {
               void timeline.refresh();
             }}
           />
-          <FactsCard incident={incident} analysis={latest} />
+          <FactsCard incident={incident} analysis={latest} onChanged={refreshAll} />
           <ServiceFactsCard serviceId={incident.service_id} service={service.data} error={service.error} />
-          <RelatedCard incident={incident} analysis={latest} />
           <TimelineCard events={timeline.data} error={timeline.error} />
         </div>
       </div>
@@ -155,10 +187,13 @@ function BackLink() {
   );
 }
 
-function ReviewNotice({ incident }: { incident: Incident }) {
+function ReviewNotice({ incident, onChanged }: { incident: Incident; onChanged: () => void }) {
   return (
     <Alert tone="warning" title="This incident needs a person to check it">
-      <p>The quick triage was not confident, so please check the category and severity.</p>
+      <p>
+        The quick triage was not confident, so please check the category and severity. Change them if they are
+        wrong, or confirm them if they are right.
+      </p>
       {incident.review_reasons.length ? (
         <ul className="mt-1 list-disc pl-5">
           {incident.review_reasons.map((r) => (
@@ -166,6 +201,7 @@ function ReviewNotice({ incident }: { incident: Incident }) {
           ))}
         </ul>
       ) : null}
+      <TriageCheck incident={incident} onChanged={onChanged} />
     </Alert>
   );
 }
@@ -174,10 +210,12 @@ function AnalysisCard({
   incident,
   analysis,
   error,
+  onRequested,
 }: {
   incident: Incident;
   analysis: Analysis | undefined;
   error: string | null;
+  onRequested: () => void;
 }) {
   let body: React.ReactNode;
   if (analysisInProgress(incident.analysis_status)) {
@@ -206,16 +244,22 @@ function AnalysisCard({
     body = <Markdown>{analysis.llm_reasoning}</Markdown>;
   } else if (incident.needs_review) {
     body = (
-      <p className="text-sm text-muted-foreground">
-        The quick triage rated this incident low risk but wasn&apos;t sure about it, so a person checks it
-        instead. The full AI analysis only runs for unsure low-risk incidents on critical services.
-      </p>
+      <div className="space-y-3">
+        <p className="text-sm text-muted-foreground">
+          The quick triage rated this incident low risk but wasn&apos;t sure about it, so a person checks it
+          instead. The full AI analysis only runs by itself for unsure low-risk incidents on critical services.
+        </p>
+        <RequestAiButton incident={incident} onRequested={onRequested} />
+      </div>
     );
   } else {
     body = (
-      <p className="text-sm text-muted-foreground">
-        The quick triage rated this incident low risk, so the full AI analysis was skipped to save time and cost.
-      </p>
+      <div className="space-y-3">
+        <p className="text-sm text-muted-foreground">
+          The quick triage rated this incident low risk, so the full AI analysis was skipped to save time and cost.
+        </p>
+        <RequestAiButton incident={incident} onRequested={onRequested} />
+      </div>
     );
   }
 
@@ -232,6 +276,43 @@ function AnalysisCard({
       <CardHeader title="AI analysis" description={description} />
       <CardBody>{body}</CardBody>
     </Card>
+  );
+}
+
+/** FR-45: run the AI analysis on an incident the triage rule skipped. */
+function RequestAiButton({ incident, onRequested }: { incident: Incident; onRequested: () => void }) {
+  const { api } = useAuth();
+  const me = useMe();
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (!hasRole(me, "responder") || incident.status === "closed") return null;
+
+  async function request() {
+    setSending(true);
+    setError(null);
+    try {
+      await api.requestAiAnalysis(incident.id);
+      onRequested();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.detail : "Couldn't start the AI analysis.");
+    } finally {
+      setSending(false);
+    }
+  }
+
+  return (
+    <div className="space-y-1">
+      <Button variant="outline" size="sm" disabled={sending} onClick={() => void request()}>
+        <Sparkles aria-hidden />
+        {sending ? "Starting…" : "Run the AI analysis anyway"}
+      </Button>
+      <p className="text-xs text-muted-foreground">Takes up to 20 seconds and uses the AI service.</p>
+      {error ? (
+        <p role="alert" className="text-xs text-destructive">
+          {error}
+        </p>
+      ) : null}
+    </div>
   );
 }
 
@@ -272,7 +353,15 @@ function OwnershipCard({
   );
 }
 
-function FactsCard({ incident, analysis }: { incident: Incident; analysis: Analysis | undefined }) {
+function FactsCard({
+  incident,
+  analysis,
+  onChanged,
+}: {
+  incident: Incident;
+  analysis: Analysis | undefined;
+  onChanged: () => void;
+}) {
   return (
     <Card>
       <CardHeader title="Triage" />
@@ -303,59 +392,35 @@ function FactsCard({ incident, analysis }: { incident: Incident; analysis: Analy
             <span className="font-mono text-xs">{incident.id.slice(0, 8)}</span>
           </Fact>
         </dl>
+        {/* While a review is pending the form sits in the review notice instead. */}
+        {incident.needs_review ? null : <TriageCheck incident={incident} onChanged={onChanged} />}
       </CardBody>
     </Card>
   );
 }
 
-function RelatedCard({ incident, analysis }: { incident: Incident; analysis: Analysis | undefined }) {
-  // What triage was told at the time; the Affected service card shows the map as it is now.
-  const dependencies = analysis?.service_context ?? [];
-  const affected = analysis?.blast_radius ?? [];
-  const cause = incident.probable_cause;
-  if (!cause && !incident.grouped_services.length && !dependencies.length && !affected.length) return null;
-
+function AffectedServicesCard({
+  incident,
+  analysis,
+  context,
+}: {
+  incident: Incident;
+  analysis: Analysis | undefined;
+  context: ImpactContext;
+}) {
+  // What triage was told at the time; the service facts card shows the map as it is now.
+  const layers = impactLayers(incident, analysis, context);
+  if (!layers) return null;
   return (
     <Card>
-      <CardHeader title="Related services" description="From the service map" />
-      <CardBody className="space-y-4 text-sm">
-        {cause ? (
-          <div>
-            <p className="text-xs text-muted-foreground">Probable cause</p>
-            <p className="font-medium">{cause.name || cause.id}</p>
-            <p className="text-xs text-muted-foreground">Shared by the services in this incident</p>
-          </div>
-        ) : null}
-        {incident.grouped_services.length ? (
-          <ServiceList title="Related alerts grouped in" items={incident.grouped_services} />
-        ) : null}
-        {dependencies.length ? (
-          <ServiceList
-            title={`${incident.service_id} depended on, when analysed`}
-            items={dependencies.map((d) => `${d.name ?? d.id ?? "?"}${d.protocol ? ` (${d.protocol})` : ""}`)}
-          />
-        ) : null}
-        {affected.length ? (
-          <ServiceList
-            title="Could also be affected"
-            items={affected.map((s) => `${s.name ?? s.id ?? "?"}${s.hops ? ` · ${s.hops} step${s.hops > 1 ? "s" : ""} away` : ""}`)}
-          />
-        ) : null}
+      <CardHeader
+        title="Affected services"
+        description="From the service map when the incident was analysed. Arrows show which way a failure spreads; “Also alerting” marks services with active incidents now."
+      />
+      <CardBody>
+        <ImpactMap layers={layers} />
       </CardBody>
     </Card>
-  );
-}
-
-function ServiceList({ title, items }: { title: string; items: string[] }) {
-  return (
-    <div>
-      <p className="text-xs text-muted-foreground">{title}</p>
-      <ul className="mt-1 space-y-0.5">
-        {items.map((item) => (
-          <li key={item}>{item}</li>
-        ))}
-      </ul>
-    </div>
   );
 }
 

@@ -1,4 +1,5 @@
 import type { ManualAlertInput, ServiceFactsInput } from "./types";
+import { localInputToIso } from "./format";
 
 export type AlertErrors = Partial<Record<"service_id" | "title" | "description", string>>;
 
@@ -34,5 +35,33 @@ export function validateFacts(facts: ServiceFactsInput): FactsErrors {
   else if (facts.known_failure_modes.some((m) => m.length > 200)) {
     errors.known_failure_modes = "Keep each failure mode under 200 characters.";
   }
+  return errors;
+}
+
+export type WindowErrors = Partial<Record<"service_id" | "starts_at" | "ends_at" | "reason", string>>;
+
+const MAX_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
+
+/** Checks the maintenance window form (rules match WindowCreateRequest in
+ * backend/routers/maintenance.py). Times are datetime-local values; an empty
+ * start means "now". */
+export function validateWindow(
+  form: { service_id: string; starts_at: string; ends_at: string; reason: string },
+  now: Date = new Date(),
+): WindowErrors {
+  const errors: WindowErrors = {};
+  if (!form.service_id.trim()) errors.service_id = "Choose the service.";
+  const startIso = localInputToIso(form.starts_at);
+  const endIso = localInputToIso(form.ends_at);
+  if (form.starts_at && !startIso) errors.starts_at = "Enter a valid start time.";
+  const start = startIso ? new Date(startIso) : now;
+  if (!endIso) errors.ends_at = "Choose when it ends.";
+  else {
+    const end = new Date(endIso);
+    if (end <= now) errors.ends_at = "The end time has already passed.";
+    else if (end <= start) errors.ends_at = "It must end after it starts.";
+    else if (end.getTime() - start.getTime() > MAX_WINDOW_MS) errors.ends_at = "A window can last at most 14 days.";
+  }
+  if (form.reason.length > 500) errors.reason = "Keep the reason under 500 characters.";
   return errors;
 }

@@ -103,6 +103,8 @@ class AuditEventType(str, Enum):
     ALERT_GROUPED = "alert.grouped"
     TRIAGE_REVIEW_REQUESTED = "triage.review_requested"
     TRIAGE_REVIEWED = "triage.reviewed"
+    TRIAGE_CORRECTED = "triage.corrected"  # Phase 6: a person set the category/severity (FR-44)
+    AI_REQUESTED = "ai.requested"  # Phase 6: a person asked for the AI analysis (FR-45)
     # Phase 5: who is working on the incident (FR-16)
     INCIDENT_ASSIGNED = "incident.assigned"
     SERVICE_CREATED = "service.created"

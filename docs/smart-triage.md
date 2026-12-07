@@ -70,20 +70,36 @@ scores are now stored with every analysis (`category_confidence`,
 | Run the AI analysis when | Ask for human review when |
 |---|---|
 | severity ≥ `AEGIS_SEVERITY_THRESHOLD` (2), or | the category is `unknown`, or |
-| escalation ≥ `AEGIS_ESCALATION_THRESHOLD` (0.5), or | category confidence < `AEGIS_MIN_CATEGORY_CONFIDENCE` (0.6), or |
-| a review is needed | severity confidence < `AEGIS_MIN_SEVERITY_CONFIDENCE` (0.6) |
+| escalation ≥ `AEGIS_ESCALATION_THRESHOLD` (0.24, calibrated), or | category confidence < `AEGIS_MIN_CATEGORY_CONFIDENCE` (0.6), or |
+| a review is needed **and** `AEGIS_REVIEW_AI` allows it (by default only on critical-tier services) | severity confidence < `AEGIS_MIN_SEVERITY_CONFIDENCE` (0.6) |
 
-An uncertain alert is therefore **never silently skipped**. The AI analysis
-still runs, so the reviewer has something to read. The incident gets
-`needs_review = true` plus the reasons, and the timeline shows
+An uncertain alert is therefore **never silently skipped**: it always goes to
+a person. Serious ones also get the AI analysis; a low-risk one gets it only
+on a critical-tier service (see `docs/tailored-triage.md`, 2026-12-07). The
+incident gets `needs_review = true` plus the reasons, and the timeline shows
 `triage.review_requested`.
 
 - **Review queue:** `GET /incidents?needs_review=true`
-- **Mark reviewed** (responder): `POST /incidents/{id}/review` with `{"note": "..."}`.
-  This records who reviewed it and when (`triage.reviewed`). Correcting the
-  category or severity is FR-18 (Phase 6).
-- A later analysis that is still uncertain flags the incident again. A
-  confident one never clears a pending review by itself.
+- **Confirm it's right** (responder): `POST /incidents/{id}/review` with `{"note": "..."}`.
+  This records who reviewed it and when (`triage.reviewed`).
+- **Correct it** (responder, FR-44): `PATCH /incidents/{id}/triage` with
+  `{"incident_category": "dependency", "severity": "High", "note": "..."}`
+  (either field on its own is fine). The timeline shows `triage.corrected` with
+  the old and new values. It also completes a pending review, works outside a
+  review too (not on closed incidents), and **later analyses keep it**: they
+  are saved, but the incident's category and severity stay as the person set
+  them and no new review is asked for. The analysis rows keep what triage said.
+- **Ask for the AI** (responder, FR-45): `POST /incidents/{id}/ai-analysis`
+  re-runs the analysis with the AI even when triage rates the alert low risk.
+  The request is stored with the queued job, so it survives a restart.
+- In the dashboard both live on the incident page: the form is in the review
+  notice (or under the Triage card), and "Run the AI analysis anyway" is in the
+  AI analysis card when it was skipped.
+- A later analysis that is still uncertain flags the incident again, unless a
+  person corrected it. A confident one never clears a pending review by itself.
+- **Database:** apply `supabase/migrations/20261208000000_phase6_triage_correction.sql`
+  before using these. Without it, corrections and forced AI runs fail, but
+  ordinary analyses keep working.
 
 ## 3. Calibration
 

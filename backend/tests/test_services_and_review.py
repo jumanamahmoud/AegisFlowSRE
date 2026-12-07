@@ -294,6 +294,128 @@ class TestReview:
         assert env.client.get("/incidents").status_code == 401
 
 
+class TestTriageCorrection:
+    """FR-44: a person sets the category and severity."""
+
+    def uncertain_env(self):
+        return TestReview().uncertain_env()
+
+    def corrections(self, env):
+        return [e for e in env.db.tables["audit_events"] if e["event_type"] == "triage.corrected"]
+
+    def test_correction_updates_incident_and_completes_review(self):
+        env = self.uncertain_env()
+        inc_id = _analyze(env)
+        r = env.client.patch(f"/incidents/{inc_id}/triage", json={
+            "incident_category": "dependency", "severity": "High", "note": "  card provider outage  "})
+        assert r.status_code == 200
+        body = r.json()
+        assert body["incident_category"] == "dependency" and body["severity"] == "High"
+        assert body["triage_corrected_by"] == "alice@example.com" and body["triage_corrected_at"]
+        assert body["needs_review"] is False and body["reviewed_by"] == "alice@example.com"
+        [event] = self.corrections(env)
+        assert event["actor"] == "alice@example.com"
+        assert event["payload"] == {
+            "from": {"category": "unknown", "severity": "Low"},
+            "to": {"category": "dependency", "severity": "High"},
+            "note": "card provider outage", "review_completed": True,
+        }
+        # The analysis keeps what triage said at the time.
+        [analysis] = env.client.get(f"/incidents/{inc_id}/analyses").json()
+        assert analysis["incident_category"] == "unknown"
+
+    def test_one_field_at_a_time_and_without_a_pending_review(self, env):
+        inc_id = _analyze(env)  # confident: database / Critical
+        r = env.client.patch(f"/incidents/{inc_id}/triage", json={"severity": "Moderate"})
+        assert r.status_code == 200
+        assert r.json()["incident_category"] == "database" and r.json()["severity"] == "Moderate"
+        assert r.json()["reviewed_at"] is None
+        assert self.corrections(env)[0]["payload"]["review_completed"] is False
+
+    def test_rejects_no_change_bad_values_and_closed(self, env):
+        inc_id = _analyze(env)
+        assert env.client.patch(f"/incidents/{inc_id}/triage", json={}).status_code == 422
+        assert env.client.patch(f"/incidents/{inc_id}/triage", json={"severity": "Critical"}).status_code == 422
+        assert env.client.patch(f"/incidents/{inc_id}/triage", json={"severity": "Huge"}).status_code == 422
+        assert env.client.patch(f"/incidents/{inc_id}/triage", json={"incident_category": "network"}).status_code == 422
+        assert env.client.patch(f"/incidents/{inc_id}/triage", json={"severity": "Low", "note": "x" * 2001}).status_code == 422
+        assert self.corrections(env) == []
+        for target in ("mitigating", "resolved", "closed"):
+            assert env.client.patch(f"/incidents/{inc_id}/status", json={"status": target}).status_code == 200
+        assert env.client.patch(f"/incidents/{inc_id}/triage", json={"severity": "Low"}).status_code == 409
+
+    def test_roles_and_unknown_incident(self, env):
+        inc_id = _analyze(env)
+        env.login(VIEWER)
+        assert env.client.patch(f"/incidents/{inc_id}/triage", json={"severity": "Low"}).status_code == 403
+        env.login(RESPONDER)
+        assert env.client.patch("/incidents/not-a-uuid/triage", json={"severity": "Low"}).status_code == 404
+
+    def test_later_analysis_keeps_the_correction(self):
+        env = self.uncertain_env()
+        inc_id = _analyze(env)
+        env.client.patch(f"/incidents/{inc_id}/triage", json={"incident_category": "application", "severity": "Moderate"})
+        # Re-analysed, and triage is unsure again: the person's answer stands, no new review.
+        env.client.post("/incidents/analyze", json={"service_id": "x", "alert": "x", "incident_id": inc_id})
+        inc = env.client.get(f"/incidents/{inc_id}").json()
+        assert inc["incident_category"] == "application" and inc["severity"] == "Moderate"
+        assert inc["needs_review"] is False
+        assert len(env.client.get(f"/incidents/{inc_id}/analyses").json()) == 2
+
+
+class TestRequestAI:
+    """FR-45: a person asks for the AI analysis on an incident that skipped it."""
+
+    def recording_env(self):
+        env = Env(pipeline_state=lambda: make_pipeline_state(category="application", severity_score=0, noul=0.1,
+                                                             source="skipped", llm_reasoning=None))
+        env.calls = []
+
+        def pipeline(alert, service_id, **kwargs):
+            env.calls.append(kwargs)
+            return env.state()
+
+        env.queue = AnalysisQueue(store_factory=lambda: IncidentStore(env.db), pipeline=pipeline, inline=True)
+        return env
+
+    def test_runs_the_pipeline_with_force_ai(self):
+        env = self.recording_env()
+        inc_id = _analyze(env)
+        assert env.calls == [{}]  # an ordinary run is not forced
+        env.state = lambda: make_pipeline_state(category="application", severity_score=0, noul=0.1)
+        r = env.client.post(f"/incidents/{inc_id}/ai-analysis")
+        assert r.status_code == 202 and r.json()["analysis_status"] == "queued"
+        assert env.calls[-1] == {"force_ai": True}
+        sources = [a["analysis_source"] for a in env.client.get(f"/incidents/{inc_id}/analyses").json()]
+        assert sources == ["llm", "skipped"]
+        queued = [e for e in env.db.tables["audit_events"] if e["event_type"] == "analysis.queued"]
+        assert queued[-1]["payload"]["force_ai"] is True and queued[-1]["actor"] == "alice@example.com"
+        # The next ordinary run is not forced any more.
+        env.client.post("/incidents/analyze", json={"service_id": "x", "alert": "x", "incident_id": inc_id})
+        assert env.calls[-1] == {}
+
+    def test_forced_flag_survives_a_restart(self):
+        env = self.recording_env()
+        inc_id = _analyze(env)
+        IncidentStore(env.db).enqueue_analysis(inc_id, actor="alice@example.com", force_ai=True)
+        assert env.queue.recover() == 1  # what a restarted server does
+        assert env.calls[-1] == {"force_ai": True}
+
+    def test_roles_conflicts_and_closed(self):
+        env = self.recording_env()
+        inc_id = _analyze(env)
+        env.login(VIEWER)
+        assert env.client.post(f"/incidents/{inc_id}/ai-analysis").status_code == 403
+        env.login(RESPONDER)
+        assert env.client.post("/incidents/not-a-uuid/ai-analysis").status_code == 404
+        IncidentStore(env.db).enqueue_analysis(inc_id, actor="x")  # one already waiting
+        assert env.client.post(f"/incidents/{inc_id}/ai-analysis").status_code == 409
+        IncidentStore(env.db).finish_analysis(inc_id, "completed")
+        for target in ("mitigating", "resolved", "closed"):
+            env.client.patch(f"/incidents/{inc_id}/status", json={"status": target})
+        assert env.client.post(f"/incidents/{inc_id}/ai-analysis").status_code == 409
+
+
 @pytest.mark.parametrize("review_ai,ai_runs", [("all", True), ("critical", False)])
 def test_pipeline_flags_unknown_category_end_to_end(monkeypatch, review_ai, ai_runs):
     """Real pipeline (Jev, Groq and Neo4j mocked): an 'unknown' low-severity

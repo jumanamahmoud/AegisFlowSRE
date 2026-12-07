@@ -215,8 +215,8 @@ describe("question wording", () => {
 
 describe("navigation", () => {
   it.each([
-    [admin, ["Services", "Triage questions", "System profile"], []],
-    [viewer, ["Services", "Triage questions"], ["System profile", "Report an alert"]],
+    [admin, ["Services", "Maintenance", "Triage questions", "System profile", "Admin"], []],
+    [viewer, ["Services", "Maintenance", "Triage questions"], ["System profile", "Report an alert", "Admin"]],
   ])("shows what the role may open", async (me, shown, hidden) => {
     auth.state.me = me;
     render(<AppShell>content</AppShell>);

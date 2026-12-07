@@ -16,6 +16,10 @@ POST   /                          — create an incident         responder
 POST   /analyze                   — queue an analysis (202)    responder
 GET    /{incident_id}             — incident + analysis_status viewer
 POST   /{incident_id}/review      — mark triage reviewed       responder
+PATCH  /{incident_id}/triage      — correct category/severity  responder
+                                    (FR-44; also completes a pending review)
+POST   /{incident_id}/ai-analysis — run the AI analysis even   responder
+                                    for a low-risk alert (FR-45, 202)
 PATCH  /{incident_id}/status      — lifecycle (FR-15)          responder
 POST   /{incident_id}/assign      — who works on it (FR-16)    responder
 GET    /{incident_id}/analyses    — saved analyses             viewer
@@ -130,6 +134,21 @@ class IncidentResponse(BaseModel):
     assigned_to: Optional[str] = None
     assigned_to_email: Optional[str] = None
     assigned_at: Optional[str] = None
+    # Phase 6: a person corrected the triage (FR-44)
+    triage_corrected_at: Optional[str] = None
+    triage_corrected_by: Optional[str] = None
+
+
+Category = Literal["infrastructure", "application", "database", "dependency", "security", "unknown"]
+SeverityLabel = Literal["Low", "Moderate", "High", "Critical"]
+
+
+class TriageCorrectionRequest(BaseModel):
+    """Set at least one of ``incident_category`` and ``severity``."""
+
+    incident_category: Optional[Category] = None
+    severity: Optional[SeverityLabel] = None
+    note: Optional[str] = Field(default=None, max_length=2000)
 
 
 class AssignRequest(BaseModel):
@@ -350,14 +369,70 @@ def complete_review(
 ) -> IncidentResponse:
     """POST /incidents/{incident_id}/review — A person has checked an uncertain
     triage (FR-14). Clears the flag and records who reviewed it and when.
-    409 if no review is pending. (Correcting the category or severity is FR-18,
-    Phase 6.)"""
+    409 if no review is pending. To change the category or severity instead,
+    use ``PATCH /{incident_id}/triage`` (FR-44)."""
     try:
         return _incident(store.complete_review(incident_id, user.actor, payload.note))
     except IncidentNotFoundError:
         raise _not_found()
     except ReviewNotPendingError:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This incident is not waiting for review")
+
+
+@router.patch("/{incident_id}/triage", response_model=IncidentResponse)
+def correct_triage(
+    incident_id: str,
+    payload: TriageCorrectionRequest,
+    store: IncidentStore = Depends(get_store),
+    user: Principal = Depends(responder),
+) -> IncidentResponse:
+    """PATCH /incidents/{incident_id}/triage — A person sets the category
+    and/or severity (FR-44). Recorded as ``triage.corrected`` with the old and
+    new values; later analyses keep it. A pending review is completed too.
+    422 if nothing changes; 409 if the incident is closed."""
+    if payload.incident_category is None and payload.severity is None:
+        raise HTTPException(status_code=422, detail="Choose a category or a severity to change")
+    note = payload.note.strip() if payload.note and payload.note.strip() else None
+    try:
+        return _incident(store.correct_triage(
+            incident_id, user.actor, category=payload.incident_category, severity=payload.severity, note=note,
+        ))
+    except IncidentNotFoundError:
+        raise _not_found()
+    except IncidentClosedError:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A closed incident can't be changed")
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@router.post(
+    "/{incident_id}/ai-analysis", status_code=status.HTTP_202_ACCEPTED, response_model=AnalyzeAcceptedResponse
+)
+def request_ai_analysis(
+    incident_id: str,
+    store: IncidentStore = Depends(get_store),
+    queue: AnalysisQueue = Depends(get_analysis_queue),
+    user: Principal = Depends(responder),
+) -> AnalyzeAcceptedResponse:
+    """POST /incidents/{incident_id}/ai-analysis — Run the analysis again with
+    the AI, even if the quick triage rates the alert low risk (FR-45). The
+    triage is re-run too, but a person's correction stands. 409 if an analysis
+    is already queued or running, or the incident is closed."""
+    try:
+        if store.get_incident(incident_id)["status"] == IncidentStatus.CLOSED.value:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A closed incident can't be analysed again")
+        store.enqueue_analysis(incident_id, actor=user.actor, request_id=request_id_var.get(), force_ai=True)
+    except IncidentNotFoundError:
+        raise _not_found()
+    except AnalysisAlreadyPendingError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    queue.submit(incident_id)
+    return AnalyzeAcceptedResponse(
+        incident_id=incident_id,
+        analysis_status="queued",
+        status_url=f"/incidents/{incident_id}",
+        analyses_url=f"/incidents/{incident_id}/analyses",
+    )
 
 
 @router.patch("/{incident_id}/status", response_model=IncidentResponse)

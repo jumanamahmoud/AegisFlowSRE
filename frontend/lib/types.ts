@@ -51,7 +51,15 @@ export interface Incident {
   assigned_to: string | null;
   assigned_to_email: string | null;
   assigned_at: string | null;
+  /** Set when a person corrected the category or severity (FR-44). */
+  triage_corrected_at?: string | null;
+  triage_corrected_by?: string | null;
 }
+
+export const CATEGORIES = ["application", "database", "infrastructure", "dependency", "security", "unknown"] as const;
+export type Category = (typeof CATEGORIES)[number];
+export const SEVERITIES = ["Low", "Moderate", "High", "Critical"] as const;
+export type Severity = (typeof SEVERITIES)[number];
 
 /** Someone an incident can be assigned to (a responder or admin). */
 export interface Person {
@@ -454,4 +462,55 @@ export interface IncidentFilters {
   opened_from?: string;
   opened_to?: string;
   limit?: number;
+}
+
+// --- Phase 6: maintenance windows (FR-4, FR-46) and administration (FR-47) ---
+
+export interface MaintenanceWindow {
+  id: string;
+  service_id: string;
+  starts_at: string;
+  ends_at: string;
+  reason: string | null;
+  created_by: string;
+  created_at: string;
+  cancelled_at: string | null;
+  cancelled_by: string | null;
+}
+
+export interface MaintenanceWindowInput {
+  service_id: string;
+  /** Omit to start now. */
+  starts_at?: string;
+  ends_at: string;
+  reason?: string;
+}
+
+export interface UserAccount {
+  user_id: string;
+  email: string | null;
+  role: Role;
+  updated_at: string | null;
+  updated_by: string | null;
+}
+
+export const ALERT_SOURCES = ["alertmanager", "grafana", "datadog", "cloudwatch"] as const;
+export type AlertSourceName = (typeof ALERT_SOURCES)[number];
+
+export interface ApiKey {
+  id: string;
+  name: string;
+  key_prefix: string;
+  /** null = may send to any monitoring-tool address */
+  source: AlertSourceName | null;
+  created_by: string;
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  revoked_by: string | null;
+}
+
+/** Returned once, when the key is created: ``key`` is never shown again. */
+export interface ApiKeyCreated extends ApiKey {
+  key: string;
 }

@@ -13,8 +13,10 @@ const NAV = [
   { href: "/incidents", label: "Incidents", minimum: "viewer" as const },
   { href: "/alerts/new", label: "Report an alert", minimum: "responder" as const },
   { href: "/services", label: "Services", minimum: "viewer" as const },
+  { href: "/maintenance", label: "Maintenance", minimum: "viewer" as const },
   { href: "/triage/questions", label: "Triage questions", minimum: "viewer" as const },
   { href: "/triage/profiles", label: "System profile", minimum: "admin" as const },
+  { href: "/admin", label: "Admin", minimum: "admin" as const },
 ];
 
 export function AppShell({ children }: { children: React.ReactNode }) {

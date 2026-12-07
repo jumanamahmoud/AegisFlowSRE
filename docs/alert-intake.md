@@ -49,6 +49,12 @@ Supabase → SQL Editor → Run (or run `supabase db push`).
 
 ## 2. Create an API key per tool (administrator)
 
+**In the dashboard:** open **Admin → Monitoring-tool keys**, give the key a
+name, pick the tool (or "Any tool") and press **Create key**. The key is shown
+once, with the address to send alerts to and how that tool passes the key.
+Keys can be revoked from the same list. The same page sets people's roles
+(FR-47). Through the API:
+
 ```http
 POST /admin/api-keys
 Authorization: Bearer <your login token>
@@ -154,6 +160,10 @@ The same rules apply: repeats attach to the open incident, and maintenance
 windows are respected.
 
 ## Maintenance windows (FR-4)
+
+**In the dashboard:** the **Maintenance** page lists current and upcoming
+windows for everyone; responders can plan one (service, start, end, reason)
+and end or cancel it early (FR-46). Through the API:
 
 ```http
 POST /maintenance-windows        (responder)
