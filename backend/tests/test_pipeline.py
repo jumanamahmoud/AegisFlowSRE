@@ -30,6 +30,8 @@ import sys
 import os
 from unittest.mock import MagicMock, patch, PropertyMock
 
+import pytest
+
 
 # ---------------------------------------------------------------------------
 # Stub typesafe_sdk so jev_check.py can be imported without the real package.
@@ -118,6 +120,27 @@ class TestJevGate:
         with patch("groq.Groq", return_value=MagicMock()):
             pipeline = _reload_pipeline()
         return pipeline, jev_check_mod
+
+    @pytest.mark.parametrize("tier,run_ai", [("critical", True), ("standard", False), (None, False)])
+    def test_uncertain_low_risk_alert_gets_the_ai_only_on_a_critical_service(self, monkeypatch, tier, run_ai):
+        """The service map's tier reaches the triage rule, and routing follows
+        the verdict jev_gate stored."""
+        monkeypatch.delenv("AEGIS_REVIEW_AI", raising=False)
+        pipeline, jev_mod = self._load_modules(monkeypatch)
+        mock_client = MagicMock()
+        mock_client.system_one.return_value = _make_jev_response(category="unknown", severity_score=0.2, noul=0.1)
+        original = jev_mod.get_jev_client
+        jev_mod.get_jev_client = lambda: mock_client
+        try:
+            facts = {"tier": tier, "purpose": "Takes payments."} if tier else {}
+            result = pipeline.jev_gate(_base_state(service_facts=facts))
+        finally:
+            jev_mod.get_jev_client = original
+
+        jev = result["jev_results"]
+        assert jev["needs_review"] is True and jev["run_ai"] is run_ai
+        assert jev.get("service_tier") == tier
+        assert pipeline.route_after_jev({"jev_results": jev}) == ("llm_reason" if run_ai else "emit_response")
 
     def test_jev_gate_stores_all_three_fields(self, monkeypatch):
         """jev_gate must write incident_category (str), severity_score (int),

@@ -504,6 +504,15 @@ describe("Incident detail", () => {
     expect(screen.getByText("Unsure how serious this is")).toBeInTheDocument();
   });
 
+  it("says why an unsure low-risk incident has no AI analysis", async () => {
+    auth.api.getIncident.mockResolvedValue(incident({ needs_review: true, review_reasons: ["category_unknown"] }));
+    auth.api.getAnalyses.mockResolvedValue([
+      analysis({ analysis_source: "skipped", llm_reasoning: null, model_name: null, needs_review: true }),
+    ]);
+    render(<IncidentPage />);
+    expect(await screen.findByText(/wasn't sure about it, so a person checks it instead/)).toBeInTheDocument();
+  });
+
   it("shows the grouping result and probable cause", async () => {
     auth.api.getIncident.mockResolvedValue(
       incident({ grouped_services: ["order-service"], probable_cause: { id: "payment-service", name: "Payment Service" } }),

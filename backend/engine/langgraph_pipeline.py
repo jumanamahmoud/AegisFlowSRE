@@ -132,8 +132,9 @@ def jev_gate(state: IncidentState) -> dict:
     rule's verdict: run_ai, needs_review, review_reasons.
 
     When triage is uncertain (FR-14) a ``triage.review_requested`` event is
-    added and the AI analysis is NOT skipped, so a human reviews it with an
-    analysis in hand.
+    added. A low-risk uncertain alert gets the AI analysis only when the
+    rule's REVIEW_AI setting allows it (by default: critical-tier services),
+    so routine noise goes to a person without an LLM call.
 
     Any Jev API exception is propagated to the caller without being swallowed.
 
@@ -144,6 +145,10 @@ def jev_gate(state: IncidentState) -> dict:
     from engine.triage_policy import TriagePolicy
 
     jev = classify(state["alert"], state["service_id"], facts=state.get("service_facts") or None)
+    # The tier decides whether an uncertain low-risk alert also gets the AI.
+    tier = (state.get("service_facts") or {}).get("tier")
+    if tier:
+        jev = {**jev, "service_tier": tier}
     decision = TriagePolicy.from_env().decide(jev)
     jev_results = {
         **jev,
@@ -180,13 +185,18 @@ def route_after_jev(state: IncidentState) -> str:
         Low risk (severity_score < 2 AND escalation_noul < 0.5 by default)
         and triage is confident: System 2 is skipped (FR-6).
     "llm_reason"
-        Serious, or uncertain and therefore going to a human (FR-14).
+        Serious, or uncertain on a service where REVIEW_AI allows the
+        analysis (FR-14).
 
     Requirements: 8.3, 8.4; FR-14
     """
     from engine.triage_policy import TriagePolicy
 
-    return "llm_reason" if TriagePolicy.from_env().decide(state["jev_results"]).run_ai else "emit_response"
+    jev_results = state["jev_results"]
+    run_ai = jev_results.get("run_ai")
+    if run_ai is None:  # results that didn't go through jev_gate
+        run_ai = TriagePolicy.from_env().decide(jev_results).run_ai
+    return "llm_reason" if run_ai else "emit_response"
 
 
 # ---------------------------------------------------------------------------

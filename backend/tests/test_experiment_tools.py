@@ -401,3 +401,46 @@ def test_threshold_script_reads_ab_files_and_counts_a_shared_baseline_once(tmp_p
     runs = load_runs([path])
     assert len(runs) == 2 and set(runs[0]["candidates"]) == {"A", "B"}
     assert len(distinct_baselines(runs)) == 1
+
+
+class TestBuiltinRepeats:
+    @staticmethod
+    def _res(answers: dict[str, str]) -> list[dict]:
+        expected = {"a": "application", "b": "database", "c": "unknown"}
+        return [{"id": i, "expected_category": expected[i], "incident_category": c} for i, c in answers.items()]
+
+    def test_spread_counts_the_gap_and_the_alerts_that_change(self):
+        from scripts.builtin_repeats import spread
+
+        report = {"runs": [
+            {"run": 1, "arms": {"no_facts": self._res({"a": "application", "b": "database", "c": "unknown"})}},
+            {"run": 2, "arms": {"no_facts": self._res({"a": "dependency", "b": "database", "c": "unknown"})}},
+            {"run": 3, "arms": {"no_facts": self._res({"a": "dependency", "b": "infrastructure", "c": "unknown"})}},
+        ]}
+        s = spread(report)["no_facts"]
+        assert s["correct"] == [3, 2, 1]
+        assert s["widest_gap"] == 2
+        # Pairs: (1,2) 1 differs, (1,3) 2, (2,3) 1.
+        assert s["answers_changed_between_two_runs"] == {"max": 2, "mean": pytest.approx(4 / 3)}
+        assert set(s["unstable"]) == {"a", "b"}
+        assert s["unstable"]["a"]["answers"] == {"application": 1, "dependency": 2}
+        assert "facts" not in spread(report)
+
+    def test_saved_answers_take_the_current_labels_and_drop_left_out_alerts(self):
+        from scripts.builtin_repeats import _relabel
+
+        saved = self._res({"a": "dependency", "b": "database", "c": "unknown"})
+        samples = [{"id": "a", "expected_category": "dependency", "expected_severity": 3},
+                   {"id": "b", "expected_category": "database", "expected_severity": 2}]
+        out = _relabel(saved, samples)
+        assert [r["id"] for r in out] == ["a", "b"]
+        assert out[0]["expected_category"] == "dependency" and out[0]["expected_severity"] == 3
+
+    def test_identity_facts_keep_only_tier_and_purpose(self):
+        from scripts.builtin_repeats import identity_only
+
+        full = {"tier": "critical", "purpose": "Takes payments.", "depends_on": ["payment-db (external database)"],
+                "known_failure_modes": ["pool exhaustion"]}
+        facts = identity_only(lambda sid: full if sid == "payment-service" else None)
+        assert facts("payment-service") == {"tier": "critical", "purpose": "Takes payments."}
+        assert facts("unknown-service") is None

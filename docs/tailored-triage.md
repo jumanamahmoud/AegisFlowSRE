@@ -662,6 +662,179 @@ notes and 43 alerts as 4 Dec.
   latency during login surges, read as security) and `gen-inventory-service-02`
   (reservation cleanup lag, read as database).
 
+## Disputed labels settled, the 6 Dec batch rescored (2026-12-06)
+
+The labels were settled in
+`backend/samples/profiles/shopfast-20261203-overrides.json` (pass it with
+`--overrides`). It is ShopFast-only, so the standard `cal-01` stays as it is
+for other profiles. Rescored from the saved answers, with no new Jev calls:
+
+| Alert | Was | Now | Why |
+|---|---|---|---|
+| `profile-01` card authorisations timing out | application | dependency | authorisation goes through the acquiring bank; nothing points at the service's own code |
+| `profile-07` email queue backlog | application | left out | a slow worker and a rate-limiting provider both fit; the text doesn't say |
+| `profile-08` node memory at 72%, nothing dropped | infrastructure | left out | a normal reading, not a fault. Labelling it `unknown` was tried first, but the gate then expects it to go to a person, which a severity-0 alert never does |
+| `cal-01` 100% HTTP 503, no cause | application | unknown | no cause given; `unknown` sends this critical alert to a person |
+| `gen-auth-service-01`, `gen-inventory-service-02` | application | unchanged | the labels are right. With their own failure mode held out, the only mode left in the facts (brute force; lock contention on `inventory-db`) pulls Jev to security or database, which is a real effect of facts, not a label error |
+
+| Arm (41 alerts) | Built-in | Drafts, mean (range) | Gap | Gate passes |
+|---|---|---|---|---|
+| No facts | 41 | 39.6 (39–40) | −1.4 | 0/5 |
+| Facts, modes held out | 35 | 37.8 (36–39) | +2.8 | 5/5 |
+
+* **Without facts the built-in is now perfect (41/41)**, so there's nothing
+  left for the drafts to gain. Every draft is 1–2 behind, within run-to-run
+  variation. They all fail the gate only because it asks for at least the
+  built-in's score, and the built-in hit the maximum.
+* **With facts the drafts' lead grew from +2.2 to +2.8.** That's just over
+  the noise margin of 2, but the margin itself comes from one pair of runs.
+  The built-in's real spread still needs measuring before this counts as a
+  gain.
+* **All six of the built-in's misses with facts are right without them**
+  (`cal-01`, `cal-13`, `gen-fraud-service-01`, `gen-checkout-api-02`,
+  `gen-inventory-service-02`, `gen-auth-service-01`). Each time the facts
+  pull the alert toward dependency, database or security. Labels aren't the
+  problem anymore: the main thing left to fix is how the facts are used.
+
+## How much the built-in varies between runs (2026-12-06)
+
+`scripts/builtin_repeats.py` ran the built-in wording 4 more times on the same
+41 alerts, using the settled labels and with failure modes held out. It skips
+the score cache, which would otherwise replay one saved answer per alert. The
+6 Dec batch's built-in answers count as a fifth run. That took 328 Jev calls;
+one timed out and was retried. Data:
+`docs/calibration/builtin-repeats-20261206-1300.json`.
+
+| Arm | Correct in each run | Widest gap | Alerts answered differently by two runs |
+|---|---|---|---|
+| No facts | 41, 41, 41, 41, 41 | 0 | 0 |
+| Facts | 35, 36, 35, 36, 35 | 1 | 0.6 on average, at most 1 (`gen-fraud-service-01`: dependency 3, application 2) |
+
+* **Jev barely varies on this set.** The ±2 noise margin is larger than
+  anything seen here. It stays at 2 because the 3 Dec pair did differ by 2,
+  but on this set a difference of 2 or more is very unlikely to be chance.
+* **Without facts the drafts really are a little worse.** Each draft gets
+  1–2 alerts wrong that the built-in got right in all 5 runs, and none
+  gets right an alert the built-in always misses. Three of the five drafts
+  answer `profile-01` (card authorisation timeouts) as `application`.
+* **With facts the drafts really are better.** Each draft gets 2–3
+  alerts right that the built-in missed in all 5 runs, and they're mostly
+  the same alerts: `gen-checkout-api-02` in 5 of 5 drafts, `cal-13` and
+  `cal-01` in 4 of 5. The drafts lose at most 2 the other way. Four of the five
+  drafts (38, 38, 38, 39) score above the built-in's best (36).
+* **So the drafted wording helps where it matters most:** when live triage
+  gives Jev the facts and those facts pull an alert toward the wrong
+  category. Without facts it costs about one alert.
+
+Each draft was scored only once. Its own run-to-run variation is assumed to
+be like the built-in's.
+
+## Identity-only facts, and alerts where facts should help (2026-12-06)
+
+This tests whether Jev should get only the service's identity (tier and
+purpose), without dependencies or failure modes.
+
+`backend/samples/profiles/shopfast-20261203-extra-alerts.json` adds 12
+hand-written alerts (pass it as a second `--overrides`):
+
+* 8 **indirect** alerts point at a dependency without naming it: a Postgres
+  port, a Redis error, an SMTP 421, "acquirer gateway", "risk scoring calls",
+  "the payments backend".
+* 4 **decoys** look like a dependency problem but aren't: a code exception
+  after a deploy, an evicted node, a retry bug that mentions the acquirer, a
+  `KeyError` after a schema change.
+
+The built-in was run 3 times on each arm with the settled labels and failure
+modes held out (`scripts.builtin_repeats --arms no_facts identity facts`).
+That took 477 Jev calls with no failures. Data:
+`docs/calibration/builtin-repeats-20261206-1544.json`.
+
+| Built-in, 3 runs | Category: original (41) | Indirect (8) | Decoys (4) | All (53) | Severity exact (53) | Missed serious | Sent to a person |
+|---|---|---|---|---|---|---|---|
+| No facts | 41, 41, 41 | 6 | 4 | 51 | 33 | 0 | 15 |
+| Identity (tier, purpose) | 41, 41, 41 | 6 | 4 | 51 | 36 | 0 | 18–19 |
+| Full facts | 35–36 | 7 | 4 | 46–47 | 33–34 | 0 | 17–21 |
+
+* **Identity-only matches no facts on category and is better on severity.**
+  It gave the same category on every alert in every run, and 3 more
+  severities exactly right, since the tier tells Jev how much the service
+  matters. It sends 3–4 more alerts to a person.
+* **The full facts help on one alert and hurt on five or six.** `ind-04`
+  (`ECONNRESET` from `:6379`) becomes `dependency` only when Jev can see
+  `redis-cache`. Without the facts it reads as `database`. The same five or six
+  original alerts as before are still pulled to dependency, database or
+  security.
+* **Most indirect alerts need no dependency list.** Jev reads `:5432`, an
+  SMTP 421 or "acquirer gateway" correctly without it.
+* **The decoys didn't fool any arm.** Mentioning the acquirer or a deploy
+  didn't pull Jev the wrong way.
+* **Still wrong in every arm:** `ind-05`, the Redis `READONLY ... replica`
+  error, is answered `database` even when Jev knows `redis-cache` is a cache.
+  The label itself is debatable, since a replica reads like a database.
+
+**Caveats:** there are only 12 new alerts, written by the same person who
+labelled them, and 3 runs per arm. Identity-only was tested on the built-in
+wording only, not on drafts.
+
+**What it suggests:** sending Jev only the tier and purpose keeps the
+category accuracy of no facts and gains on severity. The dependencies and
+failure modes can then go to blast radius and review hints. This would change
+`engine/service_facts.py` and the live pipeline, so it hasn't been done.
+
+## Fewer LLM calls on routine alerts (2026-12-07)
+
+**What was happening:** the LLM ran on most live alerts. 30 of the last 35
+live analyses ran because Jev rated the alert High or Critical. Most of those
+were the sample webhook alerts, which report "high" or "critical" severity
+themselves, so that is the rule working as intended. The test sets hid a
+second cause, because they are mostly serious alerts.
+
+**Routine alerts:** `backend/samples/profiles/shopfast-20261203-routine-alerts.json`
+adds 24 low-risk alerts: a single restart, a brief latency blip, a scheduled
+certificate renewal, a heartbeat, a feature-flag change. The built-in was run
+twice on each facts arm, using `scripts.builtin_repeats --only routine-` (144
+Jev calls). Data: `docs/calibration/builtin-repeats-20261207-1624.json`.
+
+* Jev handles them well. It rated none of them High, almost none reached
+  escalation 0.24, and it got the severity exactly right on 17 of 24.
+* The old rule still sent **40–54%** of them to the LLM, almost all because
+  of a review flag (`unknown`, or low confidence). Under the old rule, every
+  incident that needed review also got the AI analysis.
+
+**The change** (`engine/triage_policy.py`, `AEGIS_REVIEW_AI`): a low-risk
+incident that needs review still goes to a person, but gets the AI analysis
+only on a **critical-tier** service (the default). The tier comes from the
+service map (`service_tier`). `all` restores the old behaviour, and `none`
+never runs the AI for reviews. Serious incidents (severity High or above, or
+escalation ≥ 0.24) always get the analysis. The incident page now says why
+an unsure low-risk incident has no AI analysis.
+
+Replayed with `engine.calibration.evaluate` over the saved answers. The gate
+counts any serious alert the AI skips as missed, even if a person reviews it.
+
+| AI runs (live facts) | Routine (24) | Earlier set (53, mostly serious) | Missed serious | Sent to a person |
+|---|---|---|---|---|
+| `all` (old) | 9–10 | 44–45 | 0 | unchanged |
+| **`critical` (new default)** | **5** | 43 | **0** | unchanged |
+| `none` | 1 | 42 | 0 | unchanged |
+
+**Live check** (the real pipeline with real Jev, Neo4j and Groq; nothing
+stored; `docs/calibration/live-review-ai-20261207.json`):
+
+* The LLM ran on 6 of the 24 routine alerts. The old rule would have run it
+  on 10.
+* The 4 it skipped (`routine-12`, `13`, `16`, `23`) are uncertain alerts on
+  standard-tier services. They still go to a person.
+* All 4 serious alerts tried (`cal-07`, `ind-01`, `ind-05`, `ind-06`) got the
+  analysis.
+
+In a mix of 80% routine and 20% serious alerts, the LLM would run on roughly
+a third of alerts instead of half.
+
+**Still open:** `routine-24` (a feature flag enabled by the release pipeline,
+labelled `unknown`) is answered `application` with confidence, so it isn't
+reviewed. That's a label and wording question, not this rule.
+
 ## In the dashboard
 
 | Page | Who | What |

@@ -37,10 +37,36 @@ class TestDecision:
         assert d.run_ai and not d.needs_review
 
     def test_unknown_category_goes_to_review_and_is_not_silently_skipped(self):
+        # FR-14: never silently skipped. A person reviews it; by default the
+        # AI only joins on a critical-tier service.
         d = POLICY.decide(jev(category="unknown", sev=0, noul=0.1))
-        assert d.needs_review and d.run_ai  # FR-14: never silently skipped
+        assert d.needs_review and not d.run_ai
         assert d.reasons == [REASON_UNKNOWN]
-        assert "uncertain" in d.explanation
+        assert "uncertain" in d.explanation and "without an AI analysis" in d.explanation
+
+    def test_uncertain_alert_on_a_critical_service_gets_the_ai(self):
+        d = POLICY.decide({**jev(category="unknown", sev=0, noul=0.1), "service_tier": "Critical"})
+        assert d.needs_review and d.run_ai
+
+    @pytest.mark.parametrize("mode,tier,run_ai", [
+        ("all", None, True), ("all", "low", True),
+        ("critical", None, False), ("critical", "standard", False), ("critical", "critical", True),
+        ("none", "critical", False),
+    ])
+    def test_review_ai_modes(self, mode, tier, run_ai):
+        policy = TriagePolicy(escalation_threshold=0.5, review_ai=mode)
+        d = policy.decide({**jev(cat_conf=0.3), **({"service_tier": tier} if tier else {})})
+        assert d.needs_review and d.run_ai is run_ai
+
+    def test_review_ai_never_holds_back_a_serious_alert(self):
+        policy = TriagePolicy(escalation_threshold=0.5, review_ai="none")
+        assert policy.decide(jev(category="unknown", sev=3, noul=0.9, cat_conf=0.2)).run_ai
+
+    @pytest.mark.parametrize("value,mode", [("ALL", "all"), (" none ", "none"), ("bogus", "critical"),
+                                            ("", "critical")])
+    def test_review_ai_from_env(self, monkeypatch, value, mode):
+        monkeypatch.setenv("AEGIS_REVIEW_AI", value)
+        assert TriagePolicy.from_env().review_ai == mode
 
     def test_unknown_is_case_insensitive(self):
         assert POLICY.decide(jev(category="Unknown")).needs_review
@@ -106,7 +132,9 @@ class TestCalibration:
         assert m.category_correct == 3 and m.severity_exact == 3 and m.severity_within_one == 4
         assert m.missed_serious == ["b"]
         assert m.unknown_not_reviewed == []  # d flagged by low confidence
-        assert m.reviews == 1 and m.ai_runs == 2
+        # d needs review but isn't on a critical service, so only a gets the AI
+        assert m.reviews == 1 and m.ai_runs == 1
+        assert evaluate(RESULTS, TriagePolicy(escalation_threshold=0.5, review_ai="all")).ai_runs == 2
 
     def test_unknown_not_reviewed_counted(self):
         m = evaluate(RESULTS, TriagePolicy(min_category_confidence=0.0))

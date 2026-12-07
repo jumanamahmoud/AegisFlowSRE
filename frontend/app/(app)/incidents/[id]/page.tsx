@@ -204,6 +204,13 @@ function AnalysisCard({
     body = <p className="text-sm text-muted-foreground">This incident hasn&apos;t been analysed.</p>;
   } else if (analysis.llm_reasoning) {
     body = <Markdown>{analysis.llm_reasoning}</Markdown>;
+  } else if (incident.needs_review) {
+    body = (
+      <p className="text-sm text-muted-foreground">
+        The quick triage rated this incident low risk but wasn&apos;t sure about it, so a person checks it
+        instead. The full AI analysis only runs for unsure low-risk incidents on critical services.
+      </p>
+    );
   } else {
     body = (
       <p className="text-sm text-muted-foreground">

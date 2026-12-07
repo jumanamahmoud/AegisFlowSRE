@@ -204,8 +204,10 @@ def render_report(results: list[dict], current: TriagePolicy, ranked: list[tuple
 
 
 #: The same wording, run twice, scored up to this many alerts apart (3 Dec:
-#: version 1, identical to the built-in, got 39 and 37 of 46). A difference
-#: this small is not a measurable gain or loss.
+#: version 1, identical to the built-in, got 39 and 37 of 46; 6 Dec: the
+#: built-in run 5 times on 41 alerts never moved without facts and moved by 1
+#: with them, see scripts/builtin_repeats.py). A difference this small is not
+#: a measurable gain or loss. Kept at the larger figure seen.
 NOISE_MARGIN = 2
 
 
@@ -331,8 +333,11 @@ def collect_results(samples: list[dict], classify_fn, question_set, facts_fn=Non
                 failed[s["id"]] = f"{type(exc).__name__}: {exc}"[:300]
                 in_a_row += 1
             else:
+                # The tier decides whether an uncertain low-risk alert gets the AI (triage_policy).
+                tier = s.get("service_tier") or (facts or {}).get("tier")
                 results.append({**{k: s[k] for k in ("id", "service_id", "expected_category",
-                                                      "expected_severity")}, **jev})
+                                                      "expected_severity")}, **jev,
+                                **({"service_tier": tier} if tier else {})})
                 in_a_row = 0
             break
         if on_result:

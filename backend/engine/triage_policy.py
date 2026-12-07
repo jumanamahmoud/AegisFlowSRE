@@ -8,8 +8,16 @@ After System 1 (Jev) classifies an alert, this rule decides two things:
 1. **Run the AI analysis?** Yes when the alert is serious enough:
        severity_score >= SEVERITY_THRESHOLD   (default 2 = High)
     or escalation_noul >= ESCALATION_THRESHOLD (default 0.24)
-   and also whenever a human review is needed (point 2), so the reviewer has
-   an analysis to read instead of a silently skipped one.
+   A low-risk alert that only needs a human review (point 2) gets the AI
+   analysis too when REVIEW_AI allows it:
+       "critical" (default): only on a critical-tier service (``service_tier``
+                  in the Jev result), where a reviewer benefits most from it
+       "all":     always (the rule before 2026-12-07)
+       "none":    never; the person reviews Jev's triage alone
+   On a mix of routine alerts most reviews are low-risk noise, so running the
+   AI for every one spent most LLM calls on alerts nobody needed analysed
+   (docs/tailored-triage.md, 2026-12-07). Serious alerts are never affected:
+   they get the analysis from severity or escalation.
 
 2. **Ask a human to review the triage?** Yes when Jev is unsure:
        category is "unknown"
@@ -24,6 +32,7 @@ on labelled sample alerts and suggests values.
     AEGIS_ESCALATION_THRESHOLD        default 0.24 (calibrated: docs/tailored-triage.md)
     AEGIS_MIN_CATEGORY_CONFIDENCE     default 0.6
     AEGIS_MIN_SEVERITY_CONFIDENCE     default 0.6
+    AEGIS_REVIEW_AI                   default critical (critical | all | none)
 
 Pure functions only (no I/O), so the rule is unit-tested directly.
 """
@@ -39,6 +48,10 @@ UNKNOWN_CATEGORY = "unknown"
 REASON_UNKNOWN = "category_unknown"
 REASON_LOW_CATEGORY = "low_category_confidence"
 REASON_LOW_SEVERITY = "low_severity_confidence"
+
+#: When a low-risk alert that needs review also gets the AI analysis.
+REVIEW_AI_MODES = ("critical", "all", "none")
+CRITICAL_TIER = "critical"
 
 
 def _number(value) -> float | None:
@@ -65,6 +78,7 @@ class TriagePolicy:
     escalation_threshold: float = 0.24
     min_category_confidence: float = 0.6
     min_severity_confidence: float = 0.6
+    review_ai: str = "critical"
 
     @classmethod
     def from_env(cls) -> "TriagePolicy":
@@ -74,6 +88,7 @@ class TriagePolicy:
             escalation_threshold=float(env("AEGIS_ESCALATION_THRESHOLD", "0.24")),
             min_category_confidence=float(env("AEGIS_MIN_CATEGORY_CONFIDENCE", "0.6")),
             min_severity_confidence=float(env("AEGIS_MIN_SEVERITY_CONFIDENCE", "0.6")),
+            review_ai=_review_ai(env("AEGIS_REVIEW_AI", "critical")),
         )
 
     def review_reasons(self, jev: dict) -> list[str]:
@@ -92,19 +107,37 @@ class TriagePolicy:
         return (jev["severity_score"] >= self.severity_threshold
                 or jev["escalation_noul"] >= self.escalation_threshold)
 
+    def review_runs_ai(self, jev: dict) -> bool:
+        """Whether a low-risk alert that needs review also gets the AI analysis."""
+        if self.review_ai == "all":
+            return True
+        if self.review_ai == "none":
+            return False
+        return str(jev.get("service_tier") or "").strip().lower() == CRITICAL_TIER
+
     def decide(self, jev: dict) -> TriageDecision:
         """``jev`` holds severity_score, escalation_noul and, when available,
-        incident_category, category_confidence and severity_confidence."""
+        incident_category, category_confidence, severity_confidence and
+        service_tier (the affected service's tier from the service map)."""
         reasons = self.review_reasons(jev)
         serious = self.is_serious(jev)
+        review_ai = bool(reasons) and self.review_runs_ai(jev)
         if serious:
             why = (f"severity {jev['severity_score']} >= {self.severity_threshold}"
                    if jev["severity_score"] >= self.severity_threshold
                    else f"escalation {jev['escalation_noul']:.2f} >= {self.escalation_threshold}")
         elif reasons:
             why = "low-risk scores, but triage is uncertain: " + ", ".join(reasons)
+            if not review_ai:
+                why += "; a person reviews it without an AI analysis" + (
+                    "" if self.review_ai == "none" else " (not a critical-tier service)")
         else:
             why = (f"severity {jev['severity_score']} < {self.severity_threshold} and "
                    f"escalation {jev['escalation_noul']:.2f} < {self.escalation_threshold}")
-        return TriageDecision(run_ai=serious or bool(reasons), needs_review=bool(reasons),
+        return TriageDecision(run_ai=serious or review_ai, needs_review=bool(reasons),
                               reasons=reasons, explanation=why)
+
+
+def _review_ai(value: str) -> str:
+    mode = (value or "").strip().lower()
+    return mode if mode in REVIEW_AI_MODES else "critical"
