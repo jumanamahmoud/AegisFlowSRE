@@ -14,6 +14,21 @@ def _supabase_url_default(monkeypatch):
         monkeypatch.setenv("SUPABASE_URL", "https://test-project.supabase.co")
 
 
+@pytest.fixture(autouse=True)
+def _builtin_question_set():
+    """Triage uses the built-in wording unless a test sets another source.
+
+    Starting the app (tests/test_main.py) points the active-wording lookup at
+    the real database; without this reset, later tests would read whichever
+    version is active in the live Supabase project.
+    """
+    from engine.question_sets import configure_active_source
+
+    configure_active_source(None)
+    yield
+    configure_active_source(None)
+
+
 @pytest.fixture
 def neo4j_env(monkeypatch):
     """Set all three Neo4j env vars, and clear the optional CA bundle so a
