@@ -43,8 +43,8 @@ class FakeServiceGraph:
                 "valid_from": e["valid_from"], "valid_to": e["valid_to"]}
 
     def _new_service(self, sid: str, name: str | None = None, type_: str = "service", tier=None) -> dict:
-        return {"id": sid, "name": name or sid, "type": type_, "tier": tier,
-                "created_at": _now(), "updated_at": None, "retired_at": None}
+        return {"id": sid, "name": name or sid, "type": type_, "tier": tier, "purpose": None,
+                "known_failure_modes": [], "created_at": _now(), "updated_at": None, "retired_at": None}
 
     # --- convenience for tests -------------------------------------------------
     def add(self, sid: str, *deps: str, kind: str = "service") -> "FakeServiceGraph":
@@ -81,7 +81,8 @@ class FakeServiceGraph:
         s = self.services.get(service_id)
         if not s or s["retired_at"]:
             raise ServiceNotFoundError(service_id)
-        s.update({k: v for k, v in changes.items() if k in ("name", "type", "tier")})
+        s.update({k: v for k, v in changes.items()
+                  if k in ("name", "type", "tier", "purpose", "known_failure_modes")})
         s["updated_at"] = _now()
         return dict(s)
 
@@ -97,6 +98,14 @@ class FakeServiceGraph:
                 e["valid_to"] = _now()
                 closed += 1
         return closed
+
+    def restore_service(self, service_id) -> dict:
+        self._check()
+        s = self.services.get(service_id)
+        if not s or not s["retired_at"]:
+            raise ServiceNotFoundError(service_id)
+        s.update(retired_at=None, updated_at=_now())
+        return dict(s)
 
     def set_dependency(self, service_id, target_id, target_kind="service", protocol="HTTPS",
                        target_type=None) -> str:
@@ -164,7 +173,7 @@ class FakeServiceGraph:
         return [self._edge_out(e) for e in reversed(self.edges) if e["src"] == service_id]
 
     def get_service_context(self, service_id) -> list[dict]:
-        return [{"name": d["name"], "type": d["type"], "protocol": d["protocol"]}
+        return [{"id": d["id"], "name": d["name"], "kind": d["kind"], "type": d["type"], "protocol": d["protocol"]}
                 for d in self.get_dependencies(service_id)]
 
     def _reach(self, start: str, max_hops: int) -> dict:

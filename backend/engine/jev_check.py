@@ -93,44 +93,11 @@ INCIDENT_STATE = {
 # ---------------------------------------------------------------------------
 # Questions (one per primitive)
 # ---------------------------------------------------------------------------
-QUESTIONS = {
-    # --- Choice: classify the incident category ---
-    "incident_category": Choice(
-        instructions=(
-            "Based on `alert`, what is the primary category of this incident?"
-        ),
-        criteria={
-            "infrastructure": "Hardware, network, or cloud-provider failure.",
-            "application": "Bug or regression in application code.",
-            "database": "Database connectivity, query, or data-integrity issue.",
-            "dependency": "A downstream third-party or internal service is failing.",
-            "security": "Potential breach, DDoS, or abnormal access pattern.",
-            "unknown": "Cannot be determined from the available information.",
-        },
-    ),
+# The built-in wording (question set version 0) lives in engine/question_sets.py,
+# next to the validation that keeps every tailored version in the same shape.
+from engine.question_sets import BUILTIN_SPEC, build_questions  # noqa: E402
 
-    # --- Score: measure incident severity on a 4-level scale ---
-    "severity": Score(
-        instructions=(
-            "How severe is the incident described in `alert`? "
-            "Consider customer impact, revenue loss, and blast radius."
-        ),
-        criteria=[
-            "Low – minor impact, no customer-facing disruption.",
-            "Moderate – degraded experience for some users.",
-            "High – significant customer impact, partial outage.",
-            "Critical – full or near-full outage with major business impact.",
-        ],
-    ),
-
-    # --- Noul: should the incident be escalated immediately? ---
-    "needs_escalation": Noul(
-        instructions=(
-            "Does `alert` describe a situation that requires immediate escalation "
-            "to the incident response team right now, without waiting for further diagnosis?"
-        ),
-    ),
-}
+QUESTIONS = build_questions(BUILTIN_SPEC)
 
 
 # ---------------------------------------------------------------------------
@@ -288,18 +255,31 @@ def get_jev_client() -> TypeSafeClient:
     return TypeSafeClient(model=JEV_MODEL, retry=retry, timeout=timeout)
 
 
-def classify(alert: str, service_id: str) -> dict:
+def classify(alert: str, service_id: str, facts: dict | None = None, question_set=None) -> dict:
     """System 1 triage of one (already sanitized) alert.
 
-    Returns incident_category, severity_score (0-3), escalation_noul (0-1)
-    and the confidence Jev reports for the category and the severity (None if
-    not reported). Used by the pipeline's jev_gate and by calibration.
+    ``facts``: what the service map knows about the service (tier, purpose,
+    dependencies, known failure modes), sent to Jev as part of ``system``.
+    ``question_set``: the wording to use; defaults to the active version
+    (engine/question_sets.py), which is version 0 unless an admin activated
+    a tailored one.
+
+    Returns incident_category, severity_score (0-3), escalation_noul (0-1),
+    the confidence Jev reports for the category and the severity (None if
+    not reported) and question_set_version. Used by the pipeline's jev_gate
+    and by calibration.
     """
+    from engine.question_sets import active_question_set
+
+    qs = question_set or active_question_set()
+    questions = QUESTIONS if qs.builtin else build_questions(qs.spec)
+    system = {**(facts or {}), "name": service_id}
+
     client = get_jev_client()
     try:
         response = client.system_one(
-            state={"alert": alert, "system": {"name": service_id}},
-            questions=QUESTIONS,
+            state={"alert": alert, "system": system},
+            questions=questions,
         )
     finally:
         client.close()
@@ -317,6 +297,7 @@ def classify(alert: str, service_id: str) -> dict:
         "escalation_noul": response.nouls["needs_escalation"].noul,
         "category_confidence": _conf(category),
         "severity_confidence": _conf(severity),
+        "question_set_version": qs.version,
     }
 
 

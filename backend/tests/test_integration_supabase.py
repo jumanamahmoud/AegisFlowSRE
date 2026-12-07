@@ -111,7 +111,7 @@ def test_analyzed_incident_saved_and_timeline_read_back(live_client):
 
     # Lifecycle round trip; the actor comes from the login, not the body
     assert live_client.patch(f"/incidents/{incident_id}/status",
-                             json={"status": "acknowledged", "actor": "spoofed"}).status_code == 200
+                             json={"status": "mitigating", "actor": "spoofed"}).status_code == 200
     assert live_client.get(f"/incidents/{incident_id}/timeline").json()[-1]["actor"] ==         "integration-test@aegisflow.local"
     assert live_client.patch(f"/incidents/{incident_id}/status",
                              json={"status": "closed"}).status_code == 409
@@ -189,7 +189,7 @@ def test_parallel_status_changes_one_winner_one_event(live_client):
         barrier.wait()
         try:
             codes.append(client.patch(f"/incidents/{created['id']}/status",
-                                      json={"status": "acknowledged", "actor": "racer"}).status_code)
+                                      json={"status": "mitigating", "actor": "racer"}).status_code)
         except Exception as exc:  # transport errors are the bug being guarded
             errors.append(f"{type(exc).__name__}: {exc}")
 
@@ -218,5 +218,5 @@ def test_status_function_not_callable_with_publishable_key():
     with pytest.raises(Exception, match="permission denied|42501"):
         public.rpc("change_incident_status", {
             "p_incident_id": "00000000-0000-0000-0000-000000000000",
-            "p_from": "open", "p_to": "acknowledged", "p_actor": "anon",
+            "p_from": "open", "p_to": "mitigating", "p_actor": "anon",
         }).execute()

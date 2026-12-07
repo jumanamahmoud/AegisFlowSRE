@@ -44,6 +44,9 @@ _DEFAULTS = {
         "acknowledged_at": None,
         "resolved_at": None,
         "closed_at": None,
+        "assigned_to": None,
+        "assigned_to_email": None,
+        "assigned_at": None,
         "analysis_status": "none",
         "analysis_error": None,
         "analysis_updated_at": None,
@@ -59,7 +62,8 @@ _DEFAULTS = {
         "updated_at": _now(),
     },
     "incident_analyses": lambda: {"id": str(uuid.uuid4()), "created_at": _now(), "category_confidence": None,
-                                  "severity_confidence": None, "needs_review": False, "review_reasons": []},
+                                  "severity_confidence": None, "needs_review": False, "review_reasons": [],
+                                  "question_set_version": None},
     "audit_events": lambda: {"actor": "system", "payload": {}, "recorded_at": _now()},
     "api_keys": lambda: {
         "id": str(uuid.uuid4()), "source": None, "created_at": _now(),
@@ -75,7 +79,25 @@ _DEFAULTS = {
         "incident_id": None, "maintenance_window_id": None, "api_key_id": None, "grouped_via": None,
         "received_at": _now(), "processed_at": None,
     },
+    "system_profiles": lambda: {"id": str(uuid.uuid4()), "filename": None, "uploaded_at": _now()},
+    "triage_question_sets": lambda: {
+        "id": str(uuid.uuid4()), "status": "draft", "rationale": None, "warnings": [], "profile_id": None,
+        "based_on_version": None, "drafted_by_model": None, "calibration": None, "created_at": _now(),
+        "approved_by": None, "approved_at": None, "activated_by": None, "activated_at": None,
+        "retired_at": None, "rejected_by": None, "rejected_at": None, "review_note": None,
+    },
 }
+
+
+def _check_question_sets(rows: list[dict], candidate: dict) -> None:
+    """Mirrors the unique version and triage_question_sets_one_active index."""
+    for other in rows:
+        if other is candidate or other.get("id") == candidate.get("id"):
+            continue
+        if other.get("version") == candidate.get("version"):
+            raise UniqueViolationError('duplicate key value violates unique constraint "triage_question_sets_version_key"')
+        if candidate.get("status") == "active" and other.get("status") == "active":
+            raise UniqueViolationError('duplicate key value violates unique constraint "triage_question_sets_one_active"')
 
 # Partial unique index incidents_active_fingerprint_uidx (Week 3 migration).
 _ACTIVE_STATUSES = ("open", "acknowledged", "mitigating")
@@ -146,6 +168,7 @@ _UUID_COLUMNS = {
     "api_keys": ("id",),
     "maintenance_windows": ("id",),
     "alerts": ("id", "incident_id"),
+    "system_profiles": ("id",),
 }
 
 
@@ -262,6 +285,8 @@ class _Query:
                 _check_timestamps(self._table, row)
                 if self._table == "incidents":
                     _check_active_fingerprint(rows, row)
+                if self._table == "triage_question_sets":
+                    _check_question_sets(rows, row)
                 if self._table == "api_keys" and any(r["key_hash"] == row["key_hash"] for r in rows):
                     raise UniqueViolationError("duplicate key value violates unique constraint (23505)")
                 rows.append(row)
@@ -277,6 +302,9 @@ class _Query:
             if self._table == "incidents":
                 for r in matched:
                     _check_active_fingerprint(rows, {**r, **self._payload})
+            if self._table == "triage_question_sets":
+                for r in matched:
+                    _check_question_sets(rows, {**r, **self._payload})
             _check_timestamps(self._table, self._payload)
             for r in matched:
                 r.update(copy.deepcopy(self._payload))
@@ -350,7 +378,7 @@ class _Rpc:
             row = rows[0]
             _check_active_fingerprint(self._db.tables["incidents"], {**row, "status": p["p_to"]})
             row["status"] = p["p_to"]
-            col = {"acknowledged": "acknowledged_at", "resolved": "resolved_at",
+            col = {"acknowledged": "acknowledged_at", "mitigating": "acknowledged_at", "resolved": "resolved_at",
                    "closed": "closed_at"}.get(p["p_to"])
             if col and not row.get(col):
                 row[col] = _now()

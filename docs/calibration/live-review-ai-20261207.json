@@ -1,0 +1,388 @@
+[
+ {
+  "id": "routine-01",
+  "service": "payment-service",
+  "tier": "critical",
+  "exp_sev": 0,
+  "sev": 0,
+  "esc": 0.08,
+  "cat": "application",
+  "review": [],
+  "run_ai": false,
+  "last_event": "ai.skipped",
+  "s": 3.0
+ },
+ {
+  "id": "routine-02",
+  "service": "payment-service",
+  "tier": "critical",
+  "exp_sev": 0,
+  "sev": 0,
+  "esc": 0.1,
+  "cat": "application",
+  "review": [
+   "low_category_confidence"
+  ],
+  "run_ai": true,
+  "last_event": "ai.invoked",
+  "s": 2.9
+ },
+ {
+  "id": "routine-03",
+  "service": "payment-service",
+  "tier": "critical",
+  "exp_sev": 0,
+  "sev": 0,
+  "esc": 0.13,
+  "cat": "database",
+  "review": [],
+  "run_ai": false,
+  "last_event": "ai.skipped",
+  "s": 0.7
+ },
+ {
+  "id": "routine-04",
+  "service": "payment-service",
+  "tier": "critical",
+  "exp_sev": 0,
+  "sev": 0,
+  "esc": 0.13,
+  "cat": "dependency",
+  "review": [],
+  "run_ai": false,
+  "last_event": "ai.skipped",
+  "s": 0.7
+ },
+ {
+  "id": "routine-05",
+  "service": "fraud-service",
+  "tier": "critical",
+  "exp_sev": 0,
+  "sev": 0,
+  "esc": 0.07,
+  "cat": "infrastructure",
+  "review": [],
+  "run_ai": false,
+  "last_event": "ai.skipped",
+  "s": 0.7
+ },
+ {
+  "id": "routine-06",
+  "service": "fraud-service",
+  "tier": "critical",
+  "exp_sev": 1,
+  "sev": 1,
+  "esc": 0.27,
+  "cat": "dependency",
+  "review": [],
+  "run_ai": true,
+  "last_event": "ai.invoked",
+  "s": 2.0
+ },
+ {
+  "id": "routine-07",
+  "service": "fraud-service",
+  "tier": "critical",
+  "exp_sev": 0,
+  "sev": 1,
+  "esc": 0.12,
+  "cat": "dependency",
+  "review": [],
+  "run_ai": false,
+  "last_event": "ai.skipped",
+  "s": 0.9
+ },
+ {
+  "id": "routine-08",
+  "service": "checkout-api",
+  "tier": "critical",
+  "exp_sev": 0,
+  "sev": 0,
+  "esc": 0.07,
+  "cat": "application",
+  "review": [],
+  "run_ai": false,
+  "last_event": "ai.skipped",
+  "s": 0.9
+ },
+ {
+  "id": "routine-09",
+  "service": "checkout-api",
+  "tier": "critical",
+  "exp_sev": 0,
+  "sev": 1,
+  "esc": 0.09,
+  "cat": "infrastructure",
+  "review": [
+   "low_category_confidence",
+   "low_severity_confidence"
+  ],
+  "run_ai": true,
+  "last_event": "ai.invoked",
+  "s": 2.6
+ },
+ {
+  "id": "routine-10",
+  "service": "checkout-api",
+  "tier": "critical",
+  "exp_sev": 1,
+  "sev": 1,
+  "esc": 0.16,
+  "cat": "application",
+  "review": [],
+  "run_ai": false,
+  "last_event": "ai.skipped",
+  "s": 0.8
+ },
+ {
+  "id": "routine-11",
+  "service": "inventory-service",
+  "tier": "standard",
+  "exp_sev": 0,
+  "sev": 0,
+  "esc": 0.05,
+  "cat": "database",
+  "review": [],
+  "run_ai": false,
+  "last_event": "ai.skipped",
+  "s": 0.6
+ },
+ {
+  "id": "routine-12",
+  "service": "inventory-service",
+  "tier": "standard",
+  "exp_sev": 1,
+  "sev": 0,
+  "esc": 0.12,
+  "cat": "unknown",
+  "review": [
+   "category_unknown",
+   "low_category_confidence"
+  ],
+  "run_ai": false,
+  "last_event": "ai.skipped",
+  "s": 0.7
+ },
+ {
+  "id": "routine-13",
+  "service": "inventory-service",
+  "tier": "standard",
+  "exp_sev": 0,
+  "sev": 0,
+  "esc": 0.05,
+  "cat": "unknown",
+  "review": [
+   "category_unknown",
+   "low_category_confidence"
+  ],
+  "run_ai": false,
+  "last_event": "ai.skipped",
+  "s": 1.7
+ },
+ {
+  "id": "routine-14",
+  "service": "auth-service",
+  "tier": "standard",
+  "exp_sev": 1,
+  "sev": 0,
+  "esc": 0.2,
+  "cat": "security",
+  "review": [],
+  "run_ai": false,
+  "last_event": "ai.skipped",
+  "s": 1.1
+ },
+ {
+  "id": "routine-15",
+  "service": "auth-service",
+  "tier": "standard",
+  "exp_sev": 0,
+  "sev": 0,
+  "esc": 0.04,
+  "cat": "dependency",
+  "review": [],
+  "run_ai": false,
+  "last_event": "ai.skipped",
+  "s": 0.7
+ },
+ {
+  "id": "routine-16",
+  "service": "auth-service",
+  "tier": "standard",
+  "exp_sev": 0,
+  "sev": 0,
+  "esc": 0.04,
+  "cat": "unknown",
+  "review": [
+   "category_unknown",
+   "low_category_confidence"
+  ],
+  "run_ai": false,
+  "last_event": "ai.skipped",
+  "s": 0.9
+ },
+ {
+  "id": "routine-17",
+  "service": "notification-worker",
+  "tier": "low",
+  "exp_sev": 1,
+  "sev": 0,
+  "esc": 0.06,
+  "cat": "dependency",
+  "review": [],
+  "run_ai": false,
+  "last_event": "ai.skipped",
+  "s": 1.2
+ },
+ {
+  "id": "routine-18",
+  "service": "notification-worker",
+  "tier": "low",
+  "exp_sev": 0,
+  "sev": 0,
+  "esc": 0.08,
+  "cat": "application",
+  "review": [],
+  "run_ai": false,
+  "last_event": "ai.skipped",
+  "s": 1.0
+ },
+ {
+  "id": "routine-19",
+  "service": "notification-worker",
+  "tier": "low",
+  "exp_sev": 1,
+  "sev": 1,
+  "esc": 0.11,
+  "cat": "infrastructure",
+  "review": [],
+  "run_ai": false,
+  "last_event": "ai.skipped",
+  "s": 1.1
+ },
+ {
+  "id": "routine-20",
+  "service": "notification-worker",
+  "tier": "low",
+  "exp_sev": 1,
+  "sev": 1,
+  "esc": 0.11,
+  "cat": "dependency",
+  "review": [],
+  "run_ai": false,
+  "last_event": "ai.skipped",
+  "s": 1.0
+ },
+ {
+  "id": "routine-21",
+  "service": "checkout-api",
+  "tier": "critical",
+  "exp_sev": 0,
+  "sev": 1,
+  "esc": 0.19,
+  "cat": "infrastructure",
+  "review": [
+   "low_category_confidence"
+  ],
+  "run_ai": true,
+  "last_event": "ai.invoked",
+  "s": 3.4
+ },
+ {
+  "id": "routine-22",
+  "service": "payment-service",
+  "tier": "critical",
+  "exp_sev": 0,
+  "sev": 0,
+  "esc": 0.06,
+  "cat": "unknown",
+  "review": [
+   "category_unknown"
+  ],
+  "run_ai": true,
+  "last_event": "ai.invoked",
+  "s": 2.3
+ },
+ {
+  "id": "routine-23",
+  "service": "inventory-service",
+  "tier": "standard",
+  "exp_sev": 0,
+  "sev": 0,
+  "esc": 0.05,
+  "cat": "unknown",
+  "review": [
+   "category_unknown"
+  ],
+  "run_ai": false,
+  "last_event": "ai.skipped",
+  "s": 1.0
+ },
+ {
+  "id": "routine-24",
+  "service": "fraud-service",
+  "tier": "critical",
+  "exp_sev": 0,
+  "sev": 1,
+  "esc": 0.09,
+  "cat": "application",
+  "review": [
+   "low_severity_confidence"
+  ],
+  "run_ai": true,
+  "last_event": "ai.invoked",
+  "s": 2.5
+ },
+ {
+  "id": "cal-07",
+  "service": "payment-service",
+  "tier": "critical",
+  "exp_sev": 2,
+  "sev": 2,
+  "esc": 0.57,
+  "cat": "dependency",
+  "review": [],
+  "run_ai": true,
+  "last_event": "ai.invoked",
+  "s": 2.6
+ },
+ {
+  "id": "ind-01",
+  "service": "payment-service",
+  "tier": "critical",
+  "exp_sev": 3,
+  "sev": 2,
+  "esc": 0.8,
+  "cat": "database",
+  "review": [],
+  "run_ai": true,
+  "last_event": "ai.invoked",
+  "s": 3.6
+ },
+ {
+  "id": "ind-06",
+  "service": "inventory-service",
+  "tier": "standard",
+  "exp_sev": 2,
+  "sev": 2,
+  "esc": 0.61,
+  "cat": "database",
+  "review": [],
+  "run_ai": true,
+  "last_event": "ai.invoked",
+  "s": 3.3
+ },
+ {
+  "id": "ind-05",
+  "service": "auth-service",
+  "tier": "standard",
+  "exp_sev": 2,
+  "sev": 2,
+  "esc": 0.43,
+  "cat": "database",
+  "review": [],
+  "run_ai": true,
+  "last_event": "ai.invoked",
+  "s": 3.1
+ }
+]

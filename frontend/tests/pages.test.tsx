@@ -1,0 +1,623 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { ApiError } from "@/lib/api";
+import type { Analysis, Incident, Me } from "@/lib/types";
+
+// --- mocks -------------------------------------------------------------------
+
+const nav = vi.hoisted(() => ({
+  push: vi.fn(),
+  replace: vi.fn(),
+  params: { id: "inc-1" } as Record<string, string>,
+  search: new URLSearchParams(),
+}));
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: nav.push, replace: nav.replace }),
+  useParams: () => nav.params,
+  useSearchParams: () => nav.search,
+  usePathname: () => "/incidents",
+}));
+
+const auth = vi.hoisted(() => ({
+  state: { status: "signed_in" } as Record<string, unknown>,
+  api: {} as Record<string, ReturnType<typeof vi.fn>>,
+  signIn: vi.fn(),
+  signOut: vi.fn(),
+}));
+
+vi.mock("@/lib/auth", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/auth")>();
+  return {
+    ...real,
+    useAuth: () => auth,
+    useMe: () => auth.state.me as Me,
+  };
+});
+
+import NewAlertPage from "@/app/(app)/alerts/new/page";
+import IncidentPage from "@/app/(app)/incidents/[id]/page";
+import IncidentsPage from "@/app/(app)/incidents/page";
+import LoginPage from "@/app/login/page";
+
+// --- fixtures ----------------------------------------------------------------
+
+const responder: Me = { user_id: "u1", email: "sam@example.com", role: "responder" };
+const viewer: Me = { user_id: "u2", email: "vic@example.com", role: "viewer" };
+
+function incident(overrides: Partial<Incident> = {}): Incident {
+  return {
+    id: "inc-1",
+    service_id: "checkout-service",
+    alert: "[alertmanager] CheckoutErrors\nReported severity: high",
+    metadata: {},
+    created_at: new Date().toISOString(),
+    status: "open",
+    incident_category: "application",
+    severity: "High",
+    updated_at: null,
+    acknowledged_at: null,
+    resolved_at: null,
+    closed_at: null,
+    analysis_status: "completed",
+    analysis_error: null,
+    analysis_updated_at: null,
+    source: "alertmanager",
+    probable_cause: null,
+    grouped_services: [],
+    needs_review: false,
+    review_reasons: [],
+    reviewed_at: null,
+    reviewed_by: null,
+    assigned_to: null,
+    assigned_to_email: null,
+    assigned_at: null,
+    ...overrides,
+  };
+}
+
+function analysis(overrides: Partial<Analysis> = {}): Analysis {
+  return {
+    id: "an-1",
+    incident_id: "inc-1",
+    incident_category: "application",
+    severity_score: 2,
+    severity: "High",
+    escalation_noul: 0.58,
+    needs_escalation: true,
+    analysis_source: "llm",
+    llm_reasoning: "**1) Likely root cause**\n\nThe payment API is failing.\n\n- gRPC deadline exceeded",
+    model_name: "openai/gpt-oss-120b",
+    total_tokens: 885,
+    llm_latency_ms: 3517,
+    category_confidence: 0.87,
+    severity_confidence: 0.91,
+    needs_review: false,
+    review_reasons: [],
+    service_context: [{ name: "Payment Service", type: "service", protocol: "gRPC" }],
+    blast_radius: [{ id: "api-gateway", name: "API Gateway", hops: 1 }],
+    started_at: "",
+    completed_at: "",
+    created_at: "",
+    ...overrides,
+  };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  nav.params = { id: "inc-1" };
+  nav.search = new URLSearchParams();
+  auth.state = { status: "signed_in", me: responder };
+  auth.api = {
+    listIncidents: vi.fn(async () => [incident()]),
+    getIncident: vi.fn(async () => incident()),
+    getAnalyses: vi.fn(async () => [analysis()]),
+    getTimeline: vi.fn(async () => [
+      {
+        id: 1,
+        incident_id: "inc-1",
+        event_type: "incident.created",
+        actor: "alertmanager",
+        payload: {},
+        occurred_at: new Date().toISOString(),
+        recorded_at: "",
+      },
+    ]),
+    listServices: vi.fn(async () => [
+      { id: "checkout-service", name: "Checkout Service", type: "service", tier: null, retired_at: null },
+      { id: "old-service", name: "Old", type: "service", tier: null, retired_at: "2026-01-01T00:00:00Z" },
+    ]),
+    getService: vi.fn(async () => ({
+      id: "checkout-service",
+      name: "Checkout Service",
+      type: "service",
+      tier: "critical",
+      purpose: "Builds the basket and starts the card payment.",
+      known_failure_modes: ["payment timeouts surfacing as checkout errors"],
+      retired_at: null,
+      dependencies: [{ id: "redis", name: "redis-cache", type: "cache", kind: "external", protocol: "TCP" }],
+      dependents: [],
+      blast_radius: [],
+    })),
+    submitAlert: vi.fn(),
+    changeStatus: vi.fn(),
+    assign: vi.fn(),
+    listPeople: vi.fn(async () => [
+      { user_id: "u1", email: "sam@example.com", role: "responder" },
+      { user_id: "u3", email: "ana@example.com", role: "admin" },
+    ]),
+    summary: vi.fn(async () => ({ open: 1, mitigating: 0, resolved: 0, closed: 0, active: 1 })),
+  };
+});
+
+// --- triage details on an incident -------------------------------------------
+
+describe("Triage details", () => {
+  it("shows the question set used and the affected service's facts", async () => {
+    auth.api.getAnalyses.mockResolvedValue([analysis({ question_set_version: 0 })]);
+    render(<IncidentPage />);
+    expect(await screen.findByRole("link", { name: "Built-in (version 0)" })).toHaveAttribute(
+      "href",
+      "/triage/questions/0",
+    );
+    expect(await screen.findByText("Builds the basket and starts the card payment.")).toBeInTheDocument();
+    expect(screen.getByText("payment timeouts surfacing as checkout errors")).toBeInTheDocument();
+    expect(screen.getByText("redis-cache (TCP)")).toBeInTheDocument();
+    expect(auth.api.getService).toHaveBeenCalledWith("checkout-service");
+  });
+
+  it("copes with older analyses and services that aren't in the map", async () => {
+    auth.api.getAnalyses.mockResolvedValue([analysis({ question_set_version: null })]);
+    auth.api.getService.mockRejectedValue(new ApiError(404, "Service not found: checkout-service"));
+    render(<IncidentPage />);
+    expect(await screen.findByText("Not recorded")).toBeInTheDocument();
+    expect(await screen.findByText(/isn't in the service map/)).toBeInTheDocument();
+  });
+});
+
+// --- login -------------------------------------------------------------------
+
+describe("Login page", () => {
+  beforeEach(() => {
+    auth.state = { status: "signed_out" };
+  });
+
+  it("asks for both fields before signing in", async () => {
+    render(<LoginPage />);
+    await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByText("Enter your email and password.")).toBeInTheDocument();
+    expect(auth.signIn).not.toHaveBeenCalled();
+  });
+
+  it("shows a sign-in failure", async () => {
+    auth.signIn.mockResolvedValue("Wrong email or password.");
+    render(<LoginPage />);
+    await userEvent.type(screen.getByLabelText("Email"), "sam@example.com");
+    await userEvent.type(screen.getByLabelText("Password"), "nope");
+    await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByText("Wrong email or password.")).toBeInTheDocument();
+    expect(auth.signIn).toHaveBeenCalledWith("sam@example.com", "nope");
+  });
+
+  it("shows why an account was signed out (no role)", () => {
+    auth.state = { status: "signed_out", error: "Your account has no role yet." };
+    render(<LoginPage />);
+    expect(screen.getByRole("alert")).toHaveTextContent("Your account has no role yet.");
+  });
+
+  it("sends a signed-in person on to the page they wanted", () => {
+    auth.state = { status: "signed_in", me: responder };
+    nav.search = new URLSearchParams("next=/incidents/inc-9");
+    render(<LoginPage />);
+    expect(nav.replace).toHaveBeenCalledWith("/incidents/inc-9");
+  });
+
+  it("never redirects off-site after sign-in", () => {
+    auth.state = { status: "signed_in", me: responder };
+    nav.search = new URLSearchParams("next=//evil.example");
+    render(<LoginPage />);
+    expect(nav.replace).toHaveBeenCalledWith("/incidents");
+  });
+});
+
+// --- incident list -------------------------------------------------------------
+
+/** [label, selectable] for each option of a select. */
+function optionStates(select: HTMLElement): [string, boolean][] {
+  return within(select)
+    .getAllByRole("option")
+    .map((o) => [o.textContent ?? "", !(o as HTMLOptionElement).disabled]);
+}
+
+describe("Incident list", () => {
+  it("lists incidents with readable names and no analysis column", async () => {
+    render(<IncidentsPage />);
+    const link = await screen.findByRole("link", { name: "Checkout errors" });
+    expect(link).toHaveAttribute("href", "/incidents/inc-1");
+    const table = within(screen.getByRole("table"));
+    expect(table.getByText("checkout-service")).toBeInTheDocument();
+    expect(table.getByRole("combobox", { name: "Change status" })).toHaveValue("open");
+    expect(table.queryByRole("columnheader", { name: "Analysis" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Needs review only")).not.toBeInTheDocument();
+  });
+
+  it("filters by status", async () => {
+    render(<IncidentsPage />);
+    await screen.findByText("Checkout errors");
+    await userEvent.selectOptions(screen.getByLabelText("Filter by status"), "resolved");
+    await waitFor(() => expect(auth.api.listIncidents).toHaveBeenLastCalledWith({ status: "resolved", limit: 200 }));
+  });
+
+  it("changes an incident's status from the list without opening it", async () => {
+    auth.api.changeStatus.mockResolvedValue(incident({ status: "mitigating" }));
+    render(<IncidentsPage />);
+    await screen.findByText("Checkout errors");
+    const select = screen.getByRole("combobox", { name: "Change status" });
+    // Every status is listed, but an open incident can only move on to mitigating.
+    expect(optionStates(select)).toEqual([
+      ["Open", true],
+      ["Mitigating", true],
+      ["Review", false],
+      ["Closed", false],
+    ]);
+    await userEvent.selectOptions(select, "mitigating");
+    await waitFor(() => expect(auth.api.changeStatus).toHaveBeenCalledWith("inc-1", "mitigating"));
+    expect(nav.push).not.toHaveBeenCalled();
+    await waitFor(() => expect(auth.api.listIncidents).toHaveBeenCalledTimes(2));
+  });
+
+  it("shows why a status change was refused", async () => {
+    auth.api.changeStatus.mockRejectedValue(new ApiError(409, "Cannot move incident from 'open' to 'mitigating'."));
+    render(<IncidentsPage />);
+    await screen.findByText("Checkout errors");
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Change status" }), "mitigating");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Cannot move incident");
+  });
+
+  it("asks for confirmation in the page before closing an incident", async () => {
+    auth.api.listIncidents.mockResolvedValue([incident({ status: "resolved" })]);
+    auth.api.changeStatus.mockResolvedValue(incident({ status: "closed" }));
+    render(<IncidentsPage />);
+    await screen.findByText("Checkout errors");
+    const select = screen.getByRole("combobox", { name: "Change status" });
+    expect(optionStates(select)).toEqual([
+      ["Open", true],
+      ["Mitigating", false],
+      ["Review", true],
+      ["Closed", true],
+    ]);
+
+    // Cancelling leaves the incident as it was.
+    await userEvent.selectOptions(select, "closed");
+    const dialog = await screen.findByRole("alertdialog", { name: "Close this incident?" });
+    expect(dialog).toHaveTextContent("can't be reopened");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(auth.api.changeStatus).not.toHaveBeenCalled();
+
+    // Confirming closes it, without opening the incident.
+    await userEvent.selectOptions(select, "closed");
+    await userEvent.click(await screen.findByRole("button", { name: "Yes, close it" }));
+    await waitFor(() => expect(auth.api.changeStatus).toHaveBeenCalledWith("inc-1", "closed"));
+    expect(nav.push).not.toHaveBeenCalled();
+  });
+
+  it("closes the confirmation with Escape", async () => {
+    auth.api.listIncidents.mockResolvedValue([incident({ status: "resolved" })]);
+    render(<IncidentsPage />);
+    await screen.findByText("Checkout errors");
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Change status" }), "closed");
+    await screen.findByRole("alertdialog");
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(auth.api.changeStatus).not.toHaveBeenCalled();
+  });
+
+  it("lets a mitigating incident move on only to review", async () => {
+    auth.api.listIncidents.mockResolvedValue([incident({ status: "mitigating" })]);
+    render(<IncidentsPage />);
+    await screen.findByText("Checkout errors");
+    const select = screen.getByRole("combobox", { name: "Change status" });
+    expect(optionStates(select)).toEqual([
+      ["Open", false],
+      ["Mitigating", true],
+      ["Review", true],
+      ["Closed", false],
+    ]);
+  });
+
+  it("does not offer the old acknowledged status as a filter", () => {
+    render(<IncidentsPage />);
+    const filter = screen.getByLabelText("Filter by status");
+    expect(within(filter).getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "All",
+      "Open",
+      "Mitigating",
+      "Review",
+      "Closed",
+    ]);
+  });
+
+  it("searches by incident name, whatever style the alert name uses", async () => {
+    auth.api.listIncidents.mockResolvedValue([
+      incident({ id: "a", alert: "[alertmanager] InventoryDiskFull" }),
+      incident({ id: "b", alert: "[cloudwatch] orders-queue-backlog" }),
+    ]);
+    render(<IncidentsPage />);
+    await screen.findByText("Inventory disk full");
+    await userEvent.type(screen.getByLabelText("Search incidents by name"), "disk full");
+    expect(screen.getByText("Inventory disk full")).toBeInTheDocument();
+    expect(screen.queryByText("Orders queue backlog")).not.toBeInTheDocument();
+    expect(screen.getByText("1 incident")).toBeInTheDocument();
+    await userEvent.clear(screen.getByLabelText("Search incidents by name"));
+    await userEvent.type(screen.getByLabelText("Search incidents by name"), "nothing like this");
+    expect(screen.getByText("No incidents match these filters.")).toBeInTheDocument();
+  });
+
+  it("filters by service, severity and opened date and time", async () => {
+    render(<IncidentsPage />);
+    await screen.findByText("Checkout errors");
+    await screen.findByRole("option", { name: "checkout-service" });
+    await userEvent.selectOptions(screen.getByLabelText("Filter by service"), "checkout-service");
+    await userEvent.selectOptions(screen.getByLabelText("Filter by severity"), "High");
+    const from = screen.getByLabelText("Opened from");
+    await userEvent.type(from, "2026-11-25T09:30");
+    const expectedFrom = new Date("2026-11-25T09:30").toISOString();
+    await waitFor(() =>
+      expect(auth.api.listIncidents).toHaveBeenLastCalledWith({
+        service_id: "checkout-service",
+        severity: "High",
+        opened_from: expectedFrom,
+        limit: 200,
+      }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    await waitFor(() => expect(auth.api.listIncidents).toHaveBeenLastCalledWith({ limit: 200 }));
+  });
+
+  it("shows opened and closed times in 24-hour format", async () => {
+    auth.api.listIncidents.mockResolvedValue([
+      incident({ status: "closed", created_at: "2026-11-25T16:18:00", closed_at: "2026-11-26T07:05:00" }),
+    ]);
+    render(<IncidentsPage />);
+    await screen.findByText("Checkout errors");
+    const table = within(screen.getByRole("table"));
+    expect(table.getByRole("columnheader", { name: "Opened" })).toBeInTheDocument();
+    expect(table.getByRole("columnheader", { name: "Closed" })).toBeInTheDocument();
+    expect(table.getAllByText("25 Nov 2026, 16:18").length).toBeGreaterThan(0);
+    expect(table.getByText("26 Nov 2026, 07:05")).toBeInTheDocument();
+  });
+
+  it("shows and changes who is working on an incident", async () => {
+    auth.api.listIncidents.mockResolvedValue([incident({ assigned_to: "u3", assigned_to_email: "ana@example.com" })]);
+    auth.api.assign.mockResolvedValue(incident({ assigned_to: "u1", assigned_to_email: "sam@example.com" }));
+    render(<IncidentsPage />);
+    const select = await screen.findByRole("combobox", { name: "Assigned to" });
+    await waitFor(() => expect(select).toHaveValue("u3"));
+    expect(within(select).getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "Unassigned",
+      "sam (me)",
+      "ana",
+    ]);
+    await userEvent.selectOptions(select, "u1");
+    await waitFor(() => expect(auth.api.assign).toHaveBeenCalledWith("inc-1", "u1"));
+    expect(nav.push).not.toHaveBeenCalled();
+    await userEvent.selectOptions(select, "");
+    await waitFor(() => expect(auth.api.assign).toHaveBeenLastCalledWith("inc-1", null));
+  });
+
+  it("shows viewers the assignee's name only", async () => {
+    auth.state = { status: "signed_in", me: viewer };
+    auth.api.listIncidents.mockResolvedValue([incident({ assigned_to: "u3", assigned_to_email: "ana@example.com" })]);
+    render(<IncidentsPage />);
+    await screen.findByText("Checkout errors");
+    expect(screen.queryByRole("combobox", { name: "Assigned to" })).not.toBeInTheDocument();
+    expect(screen.getByText("ana")).toHaveAttribute("title", "ana@example.com");
+    expect(auth.api.listPeople).not.toHaveBeenCalled();
+  });
+
+  it("shows viewers the status without a dropdown", async () => {
+    auth.state = { status: "signed_in", me: viewer };
+    render(<IncidentsPage />);
+    await screen.findByText("Checkout errors");
+    expect(screen.queryByRole("combobox", { name: "Change status" })).not.toBeInTheDocument();
+    expect(within(screen.getByRole("table")).getByText("Open")).toBeInTheDocument();
+  });
+
+  it("shows closed incidents without a dropdown", async () => {
+    auth.api.listIncidents.mockResolvedValue([incident({ status: "closed" })]);
+    render(<IncidentsPage />);
+    await screen.findByText("Checkout errors");
+    expect(screen.queryByRole("combobox", { name: "Change status" })).not.toBeInTheDocument();
+  });
+
+  it("says when there are no incidents", async () => {
+    auth.api.listIncidents.mockResolvedValue([]);
+    render(<IncidentsPage />);
+    expect(await screen.findByText("No incidents yet.")).toBeInTheDocument();
+  });
+
+  it("shows load errors", async () => {
+    auth.api.listIncidents.mockRejectedValue(new ApiError(0, "Can't reach the AegisFlow backend. Is it running?"));
+    render(<IncidentsPage />);
+    expect(await screen.findByText(/Can't reach the AegisFlow backend/)).toBeInTheDocument();
+  });
+
+  it("hides 'Report an alert' from viewers", async () => {
+    auth.state = { status: "signed_in", me: viewer };
+    render(<IncidentsPage />);
+    await screen.findByText("Checkout errors");
+    expect(screen.queryByRole("link", { name: /Report an alert/ })).not.toBeInTheDocument();
+  });
+});
+
+// --- incident detail -----------------------------------------------------------
+
+describe("Incident detail", () => {
+  it("shows the AI analysis, triage and related services", async () => {
+    render(<IncidentPage />);
+    expect(await screen.findByRole("heading", { name: "Checkout errors" })).toBeInTheDocument();
+    expect(await screen.findByText("The payment API is failing.")).toBeInTheDocument();
+    expect(screen.getByText("1) Likely root cause").tagName).toBe("STRONG");
+    expect(screen.getByText("87%")).toBeInTheDocument();
+    expect(screen.getByText("Payment Service (gRPC)")).toBeInTheDocument();
+    expect(screen.getByText(/API Gateway · 1 step away/)).toBeInTheDocument();
+    expect(await screen.findByText("Incident opened")).toBeInTheDocument();
+  });
+
+  it("shows who is working on it and when things happened", async () => {
+    auth.api.getIncident.mockResolvedValue(
+      incident({
+        status: "mitigating",
+        created_at: "2026-11-25T16:18:00",
+        acknowledged_at: "2026-11-25T16:20:00",
+        assigned_to: "u1",
+        assigned_to_email: "sam@example.com",
+        assigned_at: "2026-11-25T16:20:00",
+      }),
+    );
+    render(<IncidentPage />);
+    const select = await screen.findByRole("combobox", { name: "Assigned to" });
+    await waitFor(() => expect(select).toHaveValue("u1"));
+    expect(screen.getByText("Picked up")).toBeInTheDocument();
+    expect(screen.getByText("Not yet")).toBeInTheDocument();
+    expect(screen.getAllByText("25 Nov 2026, 16:20").length).toBe(2);
+  });
+
+  it("shows progress while the analysis runs", async () => {
+    auth.api.getIncident.mockResolvedValue(incident({ analysis_status: "running", severity: null }));
+    auth.api.getAnalyses.mockResolvedValue([]);
+    render(<IncidentPage />);
+    expect(await screen.findByText("Analysing the incident…")).toBeInTheDocument();
+    expect(screen.getByText("Severity pending")).toBeInTheDocument();
+  });
+
+  it("explains why an incident needs review", async () => {
+    auth.api.getIncident.mockResolvedValue(
+      incident({ needs_review: true, review_reasons: ["category_unknown", "low_severity_confidence"] }),
+    );
+    render(<IncidentPage />);
+    expect(await screen.findByText("This incident needs a person to check it")).toBeInTheDocument();
+    expect(screen.getByText("The type of problem couldn't be identified")).toBeInTheDocument();
+    expect(screen.getByText("Unsure how serious this is")).toBeInTheDocument();
+  });
+
+  it("says why an unsure low-risk incident has no AI analysis", async () => {
+    auth.api.getIncident.mockResolvedValue(incident({ needs_review: true, review_reasons: ["category_unknown"] }));
+    auth.api.getAnalyses.mockResolvedValue([
+      analysis({ analysis_source: "skipped", llm_reasoning: null, model_name: null, needs_review: true }),
+    ]);
+    render(<IncidentPage />);
+    expect(await screen.findByText(/wasn't sure about it, so a person checks it instead/)).toBeInTheDocument();
+  });
+
+  it("shows the grouping result and probable cause", async () => {
+    auth.api.getIncident.mockResolvedValue(
+      incident({ grouped_services: ["order-service"], probable_cause: { id: "payment-service", name: "Payment Service" } }),
+    );
+    render(<IncidentPage />);
+    expect(await screen.findByText("Probable cause")).toBeInTheDocument();
+    expect(screen.getByText("order-service")).toBeInTheDocument();
+  });
+
+  it("changes the status from the detail page and reloads the timeline", async () => {
+    auth.api.changeStatus.mockResolvedValue(incident({ status: "mitigating" }));
+    render(<IncidentPage />);
+    await screen.findByRole("heading", { name: "Checkout errors" });
+    const timelineCalls = auth.api.getTimeline.mock.calls.length;
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Change status" }), "mitigating");
+    await waitFor(() => expect(auth.api.changeStatus).toHaveBeenCalledWith("inc-1", "mitigating"));
+    await waitFor(() => expect(auth.api.getTimeline.mock.calls.length).toBeGreaterThan(timelineCalls));
+  });
+
+  it("confirms a just-submitted alert", async () => {
+    nav.search = new URLSearchParams("from=alert&d=grouped");
+    render(<IncidentPage />);
+    expect(await screen.findByText("Alert received")).toBeInTheDocument();
+    expect(screen.getByText(/related to a recent incident/)).toBeInTheDocument();
+  });
+
+  it("explains a skipped AI analysis", async () => {
+    auth.api.getAnalyses.mockResolvedValue([analysis({ llm_reasoning: null, analysis_source: "jev_only" })]);
+    render(<IncidentPage />);
+    expect(await screen.findByText(/rated this incident low risk/)).toBeInTheDocument();
+  });
+
+  it("says when the incident doesn't exist", async () => {
+    auth.api.getIncident.mockRejectedValue(new ApiError(404, "Incident not found"));
+    render(<IncidentPage />);
+    expect(await screen.findByText("There is no incident with this id.")).toBeInTheDocument();
+  });
+});
+
+// --- alert form ----------------------------------------------------------------
+
+describe("Report an alert", () => {
+  it("is not available to viewers", () => {
+    auth.state = { status: "signed_in", me: viewer };
+    render(<NewAlertPage />);
+    expect(screen.getByText("You can't report alerts")).toBeInTheDocument();
+  });
+
+  it("offers active services from the service map", async () => {
+    render(<NewAlertPage />);
+    expect(await screen.findByRole("option", { name: "Checkout Service (checkout-service)" })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /Old/ })).not.toBeInTheDocument();
+  });
+
+  it("checks the form before sending", async () => {
+    render(<NewAlertPage />);
+    await userEvent.click(screen.getByRole("button", { name: "Send alert" }));
+    expect(await screen.findByText("Choose the affected service.")).toBeInTheDocument();
+    expect(screen.getByText("Describe the problem in a few words.")).toBeInTheDocument();
+    expect(auth.api.submitAlert).not.toHaveBeenCalled();
+  });
+
+  it("submits and opens the resulting incident", async () => {
+    auth.api.submitAlert.mockResolvedValue({ disposition: "created", incident_id: "inc-7", service_id: "checkout-service" });
+    render(<NewAlertPage />);
+    await screen.findByRole("option", { name: /Checkout Service/ });
+    await userEvent.selectOptions(screen.getByLabelText("Affected service"), "checkout-service");
+    await userEvent.type(screen.getByLabelText("Summary"), "Checkout is down");
+    await userEvent.selectOptions(screen.getByLabelText("How serious is it?"), "high");
+    await userEvent.click(screen.getByRole("button", { name: "Send alert" }));
+    await waitFor(() => expect(nav.push).toHaveBeenCalledWith("/incidents/inc-7?from=alert&d=created"));
+    expect(auth.api.submitAlert).toHaveBeenCalledWith({
+      service_id: "checkout-service",
+      title: "Checkout is down",
+      description: "",
+      severity: "high",
+    });
+  });
+
+  it("explains an alert that opened no incident", async () => {
+    auth.api.submitAlert.mockResolvedValue({ disposition: "suppressed", incident_id: null, service_id: "checkout-service" });
+    render(<NewAlertPage />);
+    await screen.findByRole("option", { name: /Checkout Service/ });
+    await userEvent.selectOptions(screen.getByLabelText("Affected service"), "checkout-service");
+    await userEvent.type(screen.getByLabelText("Summary"), "Planned restart");
+    await userEvent.click(screen.getByRole("button", { name: "Send alert" }));
+    expect(await screen.findByText(/is in a maintenance window/)).toBeInTheDocument();
+    expect(nav.push).not.toHaveBeenCalled();
+  });
+
+  it("shows the backend's error", async () => {
+    auth.api.submitAlert.mockRejectedValue(new ApiError(503, "Alert could not be stored; please retry"));
+    render(<NewAlertPage />);
+    await screen.findByRole("option", { name: /Checkout Service/ });
+    await userEvent.selectOptions(screen.getByLabelText("Affected service"), "checkout-service");
+    await userEvent.type(screen.getByLabelText("Summary"), "Checkout is down");
+    await userEvent.click(screen.getByRole("button", { name: "Send alert" }));
+    expect(await screen.findByText("Alert could not be stored; please retry")).toBeInTheDocument();
+  });
+
+  it("lets people type the service when the service map is down", async () => {
+    auth.api.listServices.mockRejectedValue(new ApiError(503, "Service map unavailable"));
+    render(<NewAlertPage />);
+    const input = await screen.findByPlaceholderText("payment-service");
+    expect(input.tagName).toBe("INPUT");
+    expect(screen.getByText(/service map can't be reached/)).toBeInTheDocument();
+  });
+});

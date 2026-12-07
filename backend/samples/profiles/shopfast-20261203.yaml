@@ -1,0 +1,138 @@
+version: 1
+system:
+  name: ShopFast Commerce Platform
+  description: Processes customer checkouts, card payments, fraud screening, inventory reservations, and
+    order notifications for an online retail storefront.
+  business_hours: Mon-Sun 06:00-23:00 MYT (peak checkout 18:00-22:00 MYT)
+  worst_outcomes:
+  - Customers cannot complete card payments during checkout
+  - Fraud screening fails open and allows fraudulent orders through
+  - Database lock contention or pool exhaustion blocks order placement
+  - Authentication failures lock users out of accounts and checkout
+services:
+- id: payment-service
+  name: Payment Service
+  tier: critical
+  purpose: Authorises customer card payments and captures settled transaction charges.
+  depends_on:
+  - target: fraud-service
+    protocol: HTTP
+    type: api
+  - target: payment-db
+    kind: external
+    protocol: TCP
+    type: database
+  known_failure_modes:
+  - card authorisations timing out
+  - upstream acquiring bank 502/504 responses
+  - payment-db connection pool exhaustion
+- id: fraud-service
+  name: Fraud Screening Service
+  tier: critical
+  purpose: Evaluates real-time transaction risk scores to block fraudulent card orders.
+  depends_on:
+  - target: risk-model-api
+    kind: external
+    type: api
+  - target: redis-cache
+    kind: external
+    protocol: TCP
+    type: cache
+  known_failure_modes:
+  - fraud-service model failing open on inference timeout
+  - stale velocity counters causing elevated declines
+- id: checkout-api
+  name: Checkout API
+  tier: critical
+  purpose: Coordinates cart validation, inventory holds, and payment submission for orders.
+  depends_on:
+  - target: payment-service
+    protocol: HTTP
+    type: api
+  - target: inventory-service
+    protocol: HTTP
+    type: api
+  - target: auth-service
+    protocol: HTTP
+    type: api
+  known_failure_modes:
+  - 504 gateway timeouts when payment-service slows down
+  - duplicate order retries during peak checkout traffic
+- id: inventory-service
+  name: Inventory Service
+  tier: standard
+  purpose: Tracks product stock balances and manages temporary reservations during checkout.
+  depends_on:
+  - target: inventory-db
+    kind: external
+    protocol: TCP
+    type: database
+  known_failure_modes:
+  - row-level lock contention on popular SKUs
+  - expired reservation cleanup lag
+- id: auth-service
+  name: Authentication Service
+  tier: standard
+  purpose: Issues and verifies customer session tokens and client authentication credentials.
+  depends_on:
+  - target: redis-cache
+    kind: external
+    protocol: TCP
+    type: cache
+  known_failure_modes:
+  - token validation latency spikes during login surges
+  - unauthorized token replay or brute-force login spikes
+- id: notification-worker
+  name: Order Notification Worker
+  tier: low
+  purpose: Delivers asynchronous order confirmation emails and SMS receipts after checkout.
+  depends_on:
+  - target: email-provider
+    kind: external
+    type: api
+  known_failure_modes:
+  - outbound email queue backlog during campaign spikes
+  - third-party SMTP rate limiting
+escalation_hints:
+- Escalate immediately when card authorisations fail or time out on payment-service or checkout-api
+- Escalate when fraud-service fails open or experiences risk-model-api errors
+- Escalate when payment-db or inventory-db shows connection exhaustion or severe lock contention
+- Escalate potential authentication bypass or brute-force login spikes on auth-service
+- Route ambiguous or partial telemetry alerts with unclear impact to human review
+sample_alerts:
+- service_id: payment-service
+  alert: Card authorisation requests timing out after 5000ms across 18% of transactions
+  expected_category: application
+  expected_severity: 3
+- service_id: payment-service
+  alert: payment-db active connections reached 98% of max pool size
+  expected_category: database
+  expected_severity: 3
+- service_id: fraud-service
+  alert: risk-model-api returning HTTP 503 and fraud-service falling back to fail-open mode
+  expected_category: dependency
+  expected_severity: 3
+- service_id: checkout-api
+  alert: Checkout API p99 latency at 4.2s with HTTP 504 errors calling payment-service
+  expected_category: dependency
+  expected_severity: 2
+- service_id: inventory-service
+  alert: Deadlock or row lock wait timeout detected on inventory-db SKU table
+  expected_category: database
+  expected_severity: 2
+- service_id: auth-service
+  alert: Repeated failed login attempts and invalid token spikes from single IP subnet
+  expected_category: security
+  expected_severity: 2
+- service_id: notification-worker
+  alert: Email queue depth at 1,400 messages with 4-minute delivery delay
+  expected_category: application
+  expected_severity: 1
+- service_id: notification-worker
+  alert: Worker node memory usage at 72% with no dropped messages
+  expected_category: infrastructure
+  expected_severity: 0
+- service_id: checkout-api
+  alert: Unclassified synthetic probe event with missing error code
+  expected_category: unknown
+  expected_severity: 1

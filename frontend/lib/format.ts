@@ -1,0 +1,275 @@
+// Plain-language labels and formatting for the dashboard (NFR usability).
+
+import type { AnalysisStatus, AuditEvent, Disposition, Incident, IncidentStatus } from "./types";
+
+export type Tone = "neutral" | "info" | "success" | "warning" | "danger";
+
+export const STATUS_LABELS: Record<IncidentStatus, string> = {
+  open: "Open",
+  acknowledged: "Acknowledged",
+  mitigating: "Mitigating",
+  // Stored as "resolved": the fix is in and the incident is being reviewed before it's closed.
+  resolved: "Review",
+  closed: "Closed",
+};
+
+/**
+ * Allowed status changes (must match ALLOWED_TRANSITIONS in backend/models/incident.py):
+ * open → mitigating → resolved → closed, and a resolved incident can be reopened.
+ * "acknowledged" is legacy (merged into mitigating); old rows can only move on.
+ */
+export const NEXT_STATUSES: Record<IncidentStatus, IncidentStatus[]> = {
+  open: ["mitigating"],
+  acknowledged: ["mitigating"],
+  mitigating: ["resolved"],
+  resolved: ["closed", "open"],
+  closed: [],
+};
+
+/** The statuses people choose from (legacy "acknowledged" is left out). */
+export const CURRENT_STATUSES: IncidentStatus[] = ["open", "mitigating", "resolved", "closed"];
+
+export function canMoveTo(from: IncidentStatus, to: IncidentStatus): boolean {
+  return (NEXT_STATUSES[from] ?? []).includes(to);
+}
+
+export function statusTone(status: IncidentStatus): Tone {
+  switch (status) {
+    case "open":
+      return "danger";
+    case "acknowledged":
+      return "warning";
+    case "mitigating":
+      return "info";
+    case "resolved":
+      return "success";
+    default:
+      return "neutral";
+  }
+}
+
+export function severityTone(severity: string | null | undefined): Tone {
+  switch ((severity || "").toLowerCase()) {
+    case "critical":
+    case "high":
+      return "danger";
+    case "moderate":
+    case "medium":
+      return "warning";
+    case "low":
+    case "minimal":
+      return "info";
+    default:
+      return "neutral";
+  }
+}
+
+export const ANALYSIS_LABELS: Record<AnalysisStatus, string> = {
+  none: "Not analysed",
+  queued: "Waiting to analyse",
+  running: "Analysing",
+  completed: "Analysed",
+  failed: "Analysis failed",
+};
+
+export function analysisInProgress(status: AnalysisStatus): boolean {
+  return status === "queued" || status === "running";
+}
+
+const REVIEW_REASONS: Record<string, string> = {
+  category_unknown: "The type of problem couldn't be identified",
+  low_category_confidence: "Unsure what type of problem this is",
+  low_severity_confidence: "Unsure how serious this is",
+};
+
+export function reviewReasonLabel(reason: string): string {
+  return REVIEW_REASONS[reason] ?? humanize(reason);
+}
+
+/** "low_category_confidence" -> "Low category confidence" */
+export function humanize(value: string): string {
+  const text = value.replace(/[_.-]+/g, " ").trim();
+  return text ? text[0].toUpperCase() + text.slice(1) : value;
+}
+
+// Short words that stay in capitals when an alert name is turned into a sentence.
+const ACRONYMS = new Set([
+  "api", "cpu", "db", "dns", "gc", "http", "https", "io", "ip", "jvm", "k8s", "lb",
+  "oom", "os", "rds", "sla", "slo", "sql", "ssl", "tcp", "tls", "ui", "url", "vm",
+]);
+
+/**
+ * Monitoring tools name alerts in different styles: "InventoryDiskFull"
+ * (Prometheus), "orders-queue-backlog" (CloudWatch), "payment_db_down".
+ * Turn identifier-style names into a plain sentence so every incident reads
+ * the same way: "Inventory disk full", "Orders queue backlog". Names that
+ * are already written as text (they contain spaces) only get a capital first
+ * letter, so a person's own wording is kept.
+ */
+export function alertNameToSentence(name: string): string {
+  const text = name.trim();
+  if (!text) return text;
+  if (/\s/.test(text)) return text[0].toUpperCase() + text.slice(1);
+
+  const words = text
+    .replace(/[_\-.:/]+/g, " ")
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2") // diskFull -> disk Full
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2") // DBConnection -> DB Connection
+    .split(/\s+/)
+    .filter(Boolean);
+
+  return words
+    .map((word, i) => {
+      const lower = word.toLowerCase();
+      if (ACRONYMS.has(lower)) return lower === "k8s" ? "K8s" : lower.toUpperCase();
+      if (word.length > 1 && word === word.toUpperCase() && /[A-Z]/.test(word)) return word; // other acronyms: DB, AWS
+      if (/\d/.test(word)) return lower; // p99, 5xx, 2s
+      return i === 0 ? lower[0].toUpperCase() + lower.slice(1) : lower;
+    })
+    .join(" ");
+}
+
+/** The incident's name: the alert's first line, without the "[source]" prefix, as a sentence. */
+export function incidentTitle(incident: Pick<Incident, "alert" | "service_id">): string {
+  const first = (incident.alert || "").split("\n").find((line) => line.trim()) ?? "";
+  const title = alertNameToSentence(first.replace(/^\[[^\]]+\]\s*/, ""));
+  return title || `Alert on ${incident.service_id}`;
+}
+
+export function percent(value: number | null | undefined): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return "n/a";
+  return `${Math.round(value * 100)}%`;
+}
+
+function pad(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+/** "25 Nov 2026, 16:18" in the viewer's time zone, always 24-hour. */
+export function formatDateTime(iso: string | null | undefined, opts: { seconds?: boolean } = {}): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const month = d.toLocaleString("en-GB", { month: "short" });
+  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}${opts.seconds ? `:${pad(d.getSeconds())}` : ""}`;
+  return `${d.getDate()} ${month} ${d.getFullYear()}, ${time}`;
+}
+
+/** A datetime-local input value ("2026-11-25T14:30", local time) as an ISO time with timezone. */
+export function localInputToIso(value: string): string | undefined {
+  if (!value) return undefined;
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+}
+
+/** Makes "Inventory disk full", "InventoryDiskFull" and "inventory-disk-full" compare equal. */
+export function searchKey(text: string): string {
+  return text.toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
+
+export function matchesSearch(incident: Pick<Incident, "alert" | "service_id">, query: string): boolean {
+  const q = searchKey(query);
+  if (!q) return true;
+  const firstLine = (incident.alert || "").split("\n")[0] ?? "";
+  return searchKey(incidentTitle(incident)).includes(q) || searchKey(firstLine).includes(q);
+}
+
+export function timeAgo(iso: string | null | undefined, now: Date = new Date()): string {
+  if (!iso) return "";
+  const then = new Date(iso).getTime();
+  if (Number.isNaN(then)) return "";
+  const seconds = Math.round((now.getTime() - then) / 1000);
+  if (seconds < 45) return "just now";
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours} h ago`;
+  const days = Math.round(hours / 24);
+  return `${days} d ago`;
+}
+
+/** What happened to a submitted alert, in one sentence. */
+export function dispositionMessage(disposition: Disposition, serviceId: string): string {
+  switch (disposition) {
+    case "created":
+      return "A new incident was opened and the analysis has started.";
+    case "deduplicated":
+      return "This alert repeats one that already has an open incident, so it was added to that incident.";
+    case "grouped":
+      return "This alert is related to a recent incident, so it was added to that incident.";
+    case "suppressed":
+      return `${serviceId} is in a maintenance window, so the alert was recorded but no incident was opened.`;
+    case "resolved":
+      return "The alert was marked as recovered and noted on the incident.";
+    case "ignored":
+      return "The alert was recorded for information only. No incident was opened.";
+    default:
+      return "The alert was stored and will be processed shortly.";
+  }
+}
+
+const EVENT_LABELS: Record<string, string> = {
+  "incident.created": "Incident opened",
+  "incident.status_changed": "Status changed",
+  "analysis.queued": "Analysis queued",
+  "analysis.started": "Analysis started",
+  "alert.sanitized": "Sensitive values removed from the alert",
+  "graph.enriched": "Service map checked",
+  "triage.completed": "Quick triage finished",
+  "ai.invoked": "AI analysis run",
+  "ai.skipped": "AI analysis skipped (low risk)",
+  "ai.fallback": "Backup analysis used",
+  "analysis.saved": "Analysis saved",
+  "analysis.failed": "Analysis failed",
+  "alert.received": "Alert received",
+  "alert.deduplicated": "Repeat alert received",
+  "alert.suppressed": "Alert suppressed (maintenance)",
+  "alert.resolved_at_source": "Monitoring tool reported recovery",
+  "alert.grouped": "Related alert grouped in",
+  "triage.review_requested": "Sent for human review",
+  "triage.reviewed": "Reviewed by a person",
+  "incident.assigned": "Assignee changed",
+};
+
+export function eventLabel(eventType: string): string {
+  return EVENT_LABELS[eventType] ?? humanize(eventType);
+}
+
+/** A short extra detail for some timeline events. */
+export function eventDetail(event: Pick<AuditEvent, "event_type" | "payload">): string | null {
+  const p = event.payload || {};
+  const str = (v: unknown) => (typeof v === "string" || typeof v === "number" ? String(v) : null);
+  switch (event.event_type) {
+    case "incident.status_changed": {
+      const from = str(p.from) ?? str(p.old_status);
+      const to = str(p.to) ?? str(p.new_status);
+      const label = (s: string) => STATUS_LABELS[s as IncidentStatus] ?? humanize(s);
+      return from && to ? `${label(from)} → ${label(to)}` : null;
+    }
+    case "triage.completed": {
+      const category = str(p.category) ?? str(p.incident_category);
+      const severity = str(p.severity) ?? str(p.severity_score);
+      const parts = [category && humanize(category), severity && `severity ${severity}`].filter(Boolean);
+      return parts.length ? parts.join(", ") : null;
+    }
+    case "alert.grouped": {
+      const service = str(p.service_id);
+      const via = p.shared_component && typeof p.shared_component === "object"
+        ? str((p.shared_component as Record<string, unknown>).id)
+        : str(p.shared_component);
+      if (service && via) return `${service}, via ${via}`;
+      return service;
+    }
+    case "incident.assigned": {
+      const to = str(p.to);
+      return to ? `Now: ${to}` : "Unassigned";
+    }
+    case "ai.invoked":
+    case "analysis.saved":
+      return str(p.model_name) ?? str(p.model);
+    case "analysis.failed":
+      return str(p.error);
+    default:
+      return null;
+  }
+}

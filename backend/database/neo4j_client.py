@@ -215,15 +215,18 @@ class Neo4jClient:
     def get_service_context(self, service_id: str) -> list[dict]:
         """Return the direct active DEPENDS_ON neighbors of *service_id*.
 
-        Each entry contains ``name``, ``type`` (the node's ``type`` property,
-        falling back to its label) and ``protocol`` (from the DEPENDS_ON
-        relationship). Returns an empty list if the service has no active
-        dependencies.
+        Each entry contains ``id`` (a service's id, an external system's
+        name), ``name`` (display name), ``kind`` ("service" or "external"),
+        ``type`` (the node's ``type`` property, falling back to its label) and
+        ``protocol`` (from the DEPENDS_ON relationship). Returns an empty list
+        if the service has no active dependencies.
         """
         query = """
         MATCH (:Service {id: $service_id})-[r:DEPENDS_ON]->(target)
         WHERE r.valid_to IS NULL
-        RETURN coalesce(target.name, target.id) AS name,
+        RETURN coalesce(target.id, target.name) AS id,
+               coalesce(target.name, target.id) AS name,
+               CASE WHEN target:Service THEN 'service' ELSE 'external' END AS kind,
                coalesce(target.type, labels(target)[0]) AS type,
                r.protocol AS protocol
         """
@@ -231,7 +234,9 @@ class Neo4jClient:
             result = session.run(query, service_id=service_id)
             return [
                 {
+                    "id": record["id"],
                     "name": record["name"],
+                    "kind": record["kind"],
                     "type": record["type"],
                     "protocol": record["protocol"],
                 }
@@ -276,7 +281,7 @@ class Neo4jClient:
             return session.execute_write(work)
 
     def update_service(self, service_id: str, changes: dict) -> dict:
-        allowed = {k: v for k, v in changes.items() if k in ("name", "type", "tier")}
+        allowed = {k: v for k, v in changes.items() if k in SERVICE_FIELDS}
 
         def work(tx):
             record = tx.run(
@@ -312,6 +317,22 @@ class Neo4jClient:
                 id=service_id,
             ).single()
             return record["closed"]
+
+        with self.driver.session() as session:
+            return session.execute_write(work)
+
+    def restore_service(self, service_id: str) -> dict:
+        """Bring a retired service back. Its old links stay closed."""
+
+        def work(tx):
+            record = tx.run(
+                "MATCH (s:Service {id: $id}) WHERE s.retired_at IS NOT NULL "
+                "REMOVE s.retired_at SET s.updated_at = datetime() RETURN s",
+                id=service_id,
+            ).single()
+            if record is None:
+                raise ServiceNotFoundError(service_id)
+            return _service_dict(record["s"])
 
         with self.driver.session() as session:
             return session.execute_write(work)
@@ -488,6 +509,12 @@ def _iso(value) -> str | None:
     return str(value)
 
 
+#: Service properties an admin may set (update_service). ``purpose`` and
+#: ``known_failure_modes`` come from a system profile and are sent to Jev with
+#: each alert for that service (docs/tailored-triage-design.md, step A).
+SERVICE_FIELDS = ("name", "type", "tier", "purpose", "known_failure_modes")
+
+
 def _service_dict(node) -> dict:
     props = dict(node)
     return {
@@ -495,6 +522,8 @@ def _service_dict(node) -> dict:
         "name": props.get("name") or props.get("id"),
         "type": props.get("type") or "service",
         "tier": props.get("tier"),
+        "purpose": props.get("purpose"),
+        "known_failure_modes": list(props.get("known_failure_modes") or []),
         "created_at": _iso(props.get("created_at")),
         "updated_at": _iso(props.get("updated_at")),
         "retired_at": _iso(props.get("retired_at")),

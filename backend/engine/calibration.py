@@ -21,10 +21,13 @@ What "better" means, in priority order:
 
 from __future__ import annotations
 
+import logging
 from dataclasses import asdict, dataclass
 from itertools import product
 
 from engine.triage_policy import TriagePolicy
+
+logger = logging.getLogger(__name__)
 
 SEVERITY_NAMES = {0: "Low", 1: "Moderate", 2: "High", 3: "Critical"}
 
@@ -193,3 +196,230 @@ def render_report(results: list[dict], current: TriagePolicy, ranked: list[tuple
             f"{r['incident_category']}, {SEVERITY_NAMES.get(r['severity_score'], r['severity_score'])} | "
             f"{r['escalation_noul']:.2f} | {conf} | {verdict}{flag} |")
     return "\n".join(lines) + "\n"
+
+
+# ---------------------------------------------------------------------------
+# Question-set gate (docs/tailored-triage-design.md, section 9)
+# ---------------------------------------------------------------------------
+
+
+#: The same wording, run twice, scored up to this many alerts apart (3 Dec:
+#: version 1, identical to the built-in, got 39 and 37 of 46; 6 Dec: the
+#: built-in run 5 times on 41 alerts never moved without facts and moved by 1
+#: with them, see scripts/builtin_repeats.py). A difference this small is not
+#: a measurable gain or loss. Kept at the larger figure seen.
+NOISE_MARGIN = 2
+
+
+def answer_breakdown(results: list[dict]) -> dict:
+    """Wrong categories split into cautious ("unknown": a person looks at
+    it) and confident (another category: nobody is told it's in doubt)."""
+    wrong = [r for r in results if r["incident_category"] != r["expected_category"]]
+    cautious = [r["id"] for r in wrong if r["incident_category"] == "unknown"]
+    return {"correct": len(results) - len(wrong), "cautious": cautious,
+            "confident_wrong": [r["id"] for r in wrong if r["incident_category"] != "unknown"]}
+
+
+def _same_wording(a: dict | None, b: dict | None) -> bool:
+    def norm(x):
+        if isinstance(x, dict):
+            return {k: norm(v) for k, v in x.items()}
+        if isinstance(x, list):
+            return [norm(v) for v in x]
+        return " ".join(x.split()) if isinstance(x, str) else x
+
+    return a is not None and b is not None and norm(a) == norm(b)
+
+
+def gate_notes(candidate: Metrics, baseline: Metrics, cand_results: list[dict], base_results: list[dict],
+               candidate_spec: dict | None = None, baseline_spec: dict | None = None) -> list[str]:
+    """What a person should know before trusting the gate's verdict. Never
+    changes it: the gate's rules stay as they are."""
+    notes: list[str] = []
+    if _same_wording(candidate_spec, baseline_spec):
+        notes.append("The wording is identical to the version in use, so any difference between them is "
+                     "Jev's run-to-run variation, not the wording.")
+    diff = candidate.category_correct - baseline.category_correct
+    if abs(diff) <= NOISE_MARGIN:
+        notes.append(f"Category accuracy is {candidate.category_correct} vs {baseline.category_correct} of "
+                     f"{candidate.total}: the same wording can score up to {NOISE_MARGIN} alerts apart between "
+                     f"runs, so this is no measurable gain or loss.")
+    elif diff > 0:
+        notes.append(f"Category accuracy is {diff} alerts better ({candidate.category_correct} vs "
+                     f"{baseline.category_correct}), more than run-to-run variation ({NOISE_MARGIN}).")
+    if candidate.severity_exact < baseline.severity_exact:
+        notes.append(f"Severity is exactly right on {candidate.severity_exact} alerts vs "
+                     f"{baseline.severity_exact} with the version in use (not part of the gate).")
+    if candidate.reviews != baseline.reviews or candidate.ai_runs != baseline.ai_runs:
+        notes.append(f"Alerts sent to a person: {candidate.reviews} vs {baseline.reviews}; AI analyses: "
+                     f"{candidate.ai_runs} vs {baseline.ai_runs} (not part of the gate).")
+    c, b = answer_breakdown(cand_results), answer_breakdown(base_results)
+    if c["cautious"] or b["cautious"]:
+        notes.append(f"Of the wrong categories, {len(c['cautious'])} (vs {len(b['cautious'])}) were "
+                     f"\"unknown\", which a person reviews, and {len(c['confident_wrong'])} (vs "
+                     f"{len(b['confident_wrong'])}) were another category.")
+    return notes
+
+
+def gate_check(candidate: Metrics, baseline: Metrics) -> dict:
+    """May the candidate question set be approved?
+
+    1. no serious alert would skip the AI analysis (can't be overridden)
+    2. every alert labelled "unknown" still goes to review
+    3. category accuracy is no worse than the version in use
+    """
+    failures = []
+    if candidate.missed_serious:
+        failures.append("serious alerts would skip the AI analysis: " + ", ".join(candidate.missed_serious))
+    if candidate.unknown_not_reviewed:
+        failures.append("'unknown' alerts would not be sent to review: " + ", ".join(candidate.unknown_not_reviewed))
+    if candidate.category_correct < baseline.category_correct:
+        failures.append(f"category accuracy drops from {baseline.category_correct} to "
+                        f"{candidate.category_correct} of {candidate.total}")
+    return {"passed": not failures, "failures": failures}
+
+
+#: Tries per sample (on top of the Jev client's own retries), with a pause between.
+SAMPLE_ATTEMPTS = 2
+SAMPLE_RETRY_PAUSE_S = 5.0
+#: This many failed samples in a row means Jev is down: stop instead of waiting on every alert.
+MAX_FAILURES_IN_A_ROW = 3
+
+
+class JevUnavailableError(RuntimeError):
+    """Jev failed on too many alerts to calibrate at all."""
+
+
+def collect_results(samples: list[dict], classify_fn, question_set, facts_fn=None,
+                    attempts: int = SAMPLE_ATTEMPTS, pause_s: float | None = None,
+                    sleep=None, on_result=None) -> tuple[list[dict], dict[str, str]]:
+    """Run ``classify_fn`` (engine.jev_check.classify) with ``question_set``
+    on labelled samples, as the live pipeline would (sanitized alert text,
+    service facts when ``facts_fn`` is given).
+
+    Returns ``(results, failed)``. A sample Jev can't answer (e.g. it times
+    out) is tried again after a pause; if it still fails it is listed in
+    ``failed`` (id -> error) and the run goes on. Raises
+    ``JevUnavailableError`` if Jev fails on ``MAX_FAILURES_IN_A_ROW`` alerts
+    in a row, or on every alert. ``on_result(sample_id)`` is called after
+    each sample, answered or not (for progress).
+    """
+    import time
+
+    from engine.prompt_safety import sanitize_alert
+
+    sleep = sleep or time.sleep
+    pause_s = SAMPLE_RETRY_PAUSE_S if pause_s is None else pause_s
+    results: list[dict] = []
+    failed: dict[str, str] = {}
+    in_a_row = 0
+    for s in samples:
+        if in_a_row >= MAX_FAILURES_IN_A_ROW:
+            raise JevUnavailableError(f"Jev failed on {in_a_row} alerts in a row; last error: "
+                                      f"{failed[list(failed)[-1]]}")
+        facts = facts_fn(s["service_id"]) if facts_fn else None
+        if facts and s.get("hold_out_mode"):
+            facts = _without_mode(facts, s["hold_out_mode"])
+        for attempt in range(1, attempts + 1):
+            try:
+                jev = classify_fn(sanitize_alert(s["alert"]).text, s["service_id"], facts=facts,
+                                  question_set=question_set)
+            except Exception as exc:
+                logger.warning("calibration sample failed", extra={"sample": s["id"], "attempt": attempt},
+                               exc_info=True)
+                if attempt < attempts:
+                    sleep(pause_s)
+                    continue
+                failed[s["id"]] = f"{type(exc).__name__}: {exc}"[:300]
+                in_a_row += 1
+            else:
+                # The tier decides whether an uncertain low-risk alert gets the AI (triage_policy).
+                tier = s.get("service_tier") or (facts or {}).get("tier")
+                results.append({**{k: s[k] for k in ("id", "service_id", "expected_category",
+                                                      "expected_severity")}, **jev,
+                                **({"service_tier": tier} if tier else {})})
+                in_a_row = 0
+            break
+        if on_result:
+            on_result(s["id"])
+    if failed and not results:
+        raise JevUnavailableError(f"Jev failed on every alert; last error: {failed[list(failed)[-1]]}")
+    return results, failed
+
+
+def _without_mode(facts: dict, mode: str) -> dict | None:
+    """``facts`` without the failure mode an alert was made from, so Jev
+    can't answer it by matching the alert to its own source text."""
+    modes = [m for m in facts.get("known_failure_modes", []) if m.strip().lower() != mode.strip().lower()]
+    out = {k: v for k, v in facts.items() if k != "known_failure_modes"}
+    if modes:
+        out["known_failure_modes"] = modes
+    return out or None
+
+
+def compare_question_sets(samples: list[dict], candidate, baseline, policy: TriagePolicy,
+                          classify_fn, facts_fn=None, **collect_kw) -> dict:
+    """Run both question sets on the same samples and apply the gate.
+
+    A sample that failed for either version is left out of both, so they are
+    still compared on the same alerts, and the gate fails: an incomplete
+    calibration can never approve a version.
+    """
+    cand_results, cand_failed = collect_results(samples, classify_fn, candidate, facts_fn, **collect_kw)
+    base_results, base_failed = collect_results(samples, classify_fn, baseline, facts_fn, **collect_kw)
+    failed = {**base_failed, **cand_failed}
+    cand_results = [r for r in cand_results if r["id"] not in failed]
+    base_results = [r for r in base_results if r["id"] not in failed]
+    cand, base = evaluate(cand_results, policy), evaluate(base_results, policy)
+    gate = gate_check(cand, base)
+    if failed:
+        gate = {"passed": False, "failures": [
+            f"{len(failed)} of {len(samples)} alerts couldn't be classified (is Jev slow or down?): "
+            + ", ".join(sorted(failed)) + "; calibrate again"] + gate["failures"]}
+    return {
+        "samples": len(samples),
+        "failed_samples": failed,
+        "policy": {
+            "severity_threshold": policy.severity_threshold,
+            "escalation_threshold": policy.escalation_threshold,
+            "min_category_confidence": policy.min_category_confidence,
+            "min_severity_confidence": policy.min_severity_confidence,
+        },
+        "candidate": {"version": candidate.version, "metrics": cand.as_dict()},
+        "baseline": {"version": baseline.version, "metrics": base.as_dict()},
+        "gate": gate,
+        "gate_notes": gate_notes(cand, base, cand_results, base_results,
+                                 getattr(candidate, "spec", None), getattr(baseline, "spec", None)),
+        "answers": {"candidate": answer_breakdown(cand_results), "baseline": answer_breakdown(base_results)},
+        "results": {"candidate": cand_results, "baseline": base_results},
+    }
+
+
+def compare_many(samples: list[dict], candidates: dict, baseline, policy: TriagePolicy, classify_fn,
+                 facts_fn=None, **collect_kw) -> dict:
+    """Like ``compare_question_sets`` for several candidates at once (e.g. a
+    draft made with and without the Markdown notes): the baseline runs once,
+    every set is scored on the same alerts, and each candidate gets its own
+    gate. A sample that failed for any set is left out of all of them."""
+    base_results, failed = collect_results(samples, classify_fn, baseline, facts_fn, **collect_kw)
+    cand_results = {}
+    for name, qs in candidates.items():
+        cand_results[name], cand_failed = collect_results(samples, classify_fn, qs, facts_fn, **collect_kw)
+        failed = {**failed, **cand_failed}
+
+    def keep(results):
+        return [r for r in results if r["id"] not in failed]
+
+    base = evaluate(keep(base_results), policy)
+    out = {"samples": len(samples), "failed_samples": failed,
+           "baseline": {"version": baseline.version, "metrics": base.as_dict(), "results": keep(base_results)},
+           "candidates": {}}
+    for name, results in cand_results.items():
+        metrics = evaluate(keep(results), policy)
+        gate = gate_check(metrics, base)
+        if failed:
+            gate = {"passed": False, "failures": [
+                f"{len(failed)} of {len(samples)} alerts couldn't be classified: "
+                + ", ".join(sorted(failed)) + "; calibrate again"] + gate["failures"]}
+        out["candidates"][name] = {"metrics": metrics.as_dict(), "gate": gate, "results": keep(results)}
+    return out

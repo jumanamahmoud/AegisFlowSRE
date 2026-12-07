@@ -1,0 +1,457 @@
+// Shapes of the AegisFlow backend's JSON responses (see backend/routers/*.py).
+
+export type Role = "viewer" | "responder" | "admin";
+
+export interface Me {
+  user_id: string;
+  email: string | null;
+  role: Role;
+}
+
+export interface Health {
+  neo4j: { healthy: boolean };
+  supabase: { healthy: boolean };
+}
+
+export type IncidentStatus = "open" | "acknowledged" | "mitigating" | "resolved" | "closed";
+export type AnalysisStatus = "none" | "queued" | "running" | "completed" | "failed";
+
+export interface ProbableCause {
+  id: string;
+  name?: string;
+  kind?: string;
+  type?: string;
+  hops_a?: number;
+  hops_b?: number;
+}
+
+export interface Incident {
+  id: string;
+  service_id: string;
+  alert: string;
+  metadata: Record<string, unknown>;
+  created_at: string;
+  status: IncidentStatus;
+  incident_category: string | null;
+  severity: string | null;
+  updated_at: string | null;
+  acknowledged_at: string | null;
+  resolved_at: string | null;
+  closed_at: string | null;
+  analysis_status: AnalysisStatus;
+  analysis_error: string | null;
+  analysis_updated_at: string | null;
+  source: string | null;
+  probable_cause: ProbableCause | null;
+  grouped_services: string[];
+  needs_review: boolean;
+  review_reasons: string[];
+  reviewed_at: string | null;
+  reviewed_by: string | null;
+  assigned_to: string | null;
+  assigned_to_email: string | null;
+  assigned_at: string | null;
+}
+
+/** Someone an incident can be assigned to (a responder or admin). */
+export interface Person {
+  user_id: string;
+  email: string | null;
+  role: "responder" | "admin";
+}
+
+export interface StatusSummary {
+  open: number;
+  mitigating: number;
+  resolved: number;
+  closed: number;
+  active: number;
+}
+
+export interface ServiceRef {
+  id?: string;
+  name?: string;
+  type?: string;
+  protocol?: string;
+  hops?: number;
+}
+
+export interface Analysis {
+  id: string;
+  incident_id: string;
+  incident_category: string;
+  severity_score: number;
+  severity: string;
+  escalation_noul: number;
+  needs_escalation: boolean;
+  analysis_source: string;
+  llm_reasoning: string | null;
+  model_name: string | null;
+  total_tokens: number | null;
+  llm_latency_ms: number | null;
+  category_confidence: number | null;
+  severity_confidence: number | null;
+  /** Which triage wording was used (0 = built-in; null = not recorded). */
+  question_set_version?: number | null;
+  needs_review: boolean;
+  review_reasons: string[];
+  service_context: ServiceRef[];
+  blast_radius: ServiceRef[];
+  started_at: string;
+  completed_at: string;
+  created_at: string;
+}
+
+export interface AuditEvent {
+  id: number;
+  incident_id: string | null;
+  event_type: string;
+  actor: string;
+  payload: Record<string, unknown>;
+  occurred_at: string;
+  recorded_at: string;
+}
+
+export interface Service {
+  id: string;
+  name: string;
+  type: string;
+  tier: string | null;
+  purpose?: string | null;
+  known_failure_modes?: string[];
+  retired_at: string | null;
+}
+
+export interface ServiceLink {
+  id: string;
+  name: string;
+  type: string;
+  kind: string;
+  protocol: string | null;
+}
+
+export interface ServiceDetail extends Service {
+  dependencies: ServiceLink[];
+  dependents: ServiceLink[];
+  blast_radius: { id: string; name: string | null; hops: number }[];
+}
+
+export interface ServiceFactsInput {
+  tier: string | null;
+  purpose: string | null;
+  known_failure_modes: string[];
+}
+
+// --- triage setup (backend/routers/triage_setup.py) ---------------------------
+
+export interface ProfileContent {
+  system: { name: string; description?: string; business_hours?: string; worst_outcomes?: string[] };
+  services: {
+    id: string;
+    name?: string;
+    tier?: string;
+    purpose?: string;
+    depends_on?: { target: string; kind?: string; protocol?: string; type?: string }[];
+    known_failure_modes?: string[];
+  }[];
+  escalation_hints?: string[];
+  sample_alerts?: { service_id: string; alert: string; expected_category: string; expected_severity: number }[];
+  notes?: string;
+}
+
+export interface ProfileSummary {
+  system: string;
+  services: number;
+  dependencies: number;
+  sample_alerts: number;
+  notes_chars: number;
+}
+
+export interface ProfileInput {
+  content: string;
+  filename: string;
+  notes?: string;
+  notes_filename?: string;
+  import_services?: boolean;
+}
+
+export interface ProfileCheck {
+  sha256: string;
+  summary: ProfileSummary;
+  warnings: string[];
+  content: ProfileContent;
+}
+
+export interface ProfileRow {
+  id: string;
+  sha256: string;
+  filename: string | null;
+  uploaded_by: string;
+  uploaded_at: string;
+  summary: ProfileSummary | null;
+}
+
+export interface ProfileDetail extends ProfileRow {
+  content: ProfileContent;
+  /** The profile as an editable YAML file (without the notes); null if it no longer fits the rules. */
+  yaml: string | null;
+}
+
+export interface ImportReport {
+  services_created: string[];
+  services_restored: string[];
+  services_updated: string[];
+  services_unchanged: string[];
+  services_retired: string[];
+  dependencies: Record<string, number>;
+  errors: string[];
+}
+
+export interface ProfileUploadResult extends ProfileRow {
+  warnings: string[];
+  import: ImportReport | null;
+}
+
+export interface QuestionSpec {
+  incident_category: { instructions: string; criteria: Record<string, string> };
+  severity: { instructions: string; levels: string[] };
+  needs_escalation: { instructions: string };
+}
+
+export interface WordingChange {
+  field: string;
+  before: string | null;
+  after: string | null;
+}
+
+export interface Gate {
+  passed: boolean;
+  failures: string[];
+}
+
+export interface CalibrationState {
+  status?: "running" | "completed" | "failed";
+  baseline_version?: number;
+  gate?: Gate;
+  error?: string;
+  started_at?: string;
+  finished_at?: string;
+}
+
+export interface CalibrationMetrics {
+  total: number;
+  category_correct: number;
+  severity_exact: number;
+  ai_runs: number;
+  reviews: number;
+  missed_serious: string[];
+  unknown_not_reviewed: string[];
+}
+
+export interface TriagePolicy {
+  severity_threshold: number;
+  escalation_threshold: number;
+  min_category_confidence: number;
+  min_severity_confidence: number;
+}
+
+export type StepStatus = "pending" | "running" | "completed" | "failed" | "skipped";
+export type StepName = "profile" | "alerts" | "evaluation" | "gate";
+
+export interface CalibrationStep {
+  status: StepStatus;
+  at?: string;
+  detail?: string;
+  error?: string;
+}
+
+export type AlertSource = "standard" | "derived" | "profile" | "override";
+
+/** A labelled alert the calibration tests on (backend/engine/profile_alerts.py). */
+export interface TestAlert {
+  id: string;
+  service_id: string;
+  alert: string;
+  expected_category: string;
+  expected_severity: number;
+  source: AlertSource;
+  label_basis?: string;
+  warnings?: string[];
+  overrides?: AlertSource;
+}
+
+export interface ExcludedAlert extends Partial<TestAlert> {
+  id: string;
+  reasons: string[];
+}
+
+export interface ServiceFacts {
+  tier?: string;
+  purpose?: string;
+  known_failure_modes?: string[];
+  depends_on?: string[];
+}
+
+export interface AlertSet {
+  source: "profile" | "standard";
+  profile_id?: string;
+  alerts: TestAlert[];
+  excluded: ExcludedAlert[];
+  counts: Partial<Record<AlertSource, number>>;
+  overrides: string[];
+  services: string[];
+  facts?: Record<string, ServiceFacts | null>;
+}
+
+/** A person's correction to the test alerts, sent with a calibration run. */
+export interface AlertOverride {
+  id: string;
+  exclude?: boolean;
+  service_id?: string;
+  alert?: string;
+  expected_category?: string;
+  expected_severity?: number;
+}
+
+/** What Jev answered for one alert. */
+export interface JevResult {
+  id: string;
+  service_id: string;
+  expected_category: string;
+  expected_severity: number;
+  incident_category: string;
+  severity_score: number;
+  escalation_noul: number;
+  category_confidence?: number | null;
+  severity_confidence?: number | null;
+}
+
+export interface AlertAnswer {
+  category: string;
+  severity: number;
+  escalation: number;
+  category_confidence: number | null;
+  severity_confidence: number | null;
+  run_ai: boolean;
+  needs_review: boolean;
+  decision: string;
+}
+
+export type FailureKind = "missed_serious" | "unknown_not_reviewed" | "category_regressed" | "no_answer";
+
+export interface ExplainedAlert {
+  id: string;
+  service_id: string | null;
+  alert: string | null;
+  source: AlertSource | null;
+  label_basis: string | null;
+  kinds: FailureKind[];
+  expected: { category: string; severity: number };
+  candidate: AlertAnswer | null;
+  baseline: AlertAnswer | null;
+  facts: ServiceFacts | null;
+  reasons: string[];
+  actions: string[];
+}
+
+export interface GateDiagnostics {
+  passed: boolean;
+  failures: string[];
+  alerts: ExplainedAlert[];
+  actions: string[];
+}
+
+export interface CalibrationDetails extends CalibrationState {
+  samples?: number;
+  failed_samples?: Record<string, string>;
+  policy?: TriagePolicy;
+  candidate?: { version: number; metrics: CalibrationMetrics };
+  baseline?: { version: number; metrics: CalibrationMetrics };
+  steps?: Partial<Record<StepName, CalibrationStep>>;
+  progress?: { done: number; total: number };
+  alert_set?: AlertSet;
+  alert_overrides?: AlertOverride[];
+  diagnostics?: GateDiagnostics;
+  /** What to know before trusting the verdict (never changes it). */
+  gate_notes?: string[];
+  results?: { candidate: JevResult[]; baseline: JevResult[] };
+}
+
+export type QuestionSetStatus = "built-in" | "draft" | "approved" | "active" | "retired" | "rejected";
+
+export interface QuestionSetSummary {
+  version: number;
+  status: QuestionSetStatus;
+  active: boolean;
+  rationale: string | null;
+  profile_id: string | null;
+  based_on_version: number | null;
+  drafted_by_model: string | null;
+  created_by: string | null;
+  created_at: string | null;
+  approved_by: string | null;
+  activated_at: string | null;
+  calibration: CalibrationState | null;
+}
+
+export interface QuestionSetList {
+  active_version: number;
+  versions: QuestionSetSummary[];
+  policy: TriagePolicy;
+}
+
+export interface QuestionSetDetail extends QuestionSetSummary {
+  questions: QuestionSpec;
+  warnings: string[];
+  review_note?: string | null;
+  changes_from_active: WordingChange[];
+  changes_from_builtin: WordingChange[];
+  calibration_details?: CalibrationDetails | null;
+}
+
+export interface QuestionSetInput {
+  questions: QuestionSpec;
+  rationale?: string;
+  profile_id?: string;
+}
+
+export type Disposition =
+  | "received"
+  | "created"
+  | "deduplicated"
+  | "grouped"
+  | "suppressed"
+  | "resolved"
+  | "ignored";
+
+export interface ManualAlertInput {
+  service_id: string;
+  title: string;
+  description?: string;
+  severity?: string | null;
+}
+
+export interface IntakeResult {
+  alert_id: string;
+  disposition: Disposition;
+  service_id: string;
+  fingerprint: string;
+  incident_id: string | null;
+  maintenance_window_id: string | null;
+  analysis_queued: boolean;
+  grouped_via: Record<string, unknown> | null;
+}
+
+export interface IncidentFilters {
+  status?: IncidentStatus;
+  needs_review?: boolean;
+  service_id?: string;
+  /** "Critical", "High", ...; "pending" = not triaged yet */
+  severity?: string;
+  /** a user id, or "none" */
+  assigned_to?: string;
+  /** ISO timestamps with timezone */
+  opened_from?: string;
+  opened_to?: string;
+  limit?: number;
+}

@@ -1,0 +1,6 @@
+[
+  {"id": "profile-01", "expected_category": "dependency"},
+  {"id": "profile-07", "exclude": true},
+  {"id": "profile-08", "exclude": true},
+  {"id": "cal-01", "expected_category": "unknown"}
+]

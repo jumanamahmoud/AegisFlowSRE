@@ -17,7 +17,7 @@ tool ──► POST /alerts/webhooks/{source}   (API key)
 | Disposition    | Meaning |
 |----------------|---------|
 | `created`      | Opened a new incident |
-| `deduplicated` | A repeat of an alert whose incident is still open, acknowledged or mitigating |
+| `deduplicated` | A repeat of an alert whose incident is still open or mitigating |
 | `grouped`      | Phase 4: a different alert, for the same service or one that shares a dependency with a recent incident's service, joined that incident. See [smart-triage.md](smart-triage.md) |
 | `suppressed`   | The service was in a maintenance window |
 | `resolved`     | The tool reported recovery. This is noted on the incident's timeline, but the status is **not** changed (people resolve incidents) |

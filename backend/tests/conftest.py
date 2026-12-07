@@ -71,7 +71,7 @@ def make_pipeline_state(
     if source == "llm":
         meta.update(prompt_tokens=412, completion_tokens=230, total_tokens=642, llm_latency_ms=1840)
     jev = {"incident_category": category, "severity_score": severity_score, "escalation_noul": noul,
-           "category_confidence": category_confidence, "severity_confidence": severity_confidence,
+           "category_confidence": category_confidence, "severity_confidence": severity_confidence, "question_set_version": 0,
            "needs_review": bool(review_reasons), "review_reasons": list(review_reasons or [])}
     ai_event = {"llm": "ai.invoked", "fallback": "ai.fallback", "skipped": "ai.skipped"}[source]
     return {

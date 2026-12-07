@@ -30,6 +30,8 @@ import sys
 import os
 from unittest.mock import MagicMock, patch, PropertyMock
 
+import pytest
+
 
 # ---------------------------------------------------------------------------
 # Stub typesafe_sdk so jev_check.py can be imported without the real package.
@@ -119,6 +121,27 @@ class TestJevGate:
             pipeline = _reload_pipeline()
         return pipeline, jev_check_mod
 
+    @pytest.mark.parametrize("tier,run_ai", [("critical", True), ("standard", False), (None, False)])
+    def test_uncertain_low_risk_alert_gets_the_ai_only_on_a_critical_service(self, monkeypatch, tier, run_ai):
+        """The service map's tier reaches the triage rule, and routing follows
+        the verdict jev_gate stored."""
+        monkeypatch.delenv("AEGIS_REVIEW_AI", raising=False)
+        pipeline, jev_mod = self._load_modules(monkeypatch)
+        mock_client = MagicMock()
+        mock_client.system_one.return_value = _make_jev_response(category="unknown", severity_score=0.2, noul=0.1)
+        original = jev_mod.get_jev_client
+        jev_mod.get_jev_client = lambda: mock_client
+        try:
+            facts = {"tier": tier, "purpose": "Takes payments."} if tier else {}
+            result = pipeline.jev_gate(_base_state(service_facts=facts))
+        finally:
+            jev_mod.get_jev_client = original
+
+        jev = result["jev_results"]
+        assert jev["needs_review"] is True and jev["run_ai"] is run_ai
+        assert jev.get("service_tier") == tier
+        assert pipeline.route_after_jev({"jev_results": jev}) == ("llm_reason" if run_ai else "emit_response")
+
     def test_jev_gate_stores_all_three_fields(self, monkeypatch):
         """jev_gate must write incident_category (str), severity_score (int),
         and escalation_noul (float) into jev_results."""
@@ -185,9 +208,9 @@ class TestRouteAfterJev:
         return pipeline.route_after_jev
 
     def test_route_after_jev_emits_short_circuit(self, monkeypatch):
-        """severity_score=1 and escalation_noul=0.3 → short-circuit to emit_response."""
+        """severity_score=1 and escalation_noul=0.1 → short-circuit to emit_response."""
         route = self._get_route_fn(monkeypatch)
-        result = route({"jev_results": {"severity_score": 1, "escalation_noul": 0.3}})
+        result = route({"jev_results": {"severity_score": 1, "escalation_noul": 0.1}})
         assert result == "emit_response"
 
     def test_route_after_jev_emits_llm_reason_on_high_severity(self, monkeypatch):
@@ -533,15 +556,16 @@ class TestPipelineTrace:
         import engine.jev_check as jev_mod
 
         mock_client = MagicMock()
-        mock_client.system_one.return_value = _make_jev_response("network", 1.2, 0.3)
+        mock_client.system_one.return_value = _make_jev_response("network", 1.2, 0.1)
         with patch.object(jev_mod, "get_jev_client", return_value=mock_client):
             result = pipeline.jev_gate(_base_state(trace=[]))
         event = result["trace"][0]
         assert event["event_type"] == "triage.completed"
         assert event["payload"] == {
-            "incident_category": "network", "severity_score": 1, "escalation_noul": 0.3,
+            "incident_category": "network", "severity_score": 1, "escalation_noul": 0.1,
             "category_confidence": None, "severity_confidence": None,  # mock reports none
-            "decision": "severity 1 < 2 and escalation 0.30 < 0.5",
+            "question_set_version": 0,
+            "decision": "severity 1 < 2 and escalation 0.10 < 0.24",
         }
 
     def test_emit_response_marks_short_circuit_as_skipped(self, monkeypatch):
@@ -591,6 +615,31 @@ class TestExecutePipeline:
         assert state["final_response"]["llm_reasoning"] == "Root cause: X"
         assert state["final_response"]["severity"] == "Critical"
         groq.chat.completions.create.assert_called_once()
+
+    def test_jev_receives_service_facts(self, monkeypatch):
+        """Step A of docs/tailored-triage-design.md: Jev sees the service's dependencies."""
+        groq = MagicMock()
+        groq.chat.completions.create.return_value = _groq_completion(content="x")
+        pipeline = _pipeline_with_groq(monkeypatch, groq)
+        import engine.jev_check as jev_mod
+
+        jev_client = MagicMock()
+        jev_client.system_one.return_value = _make_jev_response("database", 3.0, 0.9)
+        neo4j = MagicMock()
+        neo4j.get_service_context.return_value = [{"id": "payment-db", "name": "payment-db", "kind": "external",
+                                                   "type": "database", "protocol": "TCP"}]
+        neo4j.get_service.return_value = {"id": "payment-service", "tier": "critical",
+                                          "purpose": "Card payments", "known_failure_modes": ["pool exhausted"]}
+        neo4j.get_blast_radius.return_value = []
+        with (
+            patch.object(jev_mod, "get_jev_client", return_value=jev_client),
+            patch("database.neo4j_client.get_neo4j_client", return_value=neo4j),
+        ):
+            state = pipeline.execute_pipeline("alert text", "payment-service")
+        sent = jev_client.system_one.call_args.kwargs["state"]["system"]
+        assert sent == {"tier": "critical", "purpose": "Card payments", "known_failure_modes": ["pool exhausted"],
+                        "depends_on": ["payment-db (external database)"], "name": "payment-service"}
+        assert state["jev_results"]["question_set_version"] == 0
 
     def test_short_circuit_path_state(self, monkeypatch):
         _, state, groq = self._run(monkeypatch, severity=0.2, noul=0.1)

@@ -1,0 +1,151 @@
+// The wording of the triage questions: field names, limits and differences.
+// The shape is fixed by the backend (backend/engine/question_sets.py); only
+// the text of each field can change.
+
+import type { QuestionSetSummary, QuestionSpec, WordingChange } from "./types";
+
+export const CATEGORY_IDS = ["infrastructure", "application", "database", "dependency", "security", "unknown"] as const;
+export const LEVEL_NAMES = ["Low", "Moderate", "High", "Critical"] as const;
+export const MAX_INSTRUCTIONS = 600;
+export const MAX_CRITERION = 300;
+export const MAX_RATIONALE = 1000;
+
+export interface FieldInfo {
+  /** Same names as the backend's differences and validation errors. */
+  field: string;
+  label: string;
+  limit: number;
+}
+
+export interface FieldGroup {
+  title: string;
+  description: string;
+  fields: FieldInfo[];
+}
+
+export const FIELD_GROUPS: FieldGroup[] = [
+  {
+    title: "Category",
+    description: "What kind of problem is it? The six categories are fixed; their descriptions can change.",
+    fields: [
+      { field: "incident_category.instructions", label: "Question", limit: MAX_INSTRUCTIONS },
+      ...CATEGORY_IDS.map((id) => ({
+        field: `incident_category.criteria.${id}`,
+        label: id[0].toUpperCase() + id.slice(1),
+        limit: MAX_CRITERION,
+      })),
+    ],
+  },
+  {
+    title: "Severity",
+    description: "How serious is it? Four levels, always Low to Critical.",
+    fields: [
+      { field: "severity.instructions", label: "Question", limit: MAX_INSTRUCTIONS },
+      ...LEVEL_NAMES.map((name, i) => ({ field: `severity.levels[${i}]`, label: name, limit: MAX_CRITERION })),
+    ],
+  },
+  {
+    title: "Escalation",
+    description: "Does it need people right now?",
+    fields: [{ field: "needs_escalation.instructions", label: "Question", limit: MAX_INSTRUCTIONS }],
+  },
+];
+
+export const ALL_FIELDS: FieldInfo[] = FIELD_GROUPS.flatMap((g) => g.fields);
+
+export function fieldLabel(field: string): string {
+  for (const group of FIELD_GROUPS) {
+    const found = group.fields.find((f) => f.field === field);
+    if (found) return `${group.title}: ${found.label}`;
+  }
+  return field;
+}
+
+/** One text per field. */
+export type Wording = Record<string, string>;
+
+export function toWording(spec: QuestionSpec): Wording {
+  const out: Wording = {
+    "incident_category.instructions": spec.incident_category.instructions,
+    "severity.instructions": spec.severity.instructions,
+    "needs_escalation.instructions": spec.needs_escalation.instructions,
+  };
+  for (const id of CATEGORY_IDS) out[`incident_category.criteria.${id}`] = spec.incident_category.criteria[id] ?? "";
+  LEVEL_NAMES.forEach((_, i) => {
+    out[`severity.levels[${i}]`] = spec.severity.levels[i] ?? "";
+  });
+  return out;
+}
+
+export function toSpec(wording: Wording): QuestionSpec {
+  const text = (field: string) => (wording[field] ?? "").trim();
+  return {
+    incident_category: {
+      instructions: text("incident_category.instructions"),
+      criteria: Object.fromEntries(CATEGORY_IDS.map((id) => [id, text(`incident_category.criteria.${id}`)])),
+    },
+    severity: {
+      instructions: text("severity.instructions"),
+      levels: LEVEL_NAMES.map((_, i) => text(`severity.levels[${i}]`)),
+    },
+    needs_escalation: { instructions: text("needs_escalation.instructions") },
+  };
+}
+
+export function wordingChanges(before: Wording, after: Wording): WordingChange[] {
+  return ALL_FIELDS.filter(({ field }) => (before[field] ?? "").trim() !== (after[field] ?? "").trim()).map(
+    ({ field }) => ({ field, before: before[field] ?? "", after: after[field] ?? "" }),
+  );
+}
+
+/** Checks that don't need the backend, which checks everything again when saving. */
+export function validateWording(wording: Wording): Record<string, string> {
+  const errors: Record<string, string> = {};
+  for (const { field, limit } of ALL_FIELDS) {
+    const value = (wording[field] ?? "").trim();
+    if (!value) errors[field] = "Write something here.";
+    else if (value.length > limit) errors[field] = `Keep this under ${limit} characters (now ${value.length}).`;
+  }
+  LEVEL_NAMES.forEach((name, i) => {
+    const field = `severity.levels[${i}]`;
+    if (!errors[field] && !wording[field].trim().toLowerCase().startsWith(name.toLowerCase())) {
+      errors[field] = `Start this level with "${name}".`;
+    }
+  });
+  return errors;
+}
+
+/** Splits backend errors ("severity.levels[2]: must ...") into per-field ones and the rest. */
+export function splitErrors(errors: string[]): { fields: Record<string, string>; other: string[] } {
+  const fields: Record<string, string> = {};
+  const other: string[] = [];
+  for (const error of errors) {
+    const info = ALL_FIELDS.find(({ field }) => error.startsWith(`${field}: `));
+    if (!info) {
+      other.push(error);
+      continue;
+    }
+    const text = error.slice(info.field.length + 2);
+    fields[info.field] = fields[info.field] ? `${fields[info.field]}; ${text}` : text;
+  }
+  return { fields, other };
+}
+
+export function versionLabel(version: number): string {
+  return version === 0 ? "Built-in (version 0)" : `Version ${version}`;
+}
+
+const STALE_AFTER_MS = 15 * 60_000; // same as the backend's CALIBRATION_STALE_AFTER
+
+/** A run that never finished (e.g. the backend restarted) counts as stopped after 15 minutes. */
+export function calibrationRunning(set: Pick<QuestionSetSummary, "calibration">, now: Date = new Date()): boolean {
+  const cal = set.calibration;
+  if (cal?.status !== "running" || !cal.started_at) return false;
+  return now.getTime() - new Date(cal.started_at).getTime() < STALE_AFTER_MS;
+}
+
+/** Did it pass the gate against the version that is active now? */
+export function gatePassed(set: Pick<QuestionSetSummary, "calibration">, activeVersion: number): boolean {
+  const cal = set.calibration;
+  return cal?.status === "completed" && !!cal.gate?.passed && cal.baseline_version === activeVersion;
+}

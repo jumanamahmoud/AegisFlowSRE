@@ -76,7 +76,7 @@ _INJECTION_PATTERNS = [
 ]
 
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]")
-_TAG_LIKE = re.compile(r"<\s*/?\s*(untrusted_alert|system|assistant|user|instructions?)\b[^>]*>", re.I)
+_TAG_LIKE = re.compile(r"<\s*/?\s*(untrusted_alert|untrusted_profile|system|assistant|user|instructions?)\b[^>]*>", re.I)
 
 
 @dataclass
@@ -131,15 +131,22 @@ def detect_injection(text: str) -> list[str]:
     return signals
 
 
-def neutralize(text: str) -> tuple[str, bool]:
+def neutralize(text: str, limit: int = MAX_ALERT_CHARS, what: str = "alert") -> tuple[str, bool]:
     text = unicodedata.normalize("NFKC", text)
     text = _CONTROL_CHARS.sub("", text)
     # Someone writing "</untrusted_alert>" must not be able to close our data block.
     text = _TAG_LIKE.sub(lambda m: m.group(0).replace("<", "‹").replace(">", "›"), text)
-    truncated = len(text) > MAX_ALERT_CHARS
+    truncated = len(text) > limit
     if truncated:
-        text = text[:MAX_ALERT_CHARS] + " …[alert truncated]"
+        text = text[:limit] + f" …[{what} truncated]"
     return text, truncated
+
+
+def sanitize_document(raw: str, limit: int) -> str:
+    """Like ``sanitize_alert`` for a longer document (e.g. Markdown notes):
+    sensitive values redacted, block tags neutralised, line breaks kept."""
+    text, _counts = redact(raw or "")
+    return neutralize(text, limit=limit, what="document")[0]
 
 
 def sanitize_alert(raw: str) -> SanitizedAlert:

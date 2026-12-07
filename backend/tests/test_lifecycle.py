@@ -15,17 +15,19 @@ from models.incident import (
     ALLOWED_TRANSITIONS,
     AuditEventType,
     IncidentStatus,
+    STATUS_TIMESTAMP_COLUMN,
     InvalidTransitionError,
     validate_transition,
 )
 
 S = IncidentStatus
 
+# open -> mitigating -> resolved -> closed, plus reopening a resolved incident.
+# "acknowledged" is legacy (merged into mitigating in Phase 5): old rows can
+# only move on to mitigating.
 EXPECTED_ALLOWED = {
-    (S.OPEN, S.ACKNOWLEDGED),
-    (S.OPEN, S.RESOLVED),
+    (S.OPEN, S.MITIGATING),
     (S.ACKNOWLEDGED, S.MITIGATING),
-    (S.ACKNOWLEDGED, S.RESOLVED),
     (S.MITIGATING, S.RESOLVED),
     (S.RESOLVED, S.CLOSED),
     (S.RESOLVED, S.OPEN),
@@ -61,7 +63,7 @@ def test_closed_is_terminal():
 
 
 def test_accepts_plain_strings():
-    validate_transition("open", "acknowledged")
+    validate_transition("open", "mitigating")
 
 
 def test_unknown_status_string_raises_value_error():
@@ -72,8 +74,24 @@ def test_unknown_status_string_raises_value_error():
 def test_error_message_lists_allowed_targets():
     with pytest.raises(InvalidTransitionError) as exc:
         validate_transition(S.OPEN, S.CLOSED)
-    assert "acknowledged" in str(exc.value) and "resolved" in str(exc.value)
+    assert "mitigating" in str(exc.value)
     assert exc.value.current is S.OPEN and exc.value.target is S.CLOSED
+
+
+def test_steps_cannot_be_skipped():
+    for target in (S.RESOLVED, S.CLOSED):
+        with pytest.raises(InvalidTransitionError):
+            validate_transition(S.OPEN, target)
+    with pytest.raises(InvalidTransitionError):
+        validate_transition(S.MITIGATING, S.CLOSED)
+
+
+def test_nothing_moves_into_legacy_acknowledged():
+    assert all(S.ACKNOWLEDGED not in targets for targets in ALLOWED_TRANSITIONS.values())
+
+
+def test_picking_up_an_incident_records_acknowledged_at():
+    assert STATUS_TIMESTAMP_COLUMN[S.MITIGATING] == "acknowledged_at"
 
 
 def test_audit_event_types_are_namespaced():

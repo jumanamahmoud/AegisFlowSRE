@@ -89,14 +89,14 @@ class TestIncidentStore:
 
     def test_change_status_stamps_time_once(self, store):
         inc = store.create_incident("svc", "alert")
-        updated = store.change_status(inc["id"], "acknowledged", actor="bob")
-        assert updated["status"] == "acknowledged"
+        updated = store.change_status(inc["id"], "mitigating", actor="bob")
+        assert updated["status"] == "mitigating"
         assert updated["acknowledged_at"]
 
     def test_invalid_transition_writes_nothing(self, store, fake_supabase):
         inc = store.create_incident("svc", "alert")
         with pytest.raises(InvalidTransitionError):
-            store.change_status(inc["id"], "mitigating", actor="bob")
+            store.change_status(inc["id"], "resolved", actor="bob")  # can't skip mitigating
         assert store.get_incident(inc["id"])["status"] == "open"
         assert len(fake_supabase.tables["audit_events"]) == 1
 
@@ -107,14 +107,14 @@ class TestIncidentStore:
 
         def stale_get(incident_id):
             row = real_get(incident_id)
-            # Another request acknowledges it after we read 'open'.
-            fake_supabase.tables["incidents"][0]["status"] = "acknowledged"
+            # Another request picks it up after we read 'open'.
+            fake_supabase.tables["incidents"][0]["status"] = "mitigating"
             return row
 
         store.get_incident = stale_get
         with pytest.raises(ConcurrentUpdateError):
-            store.change_status(inc["id"], "resolved", actor="bob")
-        assert fake_supabase.tables["incidents"][0]["status"] == "acknowledged"
+            store.change_status(inc["id"], "mitigating", actor="bob")
+        assert fake_supabase.tables["incidents"][0]["status"] == "mitigating"
         assert [e["event_type"] for e in fake_supabase.tables["audit_events"]] == ["incident.created"]
 
     def test_audit_events_are_append_only(self, store, fake_supabase):
@@ -173,6 +173,7 @@ class TestAnalyzeAndRecord:
             "completion_tokens": 230,
             "total_tokens": 642,
             "llm_latency_ms": 1840,
+            "question_set_version": 0,
             "category_confidence": 0.9,
             "severity_confidence": 0.85,
             "needs_review": False,
@@ -266,7 +267,7 @@ class TestAtomicStatusChange:
         inc = store.create_incident("svc", "alert")
         fake_supabase.fail_tables["audit_events"] = ConnectionError("network blip")
         with pytest.raises(ConnectionError):
-            store.change_status(inc["id"], "acknowledged", actor="bob")
+            store.change_status(inc["id"], "mitigating", actor="bob")
         fake_supabase.fail_tables.clear()
         row = store.get_incident(inc["id"])
         assert row["status"] == "open"
@@ -279,9 +280,9 @@ class TestAtomicStatusChange:
         real_rpc = fake_supabase.rpc
         monkeypatch.setattr(fake_supabase, "rpc",
                             lambda fn, params: calls.append((fn, params)) or real_rpc(fn, params))
-        store.change_status(inc["id"], "acknowledged", actor="bob", note="on it")
+        store.change_status(inc["id"], "mitigating", actor="bob", note="on it")
         assert calls == [("change_incident_status", {
-            "p_incident_id": inc["id"], "p_from": "open", "p_to": "acknowledged",
+            "p_incident_id": inc["id"], "p_from": "open", "p_to": "mitigating",
             "p_actor": "bob", "p_note": "on it",
         })]
 
@@ -293,7 +294,7 @@ class TestAtomicStatusChange:
 
         monkeypatch.setattr(fake_supabase, "rpc", missing)
         with pytest.raises(RuntimeError, match="atomic_status_change.sql"):
-            store.change_status(inc["id"], "acknowledged", actor="bob")
+            store.change_status(inc["id"], "mitigating", actor="bob")
 
     def test_parallel_changes_one_winner_one_event(self, store, fake_supabase):
         import threading
@@ -304,7 +305,7 @@ class TestAtomicStatusChange:
         def worker():
             barrier.wait()
             try:
-                store.change_status(inc["id"], "acknowledged", actor="racer")
+                store.change_status(inc["id"], "mitigating", actor="racer")
                 outcomes.append("ok")
             except (ConcurrentUpdateError, InvalidTransitionError):
                 outcomes.append("rejected")

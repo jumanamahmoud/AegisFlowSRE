@@ -151,6 +151,31 @@ class TestServiceMap:
         ev = env.db.tables["audit_events"][-1]
         assert ev["payload"]["changes"] == {"name": "Payments", "tier": "gold"}
 
+    def test_update_facts(self, env):
+        self._setup(env)
+        r = env.client.patch("/services/payment-service", json={
+            "tier": "critical", "purpose": "  Takes card payments. ", "known_failure_modes": ["pool exhausted"]})
+        assert r.status_code == 200
+        assert (r.json()["purpose"], r.json()["known_failure_modes"]) == ("Takes card payments.", ["pool exhausted"])
+        assert "service.updated" == env.audit()[-1]
+        # null / [] clear them
+        r = env.client.patch("/services/payment-service", json={"purpose": None, "known_failure_modes": []})
+        assert (r.json()["purpose"], r.json()["known_failure_modes"]) == (None, [])
+
+    @pytest.mark.parametrize("body", [
+        {"purpose": "x" * 501}, {"purpose": "   "}, {"known_failure_modes": ["x"] * 21},
+        {"known_failure_modes": ["x" * 201]}, {"known_failure_modes": [" "]},
+    ])
+    def test_update_facts_limits(self, env, body):
+        self._setup(env)
+        assert env.client.patch("/services/payment-service", json=body).status_code == 422
+
+    @pytest.mark.parametrize("who", [VIEWER, RESPONDER])
+    def test_only_admins_update_facts(self, env, who):
+        self._setup(env)
+        env.login(who)
+        assert env.client.patch("/services/payment-service", json={"purpose": "x"}).status_code == 403
+
     @pytest.mark.parametrize("body,code", [
         ({"id": "Bad Id", "name": "x"}, 422),
         ({"id": "-starts-with-dash", "name": "x"}, 422),
@@ -269,9 +294,12 @@ class TestReview:
         assert env.client.get("/incidents").status_code == 401
 
 
-def test_pipeline_flags_unknown_category_end_to_end(monkeypatch):
+@pytest.mark.parametrize("review_ai,ai_runs", [("all", True), ("critical", False)])
+def test_pipeline_flags_unknown_category_end_to_end(monkeypatch, review_ai, ai_runs):
     """Real pipeline (Jev, Groq and Neo4j mocked): an 'unknown' low-severity
-    alert is NOT skipped and asks for review (FR-14)."""
+    alert asks for review (FR-14). The AI joins only when AEGIS_REVIEW_AI
+    allows it (the mocked service map has no tier, so not with "critical")."""
+    monkeypatch.setenv("AEGIS_REVIEW_AI", review_ai)
     from unittest.mock import MagicMock, patch
 
     monkeypatch.setenv("GROQ_API_KEY", "test-key")
@@ -305,8 +333,9 @@ def test_pipeline_flags_unknown_category_end_to_end(monkeypatch):
         state = pipeline.execute_pipeline("Synthetic check WARN 0x3F", "payment-service")
 
     types = [e["event_type"] for e in state["trace"]]
-    assert types == ["alert.sanitized", "graph.enriched", "triage.completed", "triage.review_requested", "ai.invoked"]
+    last = "ai.invoked" if ai_runs else "ai.skipped"
+    assert types == ["alert.sanitized", "graph.enriched", "triage.completed", "triage.review_requested", last]
     assert state["final_response"]["needs_review"] is True
     assert state["final_response"]["review_reasons"] == ["category_unknown", "low_category_confidence"]
     assert state["jev_results"]["category_confidence"] == 0.38
-    groq.chat.completions.create.assert_called_once()
+    assert groq.chat.completions.create.call_count == (1 if ai_runs else 0)
