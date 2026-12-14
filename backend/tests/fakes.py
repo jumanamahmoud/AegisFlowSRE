@@ -85,6 +85,7 @@ _DEFAULTS = {
         "based_on_version": None, "drafted_by_model": None, "calibration": None, "created_at": _now(),
         "approved_by": None, "approved_at": None, "activated_by": None, "activated_at": None,
         "retired_at": None, "rejected_by": None, "rejected_at": None, "review_note": None,
+        "edited_by": None, "edited_at": None, "ai_questions": None, "calibration_history": [],
     },
 }
 
@@ -218,6 +219,16 @@ class _Query:
         self._filters.append((col, ("__in__", tuple(values))))
         return self
 
+    def or_(self, filters: str):
+        """Only what the stores use: "col.is.null" and "col.neq.value" terms."""
+        terms = []
+        for term in filters.split(","):
+            col, op, value = term.split(".", 2)
+            assert op in ("is", "neq") and (op != "is" or value == "null"), term
+            terms.append((col, op, value))
+        self._filters.append(("__or__", ("__or__", tuple(terms))))
+        return self
+
     def is_(self, col: str, value):
         assert value in ("null", None), "only IS NULL is supported"
         self._filters.append((col, ("__is_null__",)))
@@ -250,7 +261,11 @@ class _Query:
     # --- execution ---
     def _matches(self, row: dict) -> bool:
         for col, value in self._filters:
-            if isinstance(value, tuple) and value and value[0] == "__in__":
+            if isinstance(value, tuple) and value and value[0] == "__or__":
+                if not any(row.get(c) is None if op == "is" else (row.get(c) is not None and str(row.get(c)) != v)
+                           for c, op, v in value[1]):
+                    return False
+            elif isinstance(value, tuple) and value and value[0] == "__in__":
                 if row.get(col) not in value[1]:
                     return False
             elif isinstance(value, tuple) and value and value[0] == "__is_null__":

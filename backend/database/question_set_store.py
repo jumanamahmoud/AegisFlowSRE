@@ -36,6 +36,25 @@ class QuestionSetStateError(RuntimeError):
     """The version isn't in a state that allows this step."""
 
 
+#: What a past calibration run keeps: its verdict and why, not every answer.
+_RUN_KEYS = ("status", "started_at", "finished_at", "started_by", "baseline_version", "samples", "error",
+             "gate", "gate_notes", "category_changes", "failed_samples")
+
+
+def run_summary(cal: dict, ended_by: str) -> dict:
+    """A calibration run as kept in a version's history."""
+    out = {k: cal[k] for k in _RUN_KEYS if k in cal}
+    for side in ("candidate", "baseline"):
+        if cal.get(side):
+            out[side] = {"version": cal[side].get("version"), "metrics": cal[side].get("metrics")}
+    diag = cal.get("diagnostics") or {}
+    if diag:
+        out["diagnostics"] = {"failures": diag.get("failures") or [], "actions": diag.get("actions") or [],
+                              "alerts": diag.get("alerts") or []}
+    out["ended_by"] = ended_by
+    return out
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -124,6 +143,41 @@ class QuestionSetStore:
         raise QuestionSetStateError(
             f"version {version} is '{current['status']}'; this needs it to be {' or '.join(allowed_from)}"
         )
+
+    #: Versions a person may edit in place. An approved one goes back to draft;
+    #: active, retired and rejected ones are history (edit a copy instead).
+    EDITABLE = ("draft", "approved")
+
+    def edit(self, version: int, questions: dict, actor: str, *, rationale: str | None = None,
+             ai_questions: dict | None = None) -> dict:
+        """Replace a draft's wording by hand. Any calibration result and approval
+        belonged to the old wording, so both are cleared: calibrate again."""
+        changes = {
+            "questions": questions, "status": "draft", "calibration": None,
+            "approved_by": None, "approved_at": None,
+            "edited_by": actor, "edited_at": _now(),
+        }
+        if rationale is not None:
+            changes["rationale"] = rationale
+        if ai_questions is not None:
+            changes["ai_questions"] = ai_questions
+        return self._transition(version, self.EDITABLE, changes)
+
+    #: Earlier calibration runs kept per version (newest first).
+    MAX_HISTORY = 20
+
+    def archive_calibration(self, row: dict, ended_by: str) -> list[dict]:
+        """Keep the version's current calibration run in its history before it
+        is replaced: by a rerun (``ended_by="rerun"``, same wording) or by a
+        hand edit (``"edit"``, the wording changed after it). Returns the new
+        history. Needs migration 20261209020000_calibration_history.sql."""
+        cal = row.get("calibration") or {}
+        if cal.get("status") not in ("completed", "failed"):
+            return row.get("calibration_history") or []
+        history = [run_summary(cal, ended_by)] + list(row.get("calibration_history") or [])
+        history = history[: self.MAX_HISTORY]
+        self._sb.table("triage_question_sets").update({"calibration_history": history})             .eq("version", row["version"]).execute()
+        return history
 
     def set_calibration(self, version: int, calibration: dict) -> dict:
         rows = (self._sb.table("triage_question_sets").update({"calibration": calibration})

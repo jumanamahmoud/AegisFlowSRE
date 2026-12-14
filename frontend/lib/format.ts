@@ -199,25 +199,50 @@ export function timeAgo(iso: string | null | undefined, now: Date = new Date()):
   return `${days} d ago`;
 }
 
-/** What happened to a submitted alert, in one sentence. */
-export function dispositionMessage(disposition: Disposition, serviceId: string): string {
+/** What happened to a submitted alert or ticket, in one sentence. */
+export function dispositionMessage(disposition: Disposition, serviceId: string, noun: "alert" | "ticket" = "alert"): string {
+  const This = noun === "ticket" ? "This ticket" : "This alert";
+  const the = `the ${noun}`;
   switch (disposition) {
     case "created":
       return "A new incident was opened and the analysis has started.";
     case "deduplicated":
-      return "This alert repeats one that already has an open incident, so it was added to that incident.";
+      return `${This} repeats one that already has an open incident, so it was added to that incident.`;
     case "grouped":
-      return "This alert is related to a recent incident, so it was added to that incident.";
+      return `${This} is related to a recent incident, so it was added to that incident.`;
     case "suppressed":
-      return `${serviceId} is in a maintenance window, so the alert was recorded but no incident was opened.`;
+      return `${serviceId} is in a maintenance window, so ${the} was recorded but no incident was opened.`;
     case "resolved":
-      return "The alert was marked as recovered and noted on the incident.";
+      return `The ${noun} was marked as recovered and noted on the incident.`;
     case "ignored":
-      return "The alert was recorded for information only. No incident was opened.";
+      return `The ${noun} was recorded for information only. No incident was opened.`;
     default:
-      return "The alert was stored and will be processed shortly.";
+      return `The ${noun} was stored and will be processed shortly.`;
   }
 }
+
+/** Monitoring tools that send alerts, by their source id. */
+export const SOURCE_NAMES: Record<string, string> = {
+  alertmanager: "Alertmanager",
+  grafana: "Grafana",
+  datadog: "Datadog",
+  cloudwatch: "CloudWatch",
+};
+
+export function sourceName(source: string): string {
+  return SOURCE_NAMES[source] ?? humanize(source);
+}
+
+/** What an alert or ticket led to, for the Alerts & tickets table. */
+export const INTAKE_OUTCOMES: Record<Disposition, string> = {
+  received: "Being processed",
+  created: "Opened an incident",
+  deduplicated: "Added to an open incident (repeat)",
+  grouped: "Added to a related incident",
+  suppressed: "Recorded during maintenance",
+  resolved: "Marked recovered",
+  ignored: "Recorded only",
+};
 
 const EVENT_LABELS: Record<string, string> = {
   "incident.created": "Incident opened",

@@ -1,0 +1,15 @@
+{
+  "alertname": "AuthFailedLoginSpike",
+  "status": "firing",
+  "startsAt": "2026-12-08T05:40:00Z",
+  "labels": {
+    "service": "auth-service",
+    "env": "prod",
+    "severity": "high",
+    "team": "identity"
+  },
+  "annotations": {
+    "summary": "Failed logins are 35x normal (41,000 in 15m) from 62 IP addresses; successful logins from those IPs: 180",
+    "dashboard_url": "https://grafana.internal/d/auth-logins"
+  }
+}

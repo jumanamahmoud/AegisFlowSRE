@@ -104,6 +104,18 @@ class IncidentAnalyzeRequest(BaseModel):
     metadata: dict = {}
 
 
+class IntakeCountResponse(BaseModel):
+    """How many alerts (from tools) and tickets (from people) fed an incident."""
+    alerts: int = 0
+    tickets: int = 0
+
+
+class OriginCountsResponse(BaseModel):
+    """How many incidents a ticket opened, and how many alerts or the API did."""
+    alert: int
+    ticket: int
+
+
 class IncidentResponse(BaseModel):
     """Shape of an incident record returned from Supabase."""
 
@@ -137,6 +149,8 @@ class IncidentResponse(BaseModel):
     # Phase 6: a person corrected the triage (FR-44)
     triage_corrected_at: Optional[str] = None
     triage_corrected_by: Optional[str] = None
+    # Only with ?with_intake=true on the list
+    intake: Optional[IntakeCountResponse] = None
 
 
 Category = Literal["infrastructure", "application", "database", "dependency", "security", "unknown"]
@@ -299,6 +313,9 @@ def list_incidents(
                                        description='a user id, or "none" for unassigned'),
     opened_from: Optional[datetime] = Query(default=None, description="ISO time with timezone"),
     opened_to: Optional[datetime] = Query(default=None, description="ISO time with timezone"),
+    origin: Optional[Literal["ticket", "alert"]] = Query(
+        default=None, description="ticket: opened by a ticket a person filed; alert: by a monitoring alert or the API"),
+    with_intake: bool = Query(default=False, description="also count the alerts and tickets that fed each incident"),
     limit: int = Query(default=50, ge=1, le=200),
     store: IncidentStore = Depends(get_store),
     user: Principal = Depends(viewer),
@@ -316,9 +333,25 @@ def list_incidents(
         assigned_to=assigned_to,
         opened_from=opened_from.isoformat() if opened_from else None,
         opened_to=opened_to.isoformat() if opened_to else None,
+        origin=origin,
         limit=limit,
     )
-    return [_incident(r) for r in rows]
+    out = [_incident(r) for r in rows]
+    if with_intake:
+        counts = store.intake_counts([r["id"] for r in rows])
+        for inc in out:
+            inc.intake = IntakeCountResponse(**counts.get(inc.id, {}))
+    return out
+
+
+@router.get("/origins", response_model=OriginCountsResponse)
+def incident_origins(
+    store: IncidentStore = Depends(get_store),
+    user: Principal = Depends(viewer),
+) -> OriginCountsResponse:
+    """GET /incidents/origins — How many incidents tickets opened, and how many
+    alerts from tools (or the API) did."""
+    return OriginCountsResponse(**store.origin_counts())
 
 
 @router.get("/summary", response_model=StatusSummaryResponse)

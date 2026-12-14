@@ -393,6 +393,45 @@ class TestManualAndBrowse:
         assert env.client.get("/alerts/not-a-uuid").status_code == 404
         assert env.client.get("/alerts/00000000-0000-0000-0000-000000000123").status_code == 404
 
+    def test_tickets_with_their_incident_and_incidents_by_origin(self, env):
+        key = env.new_key()
+        env.post("alertmanager", sample_bytes("alertmanager"), key)
+        env.login(RESPONDER)
+        ticket = env.client.post("/alerts", json={"service_id": "search-service", "title": "Payments failing"}).json()
+        env.db.tables["incidents"].append({**env.db.tables["incidents"][0], "id": "00000000-0000-0000-0000-0000000000aa",
+                                           "source": None, "fingerprint": "api-made"})  # made through the API
+        env.login(VIEWER)
+        tickets = env.client.get("/alerts", params={"source": "manual", "with_incident": "true"}).json()
+        assert [t["title"] for t in tickets] == ["Payments failing"]
+        assert tickets[0]["incident"]["id"] == ticket["incident_id"] and tickets[0]["incident"]["status"] == "open"
+        assert "incident" not in env.client.get("/alerts").json()[0] or             env.client.get("/alerts").json()[0]["incident"] is None
+        by_ticket = env.client.get("/incidents/", params={"origin": "ticket"}).json()
+        assert [i["id"] for i in by_ticket] == [ticket["incident_id"]]
+        by_alert = env.client.get("/incidents/", params={"origin": "alert"}).json()
+        assert len(by_alert) == 2 and ticket["incident_id"] not in {i["id"] for i in by_alert}  # null source counts
+        assert env.client.get("/incidents/", params={"origin": "other"}).status_code == 422
+        assert [t["title"] for t in env.client.get("/alerts", params={"kind": "ticket"}).json()] == ["Payments failing"]
+        assert {a["source"] for a in env.client.get("/alerts", params={"kind": "alert"}).json()} == {"alertmanager"}
+        assert env.client.get("/alerts/counts").json() == {"alert": 1, "ticket": 1}
+        assert env.client.get("/alerts", params={"kind": "other"}).status_code == 422
+        assert env.client.get("/incidents/origins").json() == {"alert": 2, "ticket": 1}
+        env.login(RESPONDER)
+        env.client.post("/alerts", json={"service_id": "search-service", "title": "payments failing"})  # a repeat
+        env.login(VIEWER)
+        listed = {i["id"]: i for i in env.client.get("/incidents/", params={"with_intake": "true"}).json()}
+        assert listed[ticket["incident_id"]]["intake"] == {"alerts": 0, "tickets": 2}
+        assert listed["00000000-0000-0000-0000-0000000000aa"]["intake"] == {"alerts": 0, "tickets": 0}  # API-made
+        assert sum(i["intake"]["alerts"] for i in listed.values()) == 1
+        assert env.client.get("/incidents/").json()[0]["intake"] is None
+
+    def test_a_bare_alert_through_the_webhook(self, env):
+        key = env.new_key()
+        body = {"alertname": "CheckoutHttp5xxRateHigh", "status": "firing",
+                "labels": {"service": "checkout-api", "severity": "page"},
+                "annotations": {"summary": "checkout-api 5xx error rate is 8.4%"}}
+        resp = env.post("alertmanager", body, key)
+        assert resp.status_code == 202 and resp.json()["results"][0]["disposition"] == "created"
+
     def test_browsing_needs_login(self, env):
         env.login(None)
         assert env.client.get("/alerts").status_code == 401

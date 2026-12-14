@@ -160,11 +160,29 @@ def _require_dict(payload: Any, source: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
+def _single_alert(payload: dict) -> dict | None:
+    """A body that is one alert on its own (no "alerts" list), as many tools
+    and scripts send it: ``{"alertname": ..., "status": ..., "labels": {...},
+    "annotations": {...}}``. A top-level ``alertname`` joins the labels."""
+    if "alerts" in payload or not isinstance(payload.get("labels"), dict):
+        return None
+    item = dict(payload)
+    if payload.get("alertname") and "alertname" not in item["labels"]:
+        item["labels"] = {"alertname": payload["alertname"], **item["labels"]}
+    return item
+
+
+#: Annotation links, most useful first, when the tool sends no generatorURL.
+_LINK_ANNOTATIONS = ("runbook_url", "runbook", "dashboard_url", "dashboard", "panel_url")
+
+
 def _parse_alertmanager_like(payload: Any, source: str) -> list[NormalizedAlert]:
     payload = _require_dict(payload, source)
-    alerts = payload.get("alerts")
+    single = _single_alert(payload)
+    alerts = [single] if single else payload.get("alerts")
     if not isinstance(alerts, list) or not alerts:
-        raise PayloadError(f"{source} webhook body must contain a non-empty 'alerts' list")
+        raise PayloadError(f"{source} webhook body must contain a non-empty 'alerts' list, or be one alert "
+                           f"with 'labels'")
     common_labels = _labels(payload.get("commonLabels"))
     out = []
     for item in alerts:
@@ -200,7 +218,9 @@ def _parse_alertmanager_like(payload: Any, source: str) -> list[NormalizedAlert]
                 source_severity=labels.get("severity") or labels.get("priority") or None,
                 labels=labels,
                 starts_at=_timestamp(item.get("startsAt")),
-                url=_text(item.get("generatorURL") or item.get("panelURL") or payload.get("externalURL"), 2000)
+                url=_text(item.get("generatorURL") or item.get("panelURL")
+                          or next((annotations[k] for k in _LINK_ANNOTATIONS if annotations.get(k)), None)
+                          or payload.get("externalURL"), 2000)
                 or None,
                 raw=item,
             )

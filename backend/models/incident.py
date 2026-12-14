@@ -116,6 +116,7 @@ class AuditEventType(str, Enum):
     TRIAGE_PROFILE_UPLOADED = "triage.profile_uploaded"
     TRIAGE_PROFILE_IMPORTED = "triage.profile_imported"
     QUESTION_SET_DRAFTED = "triage.question_set_drafted"
+    QUESTION_SET_EDITED = "triage.question_set_edited"
     QUESTION_SET_CALIBRATED = "triage.question_set_calibrated"
     QUESTION_SET_APPROVED = "triage.question_set_approved"
     QUESTION_SET_ACTIVATED = "triage.question_set_activated"

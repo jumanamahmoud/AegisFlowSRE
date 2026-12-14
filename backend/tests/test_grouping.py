@@ -16,6 +16,7 @@ Service map used here (mirrors scripts/seed_graph.py):
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -75,8 +76,12 @@ def intake(db, graph):
     return make_intake(db, graph)
 
 
-def send(intake, service, title="something broke"):
-    return intake.receive([manual_alert(service, title)], ACTOR)[0]
+def send(intake, service, title="something broke", source="alertmanager"):
+    """A monitoring alert by default; ``source="manual"`` is one a person reported."""
+    alert = manual_alert(service, title)
+    if source != "manual":
+        alert = dataclasses.replace(alert, source=source)
+    return intake.receive([alert], ACTOR)[0]
 
 
 def events(db, incident_id, type_):
@@ -120,6 +125,44 @@ class TestDoneWhen:
         inc = db.tables["incidents"][0]
         assert inc["probable_cause"]["id"] == "payment-service"
         assert sorted(inc["grouped_services"]) == ["checkout-service", "order-service"]
+
+
+class TestPersonReported:
+    """A person's report names the service and the cause: it is never folded into
+    another service's incident (it was: a payment outage report landed in an
+    auth-service security incident because both use redis-cache)."""
+
+    def test_report_on_a_related_service_opens_its_own_incident(self, db, intake):
+        first = send(intake, "checkout-service", "checkout errors")
+        report = send(intake, "order-service", "orders failing", source="manual")
+        assert report.disposition == "created" and report.incident_id != first.incident_id
+        assert len(db.tables["incidents"]) == 2
+
+    def test_report_still_joins_an_incident_on_the_same_service(self, db, intake):
+        first = send(intake, "payment-service", "pool exhausted")
+        report = send(intake, "payment-service", "card payments failing", source="manual")
+        assert report.disposition == "grouped" and report.incident_id == first.incident_id
+
+    def test_report_grouped_elsewhere_before_the_rule_opens_its_own_incident_when_resent(self, db, intake, graph):
+        """Reports grouped into another service's incident under the old rule
+        aren't sent back there as repeats."""
+        first = send(intake, "checkout-service", "checkout errors")
+        old_rule = AlertIntake(IncidentStore(db), AlertStore(db), None, service_map=graph)
+        old_rule._find_group = lambda service_id, same_service_only=False: (  # what the old rule did
+            db.tables["incidents"][0], {"id": "payment-service", "hops_a": 1, "hops_b": 1})
+        grouped = send(old_rule, "order-service", "orders failing", source="manual")
+        assert grouped.disposition == "grouped" and grouped.incident_id == first.incident_id
+
+        again = send(intake, "order-service", "orders failing", source="manual")
+        assert again.disposition == "created" and again.incident_id != first.incident_id
+        # and from then on it's a repeat of its own incident
+        third = send(intake, "order-service", "orders failing", source="manual")
+        assert third.disposition == "deduplicated" and third.incident_id == again.incident_id
+
+    def test_monitoring_alerts_still_group_into_a_reported_incident(self, db, intake):
+        report = send(intake, "checkout-service", "checkout errors", source="manual")
+        alert = send(intake, "order-service", "orders failing")
+        assert alert.disposition == "grouped" and alert.incident_id == report.incident_id
 
 
 class TestRelations:

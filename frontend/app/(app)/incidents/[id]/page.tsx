@@ -80,7 +80,9 @@ function IncidentDetail() {
   const serviceId = incident?.service_id ?? "";
   const service = useQuery(`service:${serviceId}`, () => api.getService(serviceId), { enabled: !!serviceId });
 
-  const submitted = params.get("from") === "alert" ? (params.get("d") as Disposition | null) : null;
+  const from = params.get("from");
+  const submittedAs = from === "ticket" || from === "alert" ? from : null;
+  const submitted = submittedAs ? (params.get("d") as Disposition | null) : null;
 
   if (incidentQuery.loading) {
     return <p className="py-10 text-center text-sm text-muted-foreground" role="status">Loading incident…</p>;
@@ -107,8 +109,16 @@ function IncidentDetail() {
       <BackLink />
 
       {submitted ? (
-        <Alert tone="success" title="Alert received">
-          {dispositionMessage(submitted, incident.service_id)}
+        <Alert tone="success" title={submittedAs === "ticket" ? "Ticket filed" : "Alert received"}>
+          {dispositionMessage(submitted, incident.service_id, submittedAs ?? "alert")}
+          {submittedAs === "ticket" ? (
+            <>
+              {" "}
+              <Link href="/alerts?type=ticket" className="font-medium underline">
+                All tickets
+              </Link>
+            </>
+          ) : null}
         </Alert>
       ) : null}
 
@@ -180,9 +190,9 @@ function IncidentDetail() {
 
 function BackLink() {
   return (
-    <Link href="/incidents" className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
+    <Link href="/alerts" className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
       <ArrowLeft className="size-4" aria-hidden />
-      All incidents
+      Alerts &amp; tickets
     </Link>
   );
 }
@@ -353,6 +363,10 @@ function OwnershipCard({
   );
 }
 
+function TriageSaid({ value }: { value: string }) {
+  return <span className="block text-xs font-normal text-muted-foreground">set by a person · triage said {value}</span>;
+}
+
 function FactsCard({
   incident,
   analysis,
@@ -362,18 +376,41 @@ function FactsCard({
   analysis: Analysis | undefined;
   onChanged: () => void;
 }) {
+  // A person's correction replaces triage's answer on the incident; show what triage said too.
+  const corrected = !!incident.triage_corrected_at;
+  const catChanged =
+    corrected && !!analysis?.incident_category && analysis.incident_category !== incident.incident_category;
+  const sevChanged = corrected && !!analysis?.severity && analysis.severity !== incident.severity;
+  const asked = incident.review_reasons?.length ? incident.review_reasons.map(humanize).join(", ") : null;
+  const reviewNote = incident.needs_review
+    ? `Waiting${asked ? `: ${asked}` : ""}`
+    : asked && incident.reviewed_at
+      ? `Done by ${incident.reviewed_by ?? "a person"} (asked for: ${asked})`
+      : null;
   return (
     <Card>
       <CardHeader title="Triage" />
       <CardBody className="py-2">
         <dl className="divide-y">
-          <Fact label="Category">{incident.incident_category ? humanize(incident.incident_category) : "Pending"}</Fact>
-          <Fact label="Severity">{incident.severity ?? "Pending"}</Fact>
+          <Fact label="Category">
+            {incident.incident_category ? humanize(incident.incident_category) : "Pending"}
+            {catChanged ? <TriageSaid value={humanize(analysis!.incident_category!)} /> : null}
+          </Fact>
+          <Fact label="Severity">
+            {incident.severity ?? "Pending"}
+            {sevChanged ? <TriageSaid value={analysis!.severity!} /> : null}
+          </Fact>
+          {reviewNote ? <Fact label="Review">{reviewNote}</Fact> : null}
           {analysis ? (
             <>
               <Fact label="Chance it escalates">{percent(analysis.escalation_noul)}</Fact>
-              <Fact label="Category confidence">{percent(analysis.category_confidence)}</Fact>
-              <Fact label="Severity confidence">{percent(analysis.severity_confidence)}</Fact>
+              {/* The confidences are triage's, in its own answer, not in a person's correction. */}
+              <Fact label={catChanged ? "Triage's category confidence" : "Category confidence"}>
+                {percent(analysis.category_confidence)}
+              </Fact>
+              <Fact label={sevChanged ? "Triage's severity confidence" : "Severity confidence"}>
+                {percent(analysis.severity_confidence)}
+              </Fact>
               <Fact label="Triage questions">
                 {analysis.question_set_version === null || analysis.question_set_version === undefined ? (
                   "Not recorded"

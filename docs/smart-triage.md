@@ -54,6 +54,14 @@ A grouped alert does not start a second AI analysis.
 - If Neo4j can't be reached, the alert opens its own incident. Grouping never
   causes an alert to be lost.
 - Alerts with no known service (`unknown-service`) are never grouped.
+- Tickets people file (File a ticket, source `manual`) only join an
+  incident on the **same** service. The person chose the service and described
+  the cause, so their report isn't folded into another service's incident
+  through the service map. (A Critical payment-service outage report was once
+  grouped into an auth-service security incident because both use
+  `redis-cache`.) Monitoring alerts can still group into a reported incident.
+  A report that an earlier version grouped into another service's incident
+  isn't sent back there when it's resent: it opens its own incident.
 - Turn grouping off with `AEGIS_GROUPING=0`.
 
 **Known limit:** two related alerts that arrive at exactly the same moment

@@ -15,12 +15,14 @@ import {
   toProblem,
 } from "@/components/profile-review";
 import { ProblemAlert } from "@/components/question-sets";
+import { DraftOptions, ProfileVersions, TestAlertsPreview, versionsFor } from "@/components/triage-setup";
 import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { Alert, Field, Textarea } from "@/components/ui/field";
 import { useAuth } from "@/lib/auth";
 import { formatDateTime } from "@/lib/format";
-import type { ProfileDetail, ProfileInput, ProfileUploadResult } from "@/lib/types";
+import { versionLabel } from "@/lib/questions";
+import type { DraftResult, ProfileDetail, ProfileInput, ProfileUploadResult } from "@/lib/types";
 import { useQuery } from "@/lib/use-query";
 
 export default function EditProfilePage() {
@@ -35,16 +37,19 @@ function EditProfile() {
   const { id } = useParams<{ id: string }>();
   const { api } = useAuth();
   const profile = useQuery(`profile:${id}`, () => api.getProfile(id));
+  const sets = useQuery("question-sets", () => api.listQuestionSets());
+  const [drafted, setDrafted] = useState<DraftResult | null>(null);
   const data = profile.data;
+  const versions = versionsFor(sets.data?.versions, id);
 
   return (
     <div className="space-y-5">
       <Link
-        href="/triage/profiles"
+        href={`/triage/profiles?profile=${encodeURIComponent(id)}`}
         className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
       >
         <ArrowLeft className="size-4" aria-hidden />
-        All profiles
+        Triage setup
       </Link>
       {!data ? (
         profile.error ? (
@@ -59,10 +64,64 @@ function EditProfile() {
       ) : (
         <>
           <div>
-            <h1 className="text-2xl font-semibold tracking-tight">Edit {data.summary?.system ?? "profile"}</h1>
+            <h1 className="text-2xl font-semibold tracking-tight">{data.summary?.system ?? "System profile"}</h1>
             <p className="max-w-3xl text-sm text-muted-foreground">
-              Uploaded {formatDateTime(data.uploaded_at)} by {data.uploaded_by}. Saving makes a new profile; this one is
-              kept, because question sets may refer to it.
+              {data.filename} · uploaded {formatDateTime(data.uploaded_at)} by {data.uploaded_by}
+            </p>
+          </div>
+
+          <Card>
+            <CardHeader
+              title="Triage questions from this profile"
+              description="Drafts made from this profile. Each one is tested on this profile's test alerts before it can be used"
+            />
+            <CardBody className="space-y-4">
+              {versions.length ? (
+                <ProfileVersions versions={versions} highlight={drafted?.version} />
+              ) : sets.data ? (
+                <p className="text-sm text-muted-foreground">No drafts yet. Make one:</p>
+              ) : null}
+              {sets.data ? (
+                <DraftOptions
+                  profileId={data.id}
+                  activeVersion={sets.data.active_version}
+                  onDrafted={(d) => {
+                    setDrafted(d);
+                    void sets.refresh();
+                  }}
+                />
+              ) : null}
+              {drafted ? (
+                <Alert tone="success" title={`${versionLabel(drafted.version)} drafted`}>
+                  <Link href={`/triage/questions/${drafted.version}`} className="underline underline-offset-4">
+                    Review it
+                  </Link>
+                  , or{" "}
+                  <Link href={`/triage/questions/${drafted.version}/edit`} className="underline underline-offset-4">
+                    edit its wording
+                  </Link>
+                  , then calibrate it.
+                </Alert>
+              ) : null}
+            </CardBody>
+          </Card>
+
+          <section id="test-alerts">
+            <Card>
+              <CardHeader
+                title="Test alerts made from this profile"
+                description="What calibration rates a draft on. Labels come from fixed rules and your own samples, never from the AI"
+              />
+              <CardBody>
+                <TestAlertsPreview profileId={data.id} />
+              </CardBody>
+            </Card>
+          </section>
+
+          <div className="pt-2">
+            <h2 className="text-lg font-semibold">Edit this profile</h2>
+            <p className="max-w-3xl text-sm text-muted-foreground">
+              Saving makes a new profile; this one is kept, because question sets may refer to it.
             </p>
           </div>
           {typeof data.yaml !== "string" ? (
@@ -130,12 +189,12 @@ function Editor({ profile, yaml }: { profile: ProfileDetail; yaml: string }) {
   return (
     <>
       <Card>
-        <CardHeader title="1. Edit" description="Nothing is saved until you upload in step 2" />
+        <CardHeader title="Edit" description="Nothing is saved until you check and save your changes" />
         <CardBody className="space-y-4">
           <Field
             label="Profile (YAML)"
             htmlFor="profile-text"
-            hint="The service map only changes if you choose to replace it in step 2."
+            hint="The service map only changes if you choose to replace it when saving."
           >
             <Textarea
               id="profile-text"
@@ -178,7 +237,7 @@ function Editor({ profile, yaml }: { profile: ProfileDetail; yaml: string }) {
       {checked ? (
         <ProfileReview
           key={checked.result.sha256}
-          title="2. Review and upload"
+          title="Review and save"
           checked={checked}
           onProblem={setProblem}
           onUploaded={(result) => {
@@ -188,7 +247,23 @@ function Editor({ profile, yaml }: { profile: ProfileDetail; yaml: string }) {
           onBusy={setSaving}
         />
       ) : null}
-      {saved ? <ProfileSaved result={saved} /> : null}
+      {saved ? (
+        <ProfileSaved
+          result={saved}
+          next={
+            <>
+              Next:{" "}
+              <Link
+                href={`/triage/profiles?profile=${encodeURIComponent(saved.id)}#step-2`}
+                className="underline underline-offset-4"
+              >
+                draft triage questions from the new profile
+              </Link>
+              .
+            </>
+          }
+        />
+      ) : null}
     </>
   );
 }

@@ -8,7 +8,7 @@ for one example system. Scored against a different profile they skew the
 result: alerts on services the profile doesn't have get no service facts, the
 tailored category wording can't apply to them, and the alert count changes.
 
-``build_alert_set`` makes one set of alerts for a profile, from four sources:
+``build_alert_set`` makes one set of alerts for a profile, from five sources:
 
 * ``standard`` – the standard alerts that fit the profile (their service is in
   it and they name no system outside it). The rest are listed as excluded.
@@ -23,6 +23,14 @@ tailored category wording can't apply to them, and the alert count changes.
   from fixed, explained rules (``label_basis``), never from an AI. A failure
   mode whose wording doesn't show its category, or that the profile's own
   sample alerts already cover, is left out rather than labelled by a guess.
+* ``rubric``   – alerts on the boundaries between severity levels, made from
+  the profile's own services (its critical service, its background work, its
+  security control): an outage of a fifth of requests and one of 3%, a disk
+  filling up within minutes and a certificate expiring in weeks, a blip that
+  recovered and a planned restart, failing background jobs, a brute-force
+  attempt that is held off and a control that lets everything through. Their
+  labels come from ``engine.severity_rubric.RULES``, the same rules the
+  severity wording is built from, so the test asks what the wording says.
 * ``profile``  – the profile's ``sample_alerts``, labelled by its author.
 * ``override`` – explicit corrections by a person: change the label of an
   alert by id, leave an alert out, or add a new labelled alert.
@@ -44,9 +52,10 @@ from typing import Iterable
 
 from engine.question_sets import CATEGORY_IDS, service_like_ids
 from engine.service_facts import service_facts
+from engine.severity_rubric import RULES
 from engine.system_profile import ProfileService, SystemProfile
 
-SOURCES = ("standard", "derived", "profile", "override")
+SOURCES = ("standard", "derived", "rubric", "profile", "override")
 SEVERITY_NAMES = {0: "Low", 1: "Moderate", 2: "High", 3: "Critical"}
 
 #: Severity of a derived failure-mode or dependency alert, by service tier.
@@ -377,6 +386,75 @@ def derive_alerts(profile: SystemProfile) -> list[dict]:
     return out
 
 
+#: Words in a service's id, name or purpose that make it a security control.
+_PROTECTION = re.compile(r"\b(fraud\w*|auth|authentication|authn|authz|log-?in|sign-?in|sign in|identity|"
+                         r"access control|permissions?|credentials?|risk|security|tokens?)\b")
+
+
+def _protection_service(profile: SystemProfile) -> ProfileService | None:
+    """The service that keeps bad actors out (sign-in, fraud, access checks), if any; not a low-tier one."""
+    for svc in sorted(profile.services, key=lambda s: {"critical": 0, "standard": 1}.get(s.tier or "", 2)):
+        words = _norm(f"{svc.id} {svc.name or ''} {svc.purpose or ''}")
+        if svc.tier != "low" and _PROTECTION.search(words):
+            return svc
+    return None
+
+
+def _rubric(svc_id: str, n: int, text: str, category: str, rule: str) -> dict:
+    level, why = RULES[rule]
+    return {"id": f"gen-rubric-{n:02}", "service_id": svc_id, "alert": text, "expected_category": category,
+            "expected_severity": level, "source": "rubric", "rubric_rule": rule,
+            "label_basis": f"severity rubric '{rule}': {why} → {SEVERITY_NAMES[level]}"}
+
+
+def rubric_alerts(profile: SystemProfile) -> list[dict]:
+    """Alerts on the boundaries between severity levels, labelled by
+    ``engine.severity_rubric.RULES`` (no AI). Only the kinds of service the
+    profile has get alerts: a critical one (the core customer actions), a
+    low-tier one (background work), a standard one that depends on another
+    system, and a security control (``_PROTECTION``)."""
+    out: list[dict] = []
+
+    def add(svc_id: str, text: str, category: str, rule: str) -> None:
+        out.append(_rubric(svc_id, len(out) + 1, text, category, rule))
+
+    core = next((s for s in profile.services if s.tier == "critical"), None)
+    if core:
+        c = core.id
+        add(c, f"{c}: since the 14:05 deploy, 25% of requests fail with an unhandled exception in the new "
+               f"release; those customers can't finish what they were doing.", "application", "core-large")
+        add(c, f"{c}: since the 14:05 deploy, 3% of requests fail with an unhandled exception; the rest "
+               f"succeed.", "application", "core-partial")
+        add(c, f"{c}: disk on the primary host is 97% full and filling about 1% a minute; writes will start "
+               f"failing within minutes.", "infrastructure", "runs-out-minutes")
+        add(c, f"{c}: the TLS certificate expires in 12 days. Nothing is failing yet.", "infrastructure",
+            "later-harm")
+        add(c, f"{c}: error rate rose to 4% for 40 seconds after one pod was evicted from its node, then went "
+               f"back to normal on its own.", "infrastructure", "recovered-blip")
+        add(c, f"{c}: one host was restarted for planned maintenance, on schedule; error rate and latency "
+               f"are normal.", "infrastructure", "planned-event")
+    background = next((s for s in profile.services if s.tier == "low"), None)
+    if background:
+        add(background.id, f"{background.id}: background jobs failing with an exception since 09:00 and piling "
+                           f"up for retry. No customer-facing request is affected.", "application",
+            "background-failing")
+    for svc in profile.services:
+        if svc.tier == "standard" and svc.depends_on:
+            d = svc.depends_on[0]
+            is_db = d.kind == "external" and (d.type or "").lower() == "database"
+            add(svc.id, f"{svc.id}: error rate 2% against a usual 0.3%, mostly timeouts calling {d.target}; "
+                        f"most requests succeed.", "database" if is_db else "dependency", "errors-above-normal")
+            break
+    guard = _protection_service(profile)
+    if guard:
+        g = guard.id
+        add(g, f"{g}: brute-force attempts from a few IP ranges, thousands a minute; all of them are being "
+               f"blocked so far.", "security", "protection-attacked")
+        add(g, f"{g}: since 10:12 a bug in the new release makes it skip its checks and let every request "
+               f"through unchecked.", "application", "protection-off")
+    return out
+
+
 # ---------------------------------------------------------------------------
 # The whole set
 # ---------------------------------------------------------------------------
@@ -396,7 +474,8 @@ def _with_checks(alert: dict, profile: SystemProfile, kept: list[dict], excluded
 
 
 def build_alert_set(profile: SystemProfile, standard: Iterable[dict] = (), overrides: Iterable[dict] = (),
-                    *, include_standard: bool = True, include_derived: bool = True) -> dict:
+                    *, include_standard: bool = True, include_derived: bool = True,
+                    include_rubric: bool = True) -> dict:
     """Every test alert for ``profile``, with what was left out and why.
 
     ``overrides``: ``{"id": ..., "exclude": true}`` leaves an alert out;
@@ -411,6 +490,8 @@ def build_alert_set(profile: SystemProfile, standard: Iterable[dict] = (), overr
                                        profile) for s in standard]
     if include_derived:
         candidates += derive_alerts(profile)
+    if include_rubric:
+        candidates += rubric_alerts(profile)
     candidates += [{"id": f"profile-{i:02}", **s.model_dump(), "source": "profile"}
                    for i, s in enumerate(profile.sample_alerts, 1)]
 

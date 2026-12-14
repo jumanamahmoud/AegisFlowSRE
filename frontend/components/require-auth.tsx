@@ -13,7 +13,7 @@ export function RequireAuth({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (state.status === "signed_out") {
-      router.replace(`/login?next=${encodeURIComponent(pathname || "/incidents")}`);
+      router.replace(`/login?next=${encodeURIComponent(pathname || "/alerts")}`);
     }
   }, [state.status, router, pathname]);
 

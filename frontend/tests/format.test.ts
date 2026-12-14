@@ -255,11 +255,11 @@ describe("shortName", () => {
 describe("safeNext", () => {
   it.each([
     ["/incidents/abc", "/incidents/abc"],
-    [null, "/incidents"],
-    ["https://evil.example", "/incidents"],
-    ["//evil.example", "/incidents"],
-    ["/\\evil.example", "/incidents"],
-    ["/login", "/incidents"],
+    [null, "/alerts"],
+    ["https://evil.example", "/alerts"],
+    ["//evil.example", "/alerts"],
+    ["/\\evil.example", "/alerts"],
+    ["/login", "/alerts"],
   ])("%s -> %s", (next, expected) => {
     expect(safeNext(next)).toBe(expected);
   });

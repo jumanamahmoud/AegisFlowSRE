@@ -1,0 +1,16 @@
+{
+  "alertname": "PaymentAuthLatencyP99High",
+  "status": "firing",
+  "startsAt": "2026-12-08T05:20:00Z",
+  "labels": {
+    "service": "payment-service",
+    "env": "prod",
+    "severity": "warning",
+    "team": "payments"
+  },
+  "annotations": {
+    "summary": "payment-service p99 card authorisation latency is 2.9s (threshold > 1.5s for 10m)",
+    "description": "Payments still succeed, but slowly. Error rate is normal (0.3%).",
+    "runbook_url": "https://runbooks.internal/payment-latency"
+  }
+}

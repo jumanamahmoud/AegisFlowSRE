@@ -12,6 +12,7 @@ from engine.profile_alerts import (
     audit_alert,
     build_alert_set,
     derive_alerts,
+    rubric_alerts,
     profile_facts,
     samples_for_calibration,
 )
@@ -170,7 +171,8 @@ class TestBuildSet:
         assert all(any("not in this profile" in r for r in e["reasons"]) for e in excluded.values())
         left_out = {e["id"] for e in s["excluded"]}
         derived = [a for a in derive_alerts(dec3) if a["id"] not in left_out]
-        assert s["counts"] == {"standard": len(kept), "derived": len(derived), "profile": 9, "override": 0}
+        assert s["counts"] == {"standard": len(kept), "derived": len(derived), "rubric": len(rubric_alerts(dec3)),
+                               "profile": 9, "override": 0}
         profile_ids = {x.id for x in dec3.services}
         assert all(a["service_id"] in profile_ids for a in s["alerts"])
         assert set(s["services"]) == profile_ids  # every service is tested
@@ -210,7 +212,8 @@ class TestBuildSet:
         assert all(not audit_alert(a, dec3)[1] for a in quiet)
 
     def test_without_standard_or_derived(self, small):
-        s = build_alert_set(small, STANDARD, include_standard=False, include_derived=False)
+        s = build_alert_set(small, STANDARD, include_standard=False, include_derived=False,
+                            include_rubric=False)
         assert [a["id"] for a in s["alerts"]] == ["profile-01"] and s["excluded"] == []
 
     def test_profile_samples_are_checked_too(self):

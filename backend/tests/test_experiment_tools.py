@@ -203,7 +203,7 @@ class TestCategoryOnly:
 
     def test_unknown_scope(self):
         with pytest.raises(ValueError):
-            draft_question_set(PROFILE, BUILTIN, llm=FakeLlm("{}"), scope="severity")
+            draft_question_set(PROFILE, BUILTIN, llm=FakeLlm("{}"), scope="escalation")
 
     def test_api_passes_the_scope(self):
         from tests.test_triage_setup_api import Env
@@ -214,7 +214,7 @@ class TestCategoryOnly:
         assert r.status_code == 201
         drafted = next(e for e in env.sb.tables["audit_events"] if e["event_type"] == "triage.question_set_drafted")
         assert drafted["payload"]["scope"] == "category"
-        r = env.client.post("/triage/question-sets/draft", json={"profile_id": profile_id, "scope": "severity"})
+        r = env.client.post("/triage/question-sets/draft", json={"profile_id": profile_id, "scope": "escalation"})
         assert r.status_code == 422
 
 

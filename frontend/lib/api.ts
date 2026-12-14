@@ -2,6 +2,8 @@
 // person's access token; the backend checks it and the person's role.
 
 import type {
+  AlertRecord,
+  IntakeCounts,
   AlertOverride,
   AlertSourceName,
   ApiKey,
@@ -9,6 +11,7 @@ import type {
   Analysis,
   AuditEvent,
   Category,
+  DraftResult,
   Health,
   Incident,
   IncidentFilters,
@@ -23,6 +26,7 @@ import type {
   ProfileDetail,
   ProfileInput,
   ProfileRow,
+  ProfileTestAlerts,
   ProfileUploadResult,
   QuestionSetDetail,
   QuestionSetInput,
@@ -139,6 +143,8 @@ export class ApiClient {
     if (filters.assigned_to) query.set("assigned_to", filters.assigned_to);
     if (filters.opened_from) query.set("opened_from", filters.opened_from);
     if (filters.opened_to) query.set("opened_to", filters.opened_to);
+    if (filters.origin) query.set("origin", filters.origin);
+    if (filters.with_intake) query.set("with_intake", "true");
     if (filters.limit) query.set("limit", String(filters.limit));
     const qs = query.toString();
     return this.request<Incident[]>(`/incidents/${qs ? `?${qs}` : ""}`);
@@ -182,7 +188,14 @@ export class ApiClient {
   }
 
   /** Set the category and/or severity by hand (FR-44); also completes a pending review. */
-  correctTriage(id: string, change: { incident_category?: Category; severity?: Severity; note?: string }) {
+  correctTriage(
+    id: string,
+    change: {
+      incident_category?: Category;
+      severity?: Severity;
+      note?: string;
+    },
+  ) {
     const body: Record<string, unknown> = {};
     if (change.incident_category) body.incident_category = change.incident_category;
     if (change.severity) body.severity = change.severity;
@@ -290,6 +303,20 @@ export class ApiClient {
     return this.request<ProfileDetail>(`/triage/profiles/${encodeURIComponent(id)}`);
   }
 
+  /** The alerts a calibration tied to this profile would test on. */
+  getProfileTestAlerts(id: string) {
+    return this.request<ProfileTestAlerts>(`/triage/profiles/${encodeURIComponent(id)}/test-alerts`);
+  }
+
+  /** An AI draft from a profile: the AI rewords the category question; the
+   * severity levels are the standard rubric (scope "rubric", the default). */
+  draftQuestionSet(profileId: string) {
+    return this.request<DraftResult>("/triage/question-sets/draft", {
+      method: "POST",
+      body: JSON.stringify({ profile_id: profileId }),
+    });
+  }
+
   listQuestionSets() {
     return this.request<QuestionSetList>("/triage/question-sets");
   }
@@ -300,6 +327,17 @@ export class ApiClient {
 
   createQuestionSet(input: QuestionSetInput) {
     return this.request<QuestionSetSummary>("/triage/question-sets", { method: "POST", body: JSON.stringify(input) });
+  }
+
+  /**
+   * Change a draft's wording by hand. A calibration result or approval belonged to the
+   * old wording, so the backend clears them (listed in ``cleared``): calibrate again.
+   */
+  editQuestionSet(version: number, input: { questions: QuestionSetInput["questions"]; rationale?: string }) {
+    return this.request<QuestionSetSummary & { cleared: string[] }>(`/triage/question-sets/${version}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    });
   }
 
   /** ``body.alert_overrides``: leave out, relabel or add test alerts for this run. */
@@ -324,6 +362,16 @@ export class ApiClient {
       `/triage/question-sets/${version}/activate`,
       { method: "POST" },
     );
+  }
+
+  /** The alerts and tickets that fed one incident, newest first. */
+  listIncidentIntake(incidentId: string) {
+    return this.request<AlertRecord[]>(`/alerts?incident_id=${encodeURIComponent(incidentId)}&limit=100`);
+  }
+
+  /** How many incidents tickets opened, and how many alerts (or the API) did. */
+  incidentOrigins() {
+    return this.request<IntakeCounts>("/incidents/origins");
   }
 
   submitAlert(input: ManualAlertInput) {

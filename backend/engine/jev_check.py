@@ -255,11 +255,14 @@ def get_jev_client() -> TypeSafeClient:
     return TypeSafeClient(model=JEV_MODEL, retry=retry, timeout=timeout)
 
 
-def classify(alert: str, service_id: str, facts: dict | None = None, question_set=None) -> dict:
+def classify(alert: str, service_id: str, facts: dict | None = None, question_set=None,
+             fact_mode: str | None = None) -> dict:
     """System 1 triage of one (already sanitized) alert.
 
     ``facts``: what the service map knows about the service (tier, purpose,
-    dependencies, known failure modes), sent to Jev as part of ``system``.
+    dependencies, known failure modes). The part of it Jev gets, as part of
+    ``system``, depends on ``fact_mode`` (default: AEGIS_JEV_FACTS; see
+    engine.service_facts.facts_for_jev).
     ``question_set``: the wording to use; defaults to the active version
     (engine/question_sets.py), which is version 0 unless an admin activated
     a tailored one.
@@ -273,7 +276,9 @@ def classify(alert: str, service_id: str, facts: dict | None = None, question_se
 
     qs = question_set or active_question_set()
     questions = QUESTIONS if qs.builtin else build_questions(qs.spec)
-    system = {**(facts or {}), "name": service_id}
+    from engine.service_facts import facts_for_jev
+
+    system = {**(facts_for_jev(facts, fact_mode) or {}), "name": service_id}
 
     client = get_jev_client()
     try:

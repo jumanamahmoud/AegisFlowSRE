@@ -24,6 +24,10 @@ from models.incident import (
 )
 
 INCIDENTS = "incidents"
+#: Where an incident came from (``source`` filter): a ticket a person filed
+#: (alerts.source "manual"), or everything else (monitoring tools, the API).
+TICKET_SOURCE = "manual"
+INCIDENT_ORIGINS = ("ticket", "alert")
 ANALYSES = "incident_analyses"
 AUDIT_EVENTS = "audit_events"
 CHANGE_STATUS_FN = "change_incident_status"
@@ -231,9 +235,12 @@ class IncidentStore:
         assigned_to: str | None = None,
         opened_from: str | None = None,
         opened_to: str | None = None,
+        origin: str | None = None,
         limit: int = 50,
     ) -> list[dict]:
-        """Newest first. ``opened_from``/``opened_to`` are ISO timestamps
+        """Newest first. ``origin``: "ticket" (opened by a ticket a person
+        filed) or "alert" (by a monitoring alert or the API).
+        ``opened_from``/``opened_to`` are ISO timestamps
         (inclusive). ``severity="pending"`` lists incidents not triaged yet;
         ``assigned_to="none"`` lists unassigned ones."""
         q = self._sb.table(INCIDENTS).select("*")
@@ -251,7 +258,38 @@ class IncidentStore:
             q = q.gte("created_at", opened_from)
         if opened_to is not None:
             q = q.lte("created_at", opened_to)
+        if origin == "ticket":
+            q = q.eq("source", TICKET_SOURCE)
+        elif origin == "alert":
+            q = q.or_(f"source.is.null,source.neq.{TICKET_SOURCE}")
         return q.order("created_at", desc=True).limit(limit).execute().data
+
+    def origin_counts(self) -> dict[str, int]:
+        """How many incidents a ticket opened, and how many the rest did."""
+        rows = self._sb.table(INCIDENTS).select("source").execute().data
+        tickets = sum(1 for r in rows if r.get("source") == TICKET_SOURCE)
+        return {"alert": len(rows) - tickets, "ticket": tickets}
+
+    def intake_counts(self, incident_ids: list[str]) -> dict[str, dict[str, int]]:
+        """For each incident, how many alerts (from tools) and tickets (from
+        people) fed it, repeats included."""
+        ids = [i for i in dict.fromkeys(incident_ids) if _is_uuid(i)]
+        out = {i: {"alerts": 0, "tickets": 0} for i in ids}
+        if not ids:
+            return out
+        rows = self._sb.table("alerts").select("incident_id,source").in_("incident_id", ids).execute().data
+        for r in rows:
+            counts = out.get(r.get("incident_id"))
+            if counts is not None:
+                counts["tickets" if r.get("source") == TICKET_SOURCE else "alerts"] += 1
+        return out
+
+    def get_many(self, incident_ids: list[str]) -> list[dict]:
+        """The incidents with these ids (malformed ids are skipped)."""
+        ids = [i for i in dict.fromkeys(incident_ids) if _is_uuid(i)]
+        if not ids:
+            return []
+        return self._sb.table(INCIDENTS).select("*").in_("id", ids).execute().data
 
     def status_counts(self) -> dict[str, int]:
         """How many incidents are in each status (for the dashboard header)."""

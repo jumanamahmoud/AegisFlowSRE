@@ -111,7 +111,7 @@ export function IncidentSummary() {
 
   return (
     <Link
-      href="/incidents"
+      href="/alerts"
       className="inline-flex items-center gap-2 rounded-full border px-2.5 py-1 text-xs whitespace-nowrap hover:bg-muted"
       title={detail}
       aria-label={`${label}. ${detail}`}

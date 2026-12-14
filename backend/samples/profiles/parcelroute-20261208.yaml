@@ -1,0 +1,147 @@
+version: 1
+system:
+  name: ParcelRoute Last-Mile Delivery
+  description: Plans daily courier routes, dispatches parcels to drivers, shows recipients where their parcel
+    is, and prints shipping labels for the merchants who send with us.
+  business_hours: Mon-Sat 05:00-21:00 local time (route planning 05:00-07:00, carrier pickups 16:00-18:00)
+  worst_outcomes:
+  - Drivers can't get their routes or parcel lists in the morning, so the day's parcels aren't delivered
+  - Recipients and merchants can't see where parcels are and flood the support line
+  - Someone else gets into a driver's account and collects parcels in their name
+  - Merchants can't print labels before the afternoon carrier pickup
+services:
+- id: dispatch-service
+  name: Dispatch Service
+  tier: critical
+  purpose: Assigns the day's parcels to drivers and hands each driver their stop list in the courier app.
+  depends_on:
+  - target: route-planner
+    protocol: HTTP
+    type: api
+  - target: driver-auth
+    protocol: HTTP
+    type: api
+  - target: dispatch-db
+    kind: external
+    protocol: TCP
+    type: database
+  known_failure_modes:
+  - dispatch-db replication lag leaving drivers with stale stop lists
+  - stop-list push to the courier app failing after a release
+- id: tracking-api
+  name: Parcel Tracking API
+  tier: critical
+  purpose: Shows recipients and merchants the parcel's location, status and delivery window.
+  depends_on:
+  - target: tracking-db
+    kind: external
+    protocol: TCP
+    type: database
+  - target: scan-queue
+    kind: external
+    protocol: AMQP
+    type: queue
+  known_failure_modes:
+  - scan events stuck in scan-queue so statuses stop updating
+  - tracking page timing out under evening traffic
+- id: route-planner
+  name: Route Planner
+  tier: standard
+  purpose: Computes each driver's route and the arrival windows shown to recipients.
+  depends_on:
+  - target: maps-provider
+    kind: external
+    type: api
+  known_failure_modes:
+  - maps-provider rate limit errors during the morning planning run
+  - route optimisation job running past the 07:00 cut-off
+- id: driver-auth
+  name: Driver Sign-in
+  tier: standard
+  purpose: Signs drivers in to the courier app and checks which parcels each driver may collect.
+  depends_on:
+  - target: session-cache
+    kind: external
+    protocol: TCP
+    type: cache
+  known_failure_modes:
+  - session-cache evictions logging drivers out mid-shift
+  - credential stuffing against driver accounts
+- id: label-service
+  name: Label Service
+  tier: standard
+  purpose: Creates shipping labels and barcodes for merchants' parcels and books the carrier pickup.
+  depends_on:
+  - target: carrier-gateway
+    kind: external
+    type: api
+  known_failure_modes:
+  - carrier-gateway returning 502 when booking pickups
+  - barcode generation bug producing unreadable labels
+- id: billing-worker
+  name: Merchant Billing Worker
+  tier: low
+  purpose: Builds merchant invoices overnight and emails payment reminders.
+  depends_on:
+  - target: invoice-mailer
+    kind: external
+    type: api
+  known_failure_modes:
+  - nightly invoice job crashing on a malformed merchant record
+  - invoice-mailer rejecting messages over the daily quota
+- id: proof-uploader
+  name: Proof-of-Delivery Uploader
+  tier: low
+  purpose: Uploads delivery photos and signatures to storage after each drop-off.
+  depends_on:
+  - target: photo-store
+    kind: external
+    type: storage
+  known_failure_modes:
+  - photo-store upload timeouts leaving photos queued on drivers' phones
+escalation_hints:
+- Escalate at once when drivers can't load their stop lists during the morning dispatch window
+- Escalate when tracking-api or tracking-db fail for many recipients at the same time
+- Escalate any sign that someone else is using a driver's account
+- Billing and proof-of-delivery delays can wait for working hours
+sample_alerts:
+- service_id: dispatch-service
+  alert: 30% of drivers get an empty stop list in the courier app since 06:10; dispatch-service logs show a
+    NullPointerException in the stop-list builder
+  expected_category: application
+  expected_severity: 3
+- service_id: tracking-api
+  alert: tracking-db primary refusing new connections; tracking-api returns HTTP 500 on most status lookups
+  expected_category: database
+  expected_severity: 3
+- service_id: dispatch-service
+  alert: Some drivers report the app showing yesterday's stops; dispatch-db replica lag at 9 minutes
+  expected_category: database
+  expected_severity: 2
+- service_id: driver-auth
+  alert: Hundreds of sign-in attempts on driver accounts from one IP range using leaked passwords; 4 accounts
+    signed in successfully from abroad
+  expected_category: security
+  expected_severity: 3
+- service_id: route-planner
+  alert: maps-provider answering HTTP 429 for 15 minutes during the morning planning run; routes are being
+    planned with straight-line estimates
+  expected_category: dependency
+  expected_severity: 1
+- service_id: label-service
+  alert: Label PDFs failing for about 1 in 8 merchants since the 13:00 release with a template rendering
+    exception
+  expected_category: application
+  expected_severity: 2
+- service_id: billing-worker
+  alert: invoice-mailer rejecting reminder emails over the daily quota; 600 reminders waiting for tomorrow
+  expected_category: dependency
+  expected_severity: 1
+- service_id: proof-uploader
+  alert: proof-uploader pod restarted once after an out-of-memory kill and is uploading again; no photos lost
+  expected_category: infrastructure
+  expected_severity: 0
+- service_id: tracking-api
+  alert: Tracking numbers look a bit odd today according to a merchant, no details yet
+  expected_category: unknown
+  expected_severity: 1
