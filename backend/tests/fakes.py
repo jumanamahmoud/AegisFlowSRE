@@ -353,7 +353,15 @@ class FakeSupabase:
         }
         # Stand-in for auth.users, reachable only via the Auth admin API.
         self.auth_users: list[dict] = []
-        self.auth = SimpleNamespace(admin=SimpleNamespace(list_users=self._list_users))
+        self.auth = SimpleNamespace(admin=SimpleNamespace(
+            list_users=self._list_users, invite_user_by_email=self._invite_user_by_email,
+            generate_link=self._generate_link, update_user_by_id=self._update_user_by_id,
+            delete_user=self._delete_user),
+            reset_password_for_email=self._reset_password_for_email)
+        #: Set to an exception to make the invitation email fail (Supabase's
+        #: own mailer refuses most addresses and is rate-limited).
+        self.mail_error: Exception | None = None
+        self.sent_invites: list[dict] = []
         self.fail_tables: dict[str, Exception] = {}
         self._lock = threading.Lock()
         self._audit_ids = itertools.count(1)
@@ -362,6 +370,49 @@ class FakeSupabase:
         page, per_page = page or 1, per_page or 50
         chunk = self.auth_users[(page - 1) * per_page: page * per_page]
         return [SimpleNamespace(**u) for u in chunk]
+
+    # --- Auth admin API stand-ins (FR-55) ---------------------------------
+    def _auth_user(self, email: str) -> dict:
+        """The existing auth user, or a new one; a new one gets the viewer
+        role row, like the on_auth_user_created trigger."""
+        for u in self.auth_users:
+            if u["email"] == email:
+                return u
+        u = {"id": str(uuid.uuid4()), "email": email, "invited_at": "2026-12-14T00:00:00+00:00",
+             "email_confirmed_at": None, "last_sign_in_at": None, "banned_until": None}
+        self.auth_users.append(u)
+        self.tables["user_roles"].append({"user_id": u["id"], "role": "viewer", "updated_by": "system:signup",
+                                          "updated_at": "2026-12-14T00:00:00+00:00"})
+        return u
+
+    def _invite_user_by_email(self, email: str, options: dict | None = None):
+        if self.mail_error is not None:
+            raise self.mail_error
+        if any(u["email"] == email and u["email_confirmed_at"] for u in self.auth_users):
+            raise RuntimeError("A user with this email address has already been registered")  # like Supabase
+        u = self._auth_user(email)
+        self.sent_invites.append({"email": email, **(options or {})})
+        return SimpleNamespace(user=SimpleNamespace(**u))
+
+    def _reset_password_for_email(self, email: str, options: dict | None = None) -> None:
+        if self.mail_error is not None:
+            raise self.mail_error
+        self.sent_invites.append({"email": email, "kind": "recovery", **(options or {})})
+
+    def _generate_link(self, params: dict):
+        u = self._auth_user(params["email"])
+        link = f"https://example.supabase.co/auth/v1/verify?token=t-{uuid.uuid4().hex[:8]}&type={params['type']}"
+        return SimpleNamespace(user=SimpleNamespace(**u), properties=SimpleNamespace(action_link=link))
+
+    def _update_user_by_id(self, uid: str, attributes: dict):
+        u = next(u for u in self.auth_users if u["id"] == uid)
+        if "ban_duration" in attributes:
+            u["banned_until"] = None if attributes["ban_duration"] == "none" else "2126-01-01T00:00:00+00:00"
+        return SimpleNamespace(user=SimpleNamespace(**u))
+
+    def _delete_user(self, uid: str, should_soft_delete: bool = False) -> None:
+        self.auth_users = [u for u in self.auth_users if u["id"] != uid]
+        self.tables["user_roles"] = [r for r in self.tables["user_roles"] if r["user_id"] != uid]
 
     def table(self, name: str) -> _Query:
         return _Query(self, name)

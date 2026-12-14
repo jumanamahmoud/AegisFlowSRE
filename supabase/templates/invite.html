@@ -1,0 +1,21 @@
+<!-- AegisFlow invitation email (FR-55).
+     Paste into Supabase -> Authentication -> Emails -> Templates -> "Invite user".
+     Subject: You're invited to AegisFlow
+     {{ .ConfirmationURL }} is the one-time link; it opens the dashboard's /welcome page. -->
+<div style="font-family: Arial, Helvetica, sans-serif; max-width: 480px; margin: 0 auto; color: #1f2937;">
+  <h2 style="font-size: 20px; margin-bottom: 8px;">You're invited to AegisFlow</h2>
+  <p style="font-size: 14px; line-height: 1.5;">
+    An administrator has added you to AegisFlow, the incident response dashboard.
+    Choose your password to get started.
+  </p>
+  <p style="margin: 24px 0;">
+    <a href="{{ .ConfirmationURL }}"
+       style="background: #111827; color: #ffffff; padding: 10px 18px; border-radius: 6px; text-decoration: none; font-size: 14px;">
+      Set your password
+    </a>
+  </p>
+  <p style="font-size: 12px; color: #6b7280; line-height: 1.5;">
+    The link works once and expires after 24 hours. If it has expired, ask your administrator for a new invitation.
+    If you weren't expecting this, you can ignore this email.
+  </p>
+</div>

@@ -68,6 +68,8 @@ export interface Person {
   user_id: string;
   email: string | null;
   role: "responder" | "admin";
+  /** Optional name set when the person was invited (FR-55). */
+  display_name?: string | null;
 }
 
 export interface StatusSummary {
@@ -604,12 +606,44 @@ export interface MaintenanceWindowInput {
   reason?: string;
 }
 
+/** "invited": hasn't accepted yet; "switched_off": can't sign in (FR-55). */
+export type AccountStatus = "invited" | "active" | "switched_off";
+
 export interface UserAccount {
   user_id: string;
   email: string | null;
   role: Role;
   updated_at: string | null;
   updated_by: string | null;
+  display_name?: string | null;
+  status?: AccountStatus;
+  invited_at?: string | null;
+  invited_by?: string | null;
+  /** When the person chose a password from the invitation. */
+  accepted_at?: string | null;
+  /** Invited, and the link was opened, but no password chosen yet. */
+  link_opened?: boolean;
+  last_sign_in_at?: string | null;
+  disabled_at?: string | null;
+  disabled_by?: string | null;
+}
+
+export type InviteDelivery = "email" | "link";
+
+export interface InviteInput {
+  email: string;
+  role: Role;
+  display_name?: string;
+  delivery: InviteDelivery;
+}
+
+export interface InviteResult {
+  user: UserAccount;
+  delivered_by: InviteDelivery;
+  /** One-time set-password link, only when delivered_by is "link". Shown once. */
+  link: string | null;
+  /** Why the email wasn't sent, when it was asked for and failed. */
+  email_error: string | null;
 }
 
 export const ALERT_SOURCES = ["alertmanager", "grafana", "datadog", "cloudwatch"] as const;

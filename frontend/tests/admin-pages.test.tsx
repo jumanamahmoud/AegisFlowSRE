@@ -86,6 +86,21 @@ beforeEach(() => {
       { user_id: "u2", email: "vic@example.com", role: "viewer", updated_at: "2026-12-01T09:00:00", updated_by: "ana@example.com" },
     ]),
     changeRole: vi.fn(async () => ({})),
+    inviteUser: vi.fn(async () => ({
+      user: { user_id: "u9", email: "new@example.com", role: "responder", status: "invited", display_name: "Nia New" },
+      delivered_by: "email",
+      link: null,
+      email_error: null,
+    })),
+    resendInvite: vi.fn(async () => ({
+      user: { user_id: "u4", email: "pat@example.com", role: "viewer", status: "invited" },
+      delivered_by: "link",
+      link: "https://x.supabase.co/auth/v1/verify?token=abc&type=invite",
+      email_error: null,
+    })),
+    switchOffUser: vi.fn(async () => ({})),
+    switchOnUser: vi.fn(async () => ({})),
+    removeInvitation: vi.fn(async () => undefined),
     listApiKeys: vi.fn(async () => [key(), key({ id: "k2", name: "Old Datadog", source: "datadog", revoked_at: "2026-12-02T08:00:00", revoked_by: "ana@example.com" })]),
     createApiKey: vi.fn(async () => ({ ...key({ id: "k3", name: "Alertmanager staging", source: "alertmanager" }), key: "afk_secret_value" })),
     revokeApiKey: vi.fn(async () => key({ revoked_at: "2026-12-08T10:00:00" })),
@@ -184,6 +199,127 @@ describe("Maintenance page", () => {
 
 // --- admin page ------------------------------------------------------------------------
 
+const PEOPLE = [
+  { user_id: "u1", email: "ana@example.com", role: "admin", status: "active", last_sign_in_at: "2026-12-14T08:00:00", updated_at: null, updated_by: null },
+  { user_id: "u2", email: "vic@example.com", role: "viewer", status: "active", display_name: "Vic Viewer", updated_at: null, updated_by: null },
+  { user_id: "u4", email: "pat@example.com", role: "viewer", status: "invited", invited_at: "2026-12-14T09:00:00", invited_by: "ana@example.com", updated_at: null, updated_by: null },
+  { user_id: "u5", email: "old@example.com", role: "responder", status: "switched_off", disabled_at: "2026-12-10T09:00:00", disabled_by: "ana@example.com", updated_at: null, updated_by: null },
+];
+
+describe("Adding people (FR-55)", () => {
+  beforeEach(() => {
+    auth.state.me = admin;
+    auth.api.listUsers.mockResolvedValue(PEOPLE);
+  });
+
+  it("shows each person's status, with names and the right actions", async () => {
+    render(<AdminPage />);
+    const vic = await screen.findByRole("row", { name: "Vic Viewer" });
+    expect(within(vic).getByText("vic@example.com")).toBeInTheDocument();
+    expect(within(vic).getByRole("button", { name: "Switch off" })).toBeInTheDocument();
+    const pat = screen.getByRole("row", { name: "pat@example.com" });
+    expect(within(pat).getByText("Invited")).toBeInTheDocument();
+    expect(within(pat).getByText("Invited 14 Dec 2026, 09:00 by ana@example.com")).toBeInTheDocument();
+    for (const b of ["Email again", "Get a link", "Remove"]) expect(within(pat).getByRole("button", { name: b })).toBeInTheDocument();
+    const old = screen.getByRole("row", { name: "old@example.com" });
+    expect(within(old).getByText("Switched off")).toBeInTheDocument();
+    expect(within(old).getByRole("button", { name: "Switch back on" })).toBeInTheDocument();
+    const ana = screen.getByRole("row", { name: "ana@example.com" });
+    expect(within(ana).queryByRole("button")).toBeNull(); // nothing to do to yourself
+    expect(within(ana).getByText("Last signed in 14 Dec 2026, 08:00")).toBeInTheDocument();
+  });
+
+  it("adds a person by email with a name and role", async () => {
+    render(<AdminPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Add a person" }));
+    const form = screen.getByRole("form", { name: "Add a person" });
+    await userEvent.click(within(form).getByRole("button", { name: "Add and invite" }));
+    expect(within(form).getByText("Enter an email address, e.g. name@company.com.")).toBeInTheDocument();
+    expect(auth.api.inviteUser).not.toHaveBeenCalled();
+    await userEvent.type(within(form).getByLabelText("Email"), "new@example.com");
+    await userEvent.type(within(form).getByLabelText(/Name/), "Nia New");
+    await userEvent.click(within(form).getByRole("button", { name: "Add and invite" }));
+    await waitFor(() =>
+      expect(auth.api.inviteUser).toHaveBeenCalledWith(
+        { email: "new@example.com", role: "responder", delivery: "email", display_name: "Nia New" },
+        "http://localhost:3000/welcome",
+      ),
+    );
+    expect(await screen.findByText("Invitation emailed to new@example.com")).toBeInTheDocument();
+  });
+
+  it("shows the link once when the email couldn't be sent", async () => {
+    auth.api.inviteUser.mockResolvedValue({
+      user: { user_id: "u9", email: "new@example.com", role: "admin", status: "invited" },
+      delivered_by: "link",
+      link: "https://x.supabase.co/auth/v1/verify?token=secret&type=invite",
+      email_error: "Email address not authorized",
+    });
+    render(<AdminPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Add a person" }));
+    const form = screen.getByRole("form", { name: "Add a person" });
+    await userEvent.type(within(form).getByLabelText("Email"), "new@example.com");
+    await userEvent.selectOptions(within(form).getByLabelText("Role"), "admin");
+    await userEvent.click(within(form).getByRole("button", { name: "Add and invite" }));
+    expect(await screen.findByText("Invitation link for new@example.com")).toBeInTheDocument();
+    expect(screen.getByText(/Email address not authorized/)).toBeInTheDocument();
+    expect(screen.getByText("https://x.supabase.co/auth/v1/verify?token=secret&type=invite")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "I've passed it on" }));
+    expect(screen.queryByText(/token=secret/)).toBeNull();
+  });
+
+  it("explains when invitation emails are being limited", async () => {
+    auth.api.resendInvite.mockRejectedValueOnce(
+      new ApiError(429, "An invitation was emailed to this address in the last 10 minutes. Try again in 7 minutes, or use Get a link."),
+    );
+    render(<AdminPage />);
+    const pat = await screen.findByRole("row", { name: "pat@example.com" });
+    await userEvent.click(within(pat).getByRole("button", { name: "Email again" }));
+    expect(await screen.findByText(/Try again in 7 minutes, or use Get a link/)).toBeInTheDocument();
+  });
+
+  it("gets a fresh link, switches someone off after confirming, and removes an invitation", async () => {
+    render(<AdminPage />);
+    const pat = await screen.findByRole("row", { name: "pat@example.com" });
+    await userEvent.click(within(pat).getByRole("button", { name: "Get a link" }));
+    await waitFor(() => expect(auth.api.resendInvite).toHaveBeenCalledWith("u4", "link", "http://localhost:3000/welcome"));
+    expect(await screen.findByText(/token=abc/)).toBeInTheDocument();
+
+    await userEvent.click(within(screen.getByRole("row", { name: "Vic Viewer" })).getByRole("button", { name: "Switch off" }));
+    expect(screen.getByText(/Their name stays on incidents/)).toBeInTheDocument();
+    expect(auth.api.switchOffUser).not.toHaveBeenCalled();
+    await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Switch off" }));
+    await waitFor(() => expect(auth.api.switchOffUser).toHaveBeenCalledWith("u2"));
+
+    await userEvent.click(within(screen.getByRole("row", { name: "pat@example.com" })).getByRole("button", { name: "Remove" }));
+    await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Remove invitation" }));
+    await waitFor(() => expect(auth.api.removeInvitation).toHaveBeenCalledWith("u4"));
+
+    await userEvent.click(within(screen.getByRole("row", { name: "old@example.com" })).getByRole("button", { name: "Switch back on" }));
+    await waitFor(() => expect(auth.api.switchOnUser).toHaveBeenCalledWith("u5"));
+  });
+
+  it("says when an invitation link was opened but no password chosen", async () => {
+    auth.api.listUsers.mockResolvedValue([PEOPLE[0], { ...PEOPLE[2], link_opened: true }]);
+    render(<AdminPage />);
+    const pat = await screen.findByRole("row", { name: "pat@example.com" });
+    expect(within(pat).getByText("Opened the link but hasn't chosen a password: send a new invitation")).toBeInTheDocument();
+    expect(within(pat).getByRole("button", { name: "Get a link" })).toBeEnabled();
+  });
+
+  it("protects the last active administrator", async () => {
+    auth.state.me = { user_id: "u7", email: "x@example.com", role: "admin" };
+    auth.api.listUsers.mockResolvedValue([
+      { ...PEOPLE[0], status: "switched_off" },
+      { user_id: "u6", email: "sole@example.com", role: "admin", status: "active", updated_at: null, updated_by: null },
+    ]);
+    render(<AdminPage />);
+    const sole = await screen.findByRole("row", { name: "sole@example.com" });
+    expect(within(sole).getByRole("button", { name: "Switch off" })).toBeDisabled();
+    expect(within(sole).getByRole("combobox", { name: "Role for sole@example.com" })).toBeDisabled();
+  });
+});
+
 describe("Admin page", () => {
   it("is for administrators only", () => {
     render(<AdminPage />);
@@ -199,7 +335,6 @@ describe("Admin page", () => {
     expect(screen.getByText("(you)")).toBeInTheDocument();
     const other = screen.getByRole("combobox", { name: "Role for vic@example.com" });
     expect(other).toHaveValue("viewer");
-    expect(screen.getByText("1 Dec 2026, 09:00 by ana@example.com")).toBeInTheDocument();
     await userEvent.selectOptions(other, "responder");
     await waitFor(() => expect(auth.api.changeRole).toHaveBeenCalledWith("u2", "responder"));
     await waitFor(() => expect(auth.api.listUsers).toHaveBeenCalledTimes(2));

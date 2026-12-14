@@ -17,6 +17,9 @@ import type {
   IncidentFilters,
   IncidentStatus,
   IntakeResult,
+  InviteDelivery,
+  InviteInput,
+  InviteResult,
   MaintenanceWindow,
   MaintenanceWindowInput,
   ManualAlertInput,
@@ -247,6 +250,38 @@ export class ApiClient {
 
   listUsers() {
     return this.request<UserAccount[]>("/admin/users");
+  }
+
+  /** The signed-in person has chosen their password from an invitation (FR-55). */
+  acceptInvitation() {
+    return this.request<void>("/auth/welcome", { method: "POST" });
+  }
+
+  /** Add a person (FR-55). The invitation's link opens the dashboard's /welcome page. */
+  inviteUser(input: InviteInput, redirectTo: string) {
+    return this.request<InviteResult>("/admin/users", {
+      method: "POST",
+      body: JSON.stringify({ ...input, redirect_to: redirectTo }),
+    });
+  }
+
+  resendInvite(userId: string, delivery: InviteDelivery, redirectTo: string) {
+    return this.request<InviteResult>(`/admin/users/${encodeURIComponent(userId)}/invite`, {
+      method: "POST",
+      body: JSON.stringify({ delivery, redirect_to: redirectTo }),
+    });
+  }
+
+  switchOffUser(userId: string) {
+    return this.request<UserAccount>(`/admin/users/${encodeURIComponent(userId)}/disable`, { method: "POST" });
+  }
+
+  switchOnUser(userId: string) {
+    return this.request<UserAccount>(`/admin/users/${encodeURIComponent(userId)}/enable`, { method: "POST" });
+  }
+
+  removeInvitation(userId: string) {
+    return this.request<void>(`/admin/users/${encodeURIComponent(userId)}`, { method: "DELETE" });
   }
 
   changeRole(userId: string, role: Role) {

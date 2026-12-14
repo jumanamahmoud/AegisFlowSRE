@@ -75,7 +75,9 @@ export function AssigneeControl({
         ) : null}
         {people.map((p) => (
           <option key={p.user_id} value={p.user_id}>
-            {p.user_id === me.user_id ? `${shortName(p.email)} (me)` : shortName(p.email)}
+            {p.user_id === me.user_id
+              ? `${p.display_name || shortName(p.email)} (me)`
+              : p.display_name || shortName(p.email)}
           </option>
         ))}
       </select>

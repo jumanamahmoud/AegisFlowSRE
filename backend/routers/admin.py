@@ -4,23 +4,35 @@ backend/routers/admin.py
 Accounts and roles (FR-32).
 
 GET  /auth/me                      — who am I, and what role do I have (any signed-in user)
-GET  /admin/users                  — every account with its role (admin)
-PUT  /admin/users/{user_id}/role   — change someone's role (admin, audited)
+POST /auth/welcome                 — I've chosen my password: my invitation is accepted (any signed-in user)
+GET    /admin/users                  — every account with its role and status (admin)
+POST   /admin/users                  — add a person: invite them by email or link (admin, audited, FR-55)
+POST   /admin/users/{user_id}/invite — send a fresh invitation (admin, audited, rate-limited by email)
+POST   /admin/users/{user_id}/disable, /enable — switch an account off or back on (admin, audited)
+DELETE /admin/users/{user_id}        — remove an invitation nobody accepted (admin, audited)
+PUT    /admin/users/{user_id}/role   — change someone's role (admin, audited)
 POST /admin/api-keys               — create a monitoring-tool key, shown once (admin, audited)
 GET  /admin/api-keys               — list keys, never the secret itself (admin)
 POST /admin/api-keys/{id}/revoke   — revoke a key immediately (admin, audited)
 
-Accounts themselves are created through Supabase Auth (sign-up, or
-Dashboard → Authentication → Add user). New accounts start as ``viewer``.
+Accounts are Supabase Auth users. An administrator adds one here (or in the
+Supabase console, where it starts as ``viewer``). The invitation is emailed
+by Supabase when its email service accepts it; otherwise, or on request, a
+one-time link is returned to the administrator to pass on. The link is never
+stored or logged. Nobody can switch off, remove or demote themselves, or the
+last active administrator.
 """
 
 from __future__ import annotations
 
 import logging
 import uuid
+import math
+from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
+from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, Field
 from supabase import Client
 
@@ -44,12 +56,26 @@ class MeResponse(BaseModel):
     role: Role
 
 
+AccountStatus = Literal["invited", "active", "switched_off"]
+
+
 class UserRoleResponse(BaseModel):
     user_id: str
     email: Optional[str] = None
     role: Role
     updated_at: Optional[str] = None
     updated_by: Optional[str] = None
+    display_name: Optional[str] = None
+    status: AccountStatus = "active"
+    invited_at: Optional[str] = None
+    invited_by: Optional[str] = None
+    #: When the person chose a password from the invitation.
+    accepted_at: Optional[str] = None
+    #: Invited, and the link was opened, but no password chosen yet.
+    link_opened: bool = False
+    last_sign_in_at: Optional[str] = None
+    disabled_at: Optional[str] = None
+    disabled_by: Optional[str] = None
 
 
 class RoleChangeRequest(BaseModel):
@@ -61,31 +87,91 @@ def who_am_i(user: Principal = Depends(get_current_user)) -> MeResponse:
     return MeResponse(user_id=user.user_id, email=user.email, role=user.role)
 
 
-def _emails_by_id(sb: Client) -> dict[str, str | None]:
-    """Emails live in auth.users, reachable only through the Auth admin API."""
-    emails: dict[str, str | None] = {}
+@auth_router.post("/welcome", status_code=status.HTTP_204_NO_CONTENT, response_model=None)
+def accept_invitation(
+    sb: Client = Depends(get_supabase),
+    user: Principal = Depends(get_current_user),
+) -> Response:
+    """Called by /welcome once the person has chosen a password: their
+    invitation is now accepted. Repeating it, or calling it without an open
+    invitation, changes nothing."""
+    rows = sb.table("user_roles").select("invited_at, accepted_at").eq("user_id", user.user_id).execute().data
+    if rows and rows[0].get("invited_at") and not rows[0].get("accepted_at"):
+        sb.table("user_roles").update({"accepted_at": _now()}).eq("user_id", user.user_id).execute()
+        IncidentStore(sb).append_event(None, AuditEventType.USER_JOINED, {"user_id": user.user_id,
+                                                                         "email": user.email}, actor=user.actor)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+def _auth_users(sb: Client) -> dict[str, object]:
+    """Every auth user by id. Emails and sign-in times live in auth.users,
+    reachable only through the Auth admin API."""
+    out: dict[str, object] = {}
     page = 1
     while True:
         users = sb.auth.admin.list_users(page=page, per_page=200)
         for u in users:
-            emails[str(u.id)] = getattr(u, "email", None)
+            out[str(u.id)] = u
         if len(users) < 200:
-            return emails
+            return out
         page += 1
+
+
+def _emails_by_id(sb: Client) -> dict[str, str | None]:
+    return {i: getattr(u, "email", None) for i, u in _auth_users(sb).items()}
+
+
+def _iso(value) -> str | None:
+    if value is None:
+        return None
+    return value.isoformat() if isinstance(value, datetime) else str(value)
+
+
+def _confirmed(auth_user) -> bool:
+    return bool(getattr(auth_user, "email_confirmed_at", None) or getattr(auth_user, "confirmed_at", None))
+
+
+def _account_status(row: dict, auth_user) -> str:
+    """switched_off beats everything. An invited account stays "invited"
+    until its person chooses a password on /welcome (``accepted_at``):
+    opening the link confirms the email and signs them in, but leaves them
+    with no password, so it doesn't count. Accounts made outside invitations
+    (the Supabase console) are active."""
+    if row.get("disabled_at"):
+        return "switched_off"
+    if row.get("invited_at") and not row.get("accepted_at"):
+        return "invited"
+    return "active"
+
+
+def _user_response(row: dict, auth_user) -> UserRoleResponse:
+    status_ = _account_status(row, auth_user)
+    return UserRoleResponse(
+        **{k: row.get(k) for k in ("user_id", "role", "updated_at", "updated_by", "display_name",
+                                   "invited_at", "invited_by", "accepted_at", "disabled_at", "disabled_by")},
+        email=getattr(auth_user, "email", None),
+        status=status_,
+        link_opened=status_ == "invited" and _confirmed(auth_user),
+        last_sign_in_at=_iso(getattr(auth_user, "last_sign_in_at", None)),
+    )
 
 
 def assignable_people(sb: Client) -> list[dict]:
     """Responders and admins: the people an incident can be assigned to (FR-16)."""
-    rows = sb.table("user_roles").select("user_id, role").in_("role", ["responder", "admin"]).execute().data
+    rows = (sb.table("user_roles").select("user_id, role, display_name, disabled_at")
+            .in_("role", ["responder", "admin"]).execute().data)
     emails = _emails_by_id(sb)
-    people = [{"user_id": r["user_id"], "email": emails.get(r["user_id"]), "role": r["role"]} for r in rows]
-    return sorted(people, key=lambda p: ((p["email"] or "").lower(), p["user_id"]))
+    people = [{"user_id": r["user_id"], "email": emails.get(r["user_id"]), "role": r["role"],
+               "display_name": r.get("display_name")}
+              for r in rows if not r.get("disabled_at")]  # a switched-off person can't take incidents
+    return sorted(people, key=lambda p: ((p["display_name"] or p["email"] or "").lower(), p["user_id"]))
 
 
 class PersonResponse(BaseModel):
     user_id: str
     email: Optional[str] = None
     role: Literal["responder", "admin"]
+    display_name: Optional[str] = None
 
 
 @people_router.get("", response_model=list[PersonResponse])
@@ -104,11 +190,9 @@ def list_users(
     admin: Principal = Depends(require_role(Role.ADMIN)),
 ) -> list[UserRoleResponse]:
     rows = sb.table("user_roles").select("*").execute().data
-    emails = _emails_by_id(sb)
-    return [
-        UserRoleResponse(email=emails.get(r["user_id"]), **r)
-        for r in sorted(rows, key=lambda r: (emails.get(r["user_id"]) or "", r["user_id"]))
-    ]
+    users = _auth_users(sb)
+    out = [_user_response(r, users.get(r["user_id"])) for r in rows]
+    return sorted(out, key=lambda u: ((u.email or "").lower(), u.user_id))
 
 
 @admin_router.put("/users/{user_id}/role", response_model=UserRoleResponse)
@@ -132,6 +216,8 @@ def change_user_role(
     if not current:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
     previous = current[0]["role"]
+    if previous == Role.ADMIN.value and payload.role != Role.ADMIN:
+        _keep_an_admin(sb, user_id, "demote")
 
     updated = (
         sb.table("user_roles")
@@ -148,7 +234,309 @@ def change_user_role(
         actor=admin.actor,
     )
     logger.info("role changed", extra={"target_user": user_id, "from": previous, "to": payload.role.value})
-    return UserRoleResponse(**updated)
+    return _user_response(updated, _auth_users(sb).get(user_id))
+
+
+# ---------------------------------------------------------------------------
+# Adding people and switching accounts off (FR-55)
+# ---------------------------------------------------------------------------
+
+#: Supabase bans have no "forever"; 100 years is the usual stand-in.
+_BAN_FOREVER = "876000h"
+_WELCOME_PATH = "/welcome"
+
+
+class InviteRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    role: Role = Role.RESPONDER
+    display_name: Optional[str] = Field(default=None, max_length=80)
+    #: The dashboard's set-password page, e.g. http://localhost:3000/welcome.
+    #: Supabase only follows it when it's in the project's redirect URLs.
+    redirect_to: str = Field(min_length=1, max_length=500)
+    #: "email": let Supabase email it, and fall back to a link if that fails;
+    #: "link": don't email, return the link to pass on.
+    delivery: Literal["email", "link"] = "email"
+
+
+class ResendRequest(BaseModel):
+    redirect_to: str = Field(min_length=1, max_length=500)
+    delivery: Literal["email", "link"] = "email"
+
+
+class InviteResponse(BaseModel):
+    user: UserRoleResponse
+    #: How the invitation went out: "email" (Supabase sent it) or "link".
+    delivered_by: Literal["email", "link"]
+    #: The one-time link, only when delivered_by is "link". Shown once, never stored.
+    link: Optional[str] = None
+    #: Why the email wasn't sent, when it was asked for and failed.
+    email_error: Optional[str] = None
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _check_redirect(url: str) -> str:
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc or parsed.path.rstrip("/") != _WELCOME_PATH:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            detail=f"redirect_to must be the dashboard's {_WELCOME_PATH} page")
+    return url
+
+
+def _role_row(sb: Client, user_id: str) -> dict:
+    try:
+        uuid.UUID(user_id)
+    except ValueError:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    rows = sb.table("user_roles").select("*").eq("user_id", user_id).execute().data
+    if not rows:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    return rows[0]
+
+
+def _not_self(user_id: str, admin: Principal, what: str) -> None:
+    if user_id == admin.user_id:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=f"You cannot {what} your own account; "
+                                                             "ask another administrator")
+
+
+def _keep_an_admin(sb: Client, user_id: str, what: str) -> None:
+    """Refuse to leave the system with no active administrator."""
+    admins = sb.table("user_roles").select("user_id, disabled_at").eq("role", Role.ADMIN.value).execute().data
+    others = [a for a in admins if a["user_id"] != user_id and not a.get("disabled_at")]
+    if not others:
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            detail=f"You cannot {what} the last active administrator; make someone else an "
+                                   "administrator first")
+
+
+def _send_invite(sb: Client, email: str, display_name: str | None, redirect_to: str,
+                 delivery: str, opened: bool = False) -> tuple[str, str, str | None, str | None]:
+    """Create (or re-invite) the auth user and deliver the invitation.
+    Returns ``(user_id, delivered_by, link, email_error)``.
+
+    ``opened``: the person already opened an earlier link (Supabase confirmed
+    their email) but chose no password. Supabase won't invite a confirmed
+    address again, so a *link* for them is a "choose your password" (recovery)
+    link, which opens the same /welcome page. (An *email* for them goes
+    through ``_reinvite_opened`` instead, so they get the real invitation.)"""
+    data = {"display_name": display_name} if display_name else {}
+    kind = "recovery" if opened else "invite"
+    email_error = None
+    if delivery == "email":
+        try:
+            res = sb.auth.admin.invite_user_by_email(email, {"redirect_to": redirect_to, "data": data})
+            return str(res.user.id), "email", None, None
+        except Exception as exc:  # Supabase's own mailer refuses many addresses and is rate-limited
+            email_error = str(exc)[:200] or type(exc).__name__
+            logger.warning("invitation email not sent; falling back to a link", extra={"reason": email_error})
+    options = {"redirect_to": redirect_to} if opened else {"redirect_to": redirect_to, "data": data}
+    res = sb.auth.admin.generate_link({"type": kind, "email": email, "options": options})
+    return str(res.user.id), "link", res.properties.action_link, email_error
+
+
+@admin_router.post("/users", response_model=InviteResponse, status_code=status.HTTP_201_CREATED)
+def invite_user(
+    payload: InviteRequest,
+    sb: Client = Depends(get_supabase),
+    roles: RoleLookup = Depends(get_role_lookup),
+    admin: Principal = Depends(require_role(Role.ADMIN)),
+) -> InviteResponse:
+    email = payload.email.strip().lower()
+    name = (payload.display_name or "").strip() or None
+    redirect_to = _check_redirect(payload.redirect_to)
+    if any((getattr(u, "email", None) or "").lower() == email for u in _auth_users(sb).values()):
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            detail="Someone with this email already has an account; find them in the list")
+    if payload.delivery == "email":
+        _check_invite_email_limit(sb, email)  # e.g. invited, removed and added again
+    user_id, delivered_by, link, email_error = _send_invite(sb, email, name, redirect_to, payload.delivery)
+    changes = {"role": payload.role.value, "display_name": name, "invited_at": _now(),
+               "invited_by": admin.actor, "updated_by": admin.actor}
+    # The sign-up trigger normally made the viewer row already; make sure it exists either way.
+    if sb.table("user_roles").select("user_id").eq("user_id", user_id).execute().data:
+        row = sb.table("user_roles").update(changes).eq("user_id", user_id).execute().data[0]
+    else:
+        row = sb.table("user_roles").insert({"user_id": user_id, **changes}).execute().data[0]
+    roles.invalidate(user_id)
+    IncidentStore(sb).append_event(None, AuditEventType.USER_INVITED,
+                                   {"user_id": user_id, "email": email, "role": payload.role.value,
+                                    "display_name": name, "delivered_by": delivered_by}, actor=admin.actor)
+    logger.info("person invited", extra={"target_user": user_id, "delivered_by": delivered_by})
+    auth_user = _auth_users(sb).get(user_id)
+    return InviteResponse(user=_user_response(row, auth_user), delivered_by=delivered_by, link=link,
+                          email_error=email_error)
+
+
+# Invitation emails to one address: at most one every INVITE_EMAIL_COOLDOWN, and
+# INVITE_EMAILS_PER_DAY in any 24 hours (the first invitation counts). Links
+# ("Get a link") send nothing, so they aren't limited.
+INVITE_EMAIL_COOLDOWN = timedelta(minutes=10)
+INVITE_EMAILS_PER_DAY = 5
+
+
+def _parse_time(value: str) -> datetime:
+    parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _invite_emails_since(sb: Client, email: str, since: datetime) -> list[datetime]:
+    """When invitation emails went to ``email`` since ``since``, oldest first
+    (from the audit trail, so it survives restarts and re-created accounts)."""
+    sent = []
+    for kind in (AuditEventType.USER_INVITED, AuditEventType.USER_INVITE_RESENT):
+        rows = sb.table("audit_events").select("payload, occurred_at").eq("event_type", kind.value) \
+            .gte("occurred_at", since.isoformat()).execute().data or []
+        sent += [_parse_time(r["occurred_at"]) for r in rows
+                 if str((r.get("payload") or {}).get("email") or "").lower() == email
+                 and (r.get("payload") or {}).get("delivered_by") == "email"]
+    return sorted(sent)
+
+
+def _check_invite_email_limit(sb: Client, email: str) -> None:
+    now = datetime.now(timezone.utc)
+    sent = _invite_emails_since(sb, email.lower(), now - timedelta(hours=24))
+    if sent and now - sent[-1] < INVITE_EMAIL_COOLDOWN:
+        wait = math.ceil((INVITE_EMAIL_COOLDOWN - (now - sent[-1])).total_seconds() / 60)
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS,
+                            detail=f"An invitation was emailed to this address in the last "
+                                   f"{int(INVITE_EMAIL_COOLDOWN.total_seconds() // 60)} minutes. "
+                                   f"Try again in {wait} minute{'s' if wait != 1 else ''}, or use Get a link.")
+    if len(sent) >= INVITE_EMAILS_PER_DAY:
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS,
+                            detail=f"This address has had {INVITE_EMAILS_PER_DAY} invitation emails in the last "
+                                   f"24 hours. Use Get a link instead, or try again tomorrow.")
+
+
+def _reinvite_opened(sb: Client, roles: RoleLookup, row: dict, auth_user, redirect_to: str,
+                     admin: Principal) -> tuple[dict, str, str | None, str | None]:
+    """Email the original invitation again to someone who opened an earlier
+    link but chose no password. Supabase won't invite an address it has
+    confirmed, so the half-used account (no password, nothing of its own) is
+    replaced by a fresh invitation with the same role and name; incidents
+    assigned to the old account move to the new one."""
+    old_id = row["user_id"]
+    assigned = [r["id"] for r in sb.table("incidents").select("id").eq("assigned_to", old_id).execute().data or []]
+    sb.auth.admin.delete_user(old_id)  # its role row goes with it (on delete cascade)
+    sb.table("user_roles").delete().eq("user_id", old_id).execute()  # no-op on Postgres; keeps fakes honest
+    roles.invalidate(old_id)
+    new_id, delivered_by, link, email_error = _send_invite(sb, auth_user.email, row.get("display_name"),
+                                                           redirect_to, "email")
+    changes = {"role": row["role"], "display_name": row.get("display_name"), "invited_at": _now(),
+               "invited_by": admin.actor, "updated_by": admin.actor}
+    if sb.table("user_roles").select("user_id").eq("user_id", new_id).execute().data:
+        new_row = sb.table("user_roles").update(changes).eq("user_id", new_id).execute().data[0]
+    else:
+        new_row = sb.table("user_roles").insert({"user_id": new_id, **changes}).execute().data[0]
+    for incident_id in assigned:
+        sb.table("incidents").update({"assigned_to": new_id}).eq("id", incident_id).execute()
+    roles.invalidate(new_id)
+    return new_row, delivered_by, link, email_error
+
+
+@admin_router.post("/users/{user_id}/invite", response_model=InviteResponse)
+def resend_invite(
+    user_id: str,
+    payload: ResendRequest,
+    sb: Client = Depends(get_supabase),
+    roles: RoleLookup = Depends(get_role_lookup),
+    admin: Principal = Depends(require_role(Role.ADMIN)),
+) -> InviteResponse:
+    row = _role_row(sb, user_id)
+    auth_user = _auth_users(sb).get(user_id)
+    if auth_user is None or _account_status(row, auth_user) != "invited":
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            detail="Only an invitation that hasn't been accepted can be sent again")
+    redirect_to = _check_redirect(payload.redirect_to)
+    opened = _confirmed(auth_user)
+    if payload.delivery == "email":
+        _check_invite_email_limit(sb, auth_user.email)
+    if payload.delivery == "email" and opened:
+        row, delivered_by, link, email_error = _reinvite_opened(sb, roles, row, auth_user, redirect_to, admin)
+    else:
+        _, delivered_by, link, email_error = _send_invite(sb, auth_user.email, row.get("display_name"),
+                                                          redirect_to, payload.delivery, opened=opened)
+        row = sb.table("user_roles").update({"invited_at": _now(), "invited_by": admin.actor}) \
+            .eq("user_id", user_id).execute().data[0]
+    new_id = row["user_id"]
+    IncidentStore(sb).append_event(None, AuditEventType.USER_INVITE_RESENT,
+                                   {"user_id": new_id, "email": auth_user.email, "delivered_by": delivered_by,
+                                    **({"replaced_user_id": user_id} if new_id != user_id else {})},
+                                   actor=admin.actor)
+    return InviteResponse(user=_user_response(row, _auth_users(sb).get(new_id)), delivered_by=delivered_by,
+                          link=link, email_error=email_error)
+
+
+@admin_router.post("/users/{user_id}/disable", response_model=UserRoleResponse)
+def disable_user(
+    user_id: str,
+    sb: Client = Depends(get_supabase),
+    roles: RoleLookup = Depends(get_role_lookup),
+    admin: Principal = Depends(require_role(Role.ADMIN)),
+) -> UserRoleResponse:
+    row = _role_row(sb, user_id)
+    _not_self(user_id, admin, "switch off")
+    if row.get("disabled_at"):
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="This account is already switched off")
+    if row["role"] == Role.ADMIN.value:
+        _keep_an_admin(sb, user_id, "switch off")
+    sb.auth.admin.update_user_by_id(user_id, {"ban_duration": _BAN_FOREVER})  # no new sign-ins or refreshes
+    row = sb.table("user_roles").update({"disabled_at": _now(), "disabled_by": admin.actor}) \
+        .eq("user_id", user_id).execute().data[0]
+    roles.invalidate(user_id)  # its current session is refused from the next request
+    auth_user = _auth_users(sb).get(user_id)
+    IncidentStore(sb).append_event(None, AuditEventType.USER_DISABLED,
+                                   {"user_id": user_id, "email": getattr(auth_user, "email", None)},
+                                   actor=admin.actor)
+    return _user_response(row, auth_user)
+
+
+@admin_router.post("/users/{user_id}/enable", response_model=UserRoleResponse)
+def enable_user(
+    user_id: str,
+    sb: Client = Depends(get_supabase),
+    roles: RoleLookup = Depends(get_role_lookup),
+    admin: Principal = Depends(require_role(Role.ADMIN)),
+) -> UserRoleResponse:
+    row = _role_row(sb, user_id)
+    if not row.get("disabled_at"):
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="This account isn't switched off")
+    sb.auth.admin.update_user_by_id(user_id, {"ban_duration": "none"})
+    row = sb.table("user_roles").update({"disabled_at": None, "disabled_by": None, "updated_by": admin.actor}) \
+        .eq("user_id", user_id).execute().data[0]
+    roles.invalidate(user_id)
+    auth_user = _auth_users(sb).get(user_id)
+    IncidentStore(sb).append_event(None, AuditEventType.USER_ENABLED,
+                                   {"user_id": user_id, "email": getattr(auth_user, "email", None)},
+                                   actor=admin.actor)
+    return _user_response(row, auth_user)
+
+
+@admin_router.delete("/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT, response_model=None)
+def remove_invitation(
+    user_id: str,
+    sb: Client = Depends(get_supabase),
+    roles: RoleLookup = Depends(get_role_lookup),
+    admin: Principal = Depends(require_role(Role.ADMIN)),
+) -> Response:
+    """Only an invitation nobody accepted: anyone who has used AegisFlow is
+    switched off instead, so their name stays on incidents and the timeline."""
+    row = _role_row(sb, user_id)
+    _not_self(user_id, admin, "remove")
+    auth_user = _auth_users(sb).get(user_id)
+    if _account_status(row, auth_user) != "invited":
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            detail="Only an invitation that hasn't been accepted can be removed; "
+                                   "switch this account off instead")
+    sb.auth.admin.delete_user(user_id)  # its role row goes with it (on delete cascade)
+    sb.table("user_roles").delete().eq("user_id", user_id).execute()  # no-op on Postgres; keeps fakes honest
+    roles.invalidate(user_id)
+    IncidentStore(sb).append_event(None, AuditEventType.USER_REMOVED,
+                                   {"user_id": user_id, "email": getattr(auth_user, "email", None)},
+                                   actor=admin.actor)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 # ---------------------------------------------------------------------------

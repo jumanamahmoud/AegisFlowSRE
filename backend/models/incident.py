@@ -89,6 +89,13 @@ class AuditEventType(str, Enum):
     ANALYSIS_SAVED = "analysis.saved"
     ANALYSIS_FAILED = "analysis.failed"
     USER_ROLE_CHANGED = "user.role_changed"
+    # FR-55: people added and managed from the dashboard
+    USER_INVITED = "user.invited"
+    USER_INVITE_RESENT = "user.invite_resent"
+    USER_JOINED = "user.joined"  # chose a password from the invitation
+    USER_DISABLED = "user.disabled"
+    USER_ENABLED = "user.enabled"
+    USER_REMOVED = "user.removed"
     # Week 3 — alert intake
     ALERT_RECEIVED = "alert.received"
     ALERT_DEDUPLICATED = "alert.deduplicated"

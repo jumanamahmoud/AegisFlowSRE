@@ -272,3 +272,233 @@ class TestAuthHttp:
                                headers={"Authorization": f"Bearer {token}"})
         assert resp.status_code == 403
         assert self.db.tables["user_roles"][1]["role"] == "viewer"
+
+
+# ---------------------------------------------------------------------------
+# Adding people and switching accounts off (FR-55)
+# ---------------------------------------------------------------------------
+
+WELCOME = "http://localhost:3000/welcome"
+
+
+class TestPeopleAdmin:
+    setup_http = TestAuthHttp.setup_method
+    get = TestAuthHttp.get
+
+    def add_user(self, role, email):
+        """An existing account someone has signed in to (not an open invitation)."""
+        uid, token = TestAuthHttp.add_user(self, role, email)
+        self.db.auth_users[-1]["last_sign_in_at"] = "2026-12-01T00:00:00+00:00"
+        return uid, token
+
+    def setup_method(self):
+        self.setup_http()
+        self.admin_id, self.admin = self.add_user("admin", "boss@example.com")
+
+    def call(self, method, path, token=None, **kw):
+        return self.client.request(method, path, headers={"Authorization": f"Bearer {token or self.admin}"}, **kw)
+
+    def invite(self, email="new@example.com", **kw):
+        return self.call("POST", "/admin/users", json={"email": email, "redirect_to": WELCOME, **kw})
+
+    def events(self, kind):
+        return [e for e in self.db.tables["audit_events"] if e["event_type"] == kind]
+
+    def test_invite_by_email_sets_role_name_and_is_audited(self):
+        r = self.invite("New@Example.com", role="admin", display_name="  Nia New ")
+        assert r.status_code == 201, r.text
+        body = r.json()
+        assert body["delivered_by"] == "email" and body["link"] is None
+        u = body["user"]
+        assert (u["email"], u["role"], u["display_name"], u["status"], u["invited_by"]) == \
+            ("new@example.com", "admin", "Nia New", "invited", "boss@example.com")
+        assert self.db.sent_invites == [{"email": "new@example.com", "redirect_to": WELCOME,
+                                         "data": {"display_name": "Nia New"}}]
+        [ev] = self.events("user.invited")
+        assert ev["actor"] == "boss@example.com" and ev["payload"]["role"] == "admin"
+        assert "link" not in ev["payload"]
+
+    def test_failed_email_falls_back_to_a_link_shown_once(self):
+        self.db.mail_error = RuntimeError("Email address not authorized")
+        r = self.invite()
+        assert r.status_code == 201
+        body = r.json()
+        assert body["delivered_by"] == "link" and body["link"].startswith("https://")
+        assert "not authorized" in body["email_error"]
+        assert body["link"] not in str(self.db.tables["audit_events"])  # never stored
+        assert body["link"] not in str(self.db.tables["user_roles"])
+
+    def test_link_only_sends_no_email(self):
+        r = self.invite(delivery="link")
+        assert r.json()["delivered_by"] == "link" and self.db.sent_invites == []
+
+    @pytest.mark.parametrize("body,code", [
+        ({"email": "not-an-email", "redirect_to": WELCOME}, 422),
+        ({"email": "a@example.com", "redirect_to": "https://evil.example/steal"}, 422),
+        ({"email": "a@example.com", "redirect_to": "javascript:alert(1)//welcome"}, 422),
+        ({"email": "a@example.com", "redirect_to": WELCOME, "display_name": "x" * 81}, 422),
+        ({"email": "a@example.com", "redirect_to": WELCOME, "role": "owner"}, 422),
+    ])
+    def test_bad_invitations_are_refused(self, body, code):
+        assert self.call("POST", "/admin/users", json=body).status_code == code
+        assert self.db.sent_invites == []
+
+    def test_existing_email_is_refused(self):
+        self.add_user("viewer", "carol@example.com")
+        r = self.invite("CAROL@example.com")
+        assert r.status_code == 409 and "already has an account" in r.json()["detail"]
+
+    def test_only_admins_invite(self):
+        _, token = self.add_user("responder", "r@example.com")
+        assert self.call("POST", "/admin/users", token, json={"email": "x@example.com",
+                                                              "redirect_to": WELCOME}).status_code == 403
+
+    def test_opening_the_link_without_a_password_is_still_an_invitation(self):
+        """The 14 Dec live test: the link was opened on a phone (Supabase
+        confirmed the email and signed them in) but no password was chosen."""
+        uid = self.invite(delivery="link").json()["user"]["user_id"]
+        auth_user = next(u for u in self.db.auth_users if u["id"] == uid)
+        auth_user.update(email_confirmed_at="2026-12-14T10:39:56+00:00", last_sign_in_at="2026-12-14T10:39:56+00:00")
+        [row] = [u for u in self.call("GET", "/admin/users").json() if u["user_id"] == uid]
+        assert row["status"] == "invited" and row["link_opened"] is True
+
+        # a link for them is a "choose your password" (recovery) link
+        r = self.call("POST", f"/admin/users/{uid}/invite", json={"redirect_to": WELCOME, "delivery": "link"})
+        assert r.status_code == 200 and "type=recovery" in r.json()["link"]
+        assert self.db.sent_invites == []
+
+        # an email for them is the real invitation again: the half-used account
+        # is replaced by a fresh invitation with the same role and name
+        r = self.call("POST", f"/admin/users/{uid}/invite", json={"redirect_to": WELCOME, "delivery": "email"})
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["delivered_by"] == "email" and body["link"] is None
+        new_id = body["user"]["user_id"]
+        assert new_id != uid and body["user"]["status"] == "invited" and body["user"]["link_opened"] is False
+        assert self.db.sent_invites == [{"email": "new@example.com", "redirect_to": WELCOME, "data": {}}]
+        assert [u["id"] for u in self.db.auth_users if u["email"] == "new@example.com"] == [new_id]
+        [row] = [u for u in self.call("GET", "/admin/users").json() if u["email"] == "new@example.com"]
+        assert row["user_id"] == new_id and row["role"] == "responder" and row["status"] == "invited"
+        resent = self.events("user.invite_resent")
+        assert len(resent) == 2 and resent[-1]["payload"]["replaced_user_id"] == uid
+
+        # the new invitation can still be removed
+        assert self.call("DELETE", f"/admin/users/{new_id}").status_code == 204
+
+    def test_reinviting_an_opened_link_keeps_role_name_and_assignments(self):
+        INC_ID = "00000000-0000-4000-8000-000000000001"
+        uid = self.invite(delivery="link", role="responder", display_name="Rae").json()["user"]["user_id"]
+        next(u for u in self.db.auth_users if u["id"] == uid)["email_confirmed_at"] = "2026-12-14T10:39:56+00:00"
+        self.db.tables["incidents"].append({"id": INC_ID, "assigned_to": uid, "assigned_to_email": "new@example.com"})
+        r = self.call("POST", f"/admin/users/{uid}/invite", json={"redirect_to": WELCOME, "delivery": "email"})
+        u = r.json()["user"]
+        assert (u["role"], u["display_name"], u["invited_by"]) == ("responder", "Rae", "boss@example.com")
+        assert self.db.sent_invites[-1]["data"] == {"display_name": "Rae"}
+        assert next(i for i in self.db.tables["incidents"] if i["id"] == INC_ID)["assigned_to"] == u["user_id"]
+
+    def test_invitation_emails_are_limited(self):
+        from routers import admin as admin_router
+        uid = self.invite().json()["user"]["user_id"]  # the first email counts
+        again = lambda: self.call("POST", f"/admin/users/{uid}/invite",
+                                  json={"redirect_to": WELCOME, "delivery": "email"})
+        r = again()
+        assert r.status_code == 429 and "Try again in 10 minutes" in r.json()["detail"]
+        assert len(self.db.sent_invites) == 1 and self.events("user.invite_resent") == []
+        # links send nothing, so they're never limited
+        r = self.call("POST", f"/admin/users/{uid}/invite", json={"redirect_to": WELCOME, "delivery": "link"})
+        assert r.status_code == 200 and r.json()["link"]
+
+        # past the cool-down, up to the daily cap
+        for ev in self.db.tables["audit_events"]:
+            ev["occurred_at"] = "2000-01-01T00:00:00+00:00"  # long ago: outside the 24 hours
+        old_cooldown = admin_router.INVITE_EMAIL_COOLDOWN
+        admin_router.INVITE_EMAIL_COOLDOWN = admin_router.timedelta(0)
+        try:
+            for _ in range(admin_router.INVITE_EMAILS_PER_DAY):
+                assert again().status_code == 200
+            r = again()
+            assert r.status_code == 429 and "Use Get a link" in r.json()["detail"]
+        finally:
+            admin_router.INVITE_EMAIL_COOLDOWN = old_cooldown
+        # the cap follows the address: removing and adding the person again doesn't reset it
+        assert self.call("DELETE", f"/admin/users/{uid}").status_code == 204
+        assert self.invite().status_code == 429
+        assert self.invite(delivery="link").status_code == 201
+
+    def test_choosing_a_password_accepts_the_invitation(self):
+        uid = self.invite(delivery="link").json()["user"]["user_id"]
+        token = make_token(uid, email="new@example.com")
+        assert self.client.post("/auth/welcome", headers={"Authorization": f"Bearer {token}"}).status_code == 204
+        [row] = [u for u in self.call("GET", "/admin/users").json() if u["user_id"] == uid]
+        assert row["status"] == "active" and row["accepted_at"] and row["link_opened"] is False
+        assert [e["actor"] for e in self.events("user.joined")] == ["new@example.com"]
+        # repeating it, or an account that was never invited, changes nothing
+        self.client.post("/auth/welcome", headers={"Authorization": f"Bearer {token}"})
+        self.client.post("/auth/welcome", headers={"Authorization": f"Bearer {self.admin}"})
+        assert len(self.events("user.joined")) == 1
+        # an accepted invitation can't be sent again or removed
+        assert self.call("POST", f"/admin/users/{uid}/invite", json={"redirect_to": WELCOME}).status_code == 409
+        assert self.call("DELETE", f"/admin/users/{uid}").status_code == 409
+
+    def test_switch_off_refuses_the_session_at_once_and_back_on(self):
+        carol_id, carol = self.add_user("responder", "carol@example.com")
+        assert self.get("/auth/me", carol).status_code == 200  # cached as allowed
+        r = self.call("POST", f"/admin/users/{carol_id}/disable")
+        assert r.status_code == 200 and r.json()["status"] == "switched_off"
+        assert next(u for u in self.db.auth_users if u["id"] == carol_id)["banned_until"]
+        r = self.get("/auth/me", carol)
+        assert r.status_code == 403 and "switched off" in r.json()["detail"]
+        assert self.call("POST", f"/admin/users/{carol_id}/disable").status_code == 409
+        r = self.call("POST", f"/admin/users/{carol_id}/enable")
+        assert r.status_code == 200 and r.json()["status"] == "active"
+        assert self.get("/auth/me", carol).status_code == 200
+        assert [len(self.events(k)) for k in ("user.disabled", "user.enabled")] == [1, 1]
+
+    def test_cannot_switch_off_or_remove_yourself(self):
+        assert self.call("POST", f"/admin/users/{self.admin_id}/disable").status_code == 409
+        assert self.call("DELETE", f"/admin/users/{self.admin_id}").status_code == 409
+
+    def test_the_last_active_admin_is_kept(self):
+        other_id, other = self.add_user("admin", "other@example.com")
+        # two active admins: other may switch boss off
+        assert self.call("POST", f"/admin/users/{self.admin_id}/disable", other).status_code == 200
+        # other is now the last active admin; boss is switched off and refused outright
+        assert self.call("POST", f"/admin/users/{other_id}/disable").status_code == 403
+        assert self.call("POST", f"/admin/users/{self.admin_id}/enable", other).status_code == 200
+        # boss is back: with two active admins, demoting one is fine
+        assert self.call("PUT", f"/admin/users/{other_id}/role", json={"role": "viewer"}).status_code == 200
+        # boss is the last active admin: a third, switched-off admin can't leave the system with none
+        third_id, third = self.add_user("admin", "third@example.com")
+        next(r for r in self.db.tables["user_roles"] if r["user_id"] == third_id)["disabled_at"] = "x"
+        assert self.call("POST", f"/admin/users/{third_id}/enable").status_code == 200
+        assert self.call("PUT", f"/admin/users/{self.admin_id}/role", third, json={"role": "viewer"}).status_code == 200
+        r = self.call("POST", f"/admin/users/{third_id}/disable", third)
+        assert r.status_code == 409  # yourself
+        r = self.call("PUT", f"/admin/users/{third_id}/role", third, json={"role": "viewer"})
+        assert r.status_code == 409  # yourself, and the last admin
+
+    def test_last_admin_rule_itself(self):
+        from routers.admin import _keep_an_admin
+        from fastapi import HTTPException
+        _keep_an_admin(self.db, "someone-else", "switch off")  # boss remains: fine
+        with pytest.raises(HTTPException) as e:
+            _keep_an_admin(self.db, self.admin_id, "demote")
+        assert e.value.status_code == 409 and "last active administrator" in e.value.detail
+
+    def test_remove_only_open_invitations(self):
+        uid = self.invite(delivery="link").json()["user"]["user_id"]
+        carol_id, _ = self.add_user("viewer", "carol@example.com")
+        next(u for u in self.db.auth_users if u["id"] == carol_id)["last_sign_in_at"] = "2026-12-02T00:00:00+00:00"
+        r = self.call("DELETE", f"/admin/users/{carol_id}")
+        assert r.status_code == 409 and "switch this account off" in r.json()["detail"]
+        assert self.call("DELETE", f"/admin/users/{uid}").status_code == 204
+        assert uid not in [u["id"] for u in self.db.auth_users]
+        assert [e["payload"]["email"] for e in self.events("user.removed")] == ["new@example.com"]
+
+    def test_list_shows_status_and_people_skip_switched_off(self):
+        self.invite(display_name="Nia New", role="responder", delivery="link")
+        carol_id, _ = self.add_user("responder", "carol@example.com")
+        self.call("POST", f"/admin/users/{carol_id}/disable")
+        listed = {u["email"]: u["status"] for u in self.call("GET", "/admin/users").json()}
+        assert listed == {"boss@example.com": "active", "carol@example.com": "switched_off",
+                          "new@example.com": "invited"}
