@@ -13,7 +13,8 @@ upload profile ─► draft (AI or by hand) ─► calibrate ─► approve ─�
                                                 │
                                    gate: no serious alert skips the AI,
                                    "unknown" still goes to review,
-                                   category accuracy no worse
+                                   category accuracy no worse,
+                                   no serious alert rated lower (severity drafts)
 ```
 
 ## What changes and what doesn't
@@ -134,12 +135,45 @@ Sign in and use your access token: `Authorization: Bearer <token>` (see
    {"profile_id": "<id from step 1>"}
    ```
 
+   `"scope"` limits what the AI may change. `"rubric"` (the default since
+   2026-12-08) rewords only the category question; the severity levels are
+   the fixed rubric (`engine/severity_rubric.py`) in its generic words, with
+   the "as it is now" sentence, written by code, not the AI; escalation stays
+   as it is. `"full"` rewords all
+   three questions, `"category"` only the category question, and
+   `"severity"` only adds this system's examples after each built-in
+   severity level (whose text stays word for word) plus one fixed sentence:
+   rate the impact as it is now, not what may break later. `"tailored"`
+   rewords the category question and fills the fixed severity rubric
+   (`engine/severity_rubric.py`) with three short terms for this system: its
+   core customer actions, its background work and its security controls
+   (see "Tailored drafts: category plus the severity rubric" below).
+
    or by hand: `POST /triage/question-sets` with `{"questions": {...}}`. A
    draft that doesn't keep the fixed shape, or that names services not in
    your system, is rejected with the list of problems.
 
 3. **Review.** `GET /triage/question-sets/{version}` shows the wording and
-   `changes_from_active`.
+   `changes_from_active`. A person can change a draft's wording by hand,
+   whether the AI or a person wrote it:
+
+   ```http
+   PATCH /triage/question-sets/{version}   {"questions": {...}, "rationale": "optional"}
+   ```
+
+   This works on `draft` and `approved` versions, before or after
+   calibration, but not while a calibration runs. A calibration result and an
+   approval are for the old wording, so an edit clears both (the response
+   lists them in `cleared`) and the version must be calibrated again; an
+   approved version goes back to `draft`. Active, retired and rejected
+   versions are history, since past triage results name them: an edit is
+   refused with 409, so edit a copy (`POST /triage/question-sets` from that
+   wording) instead. The first edit of an AI draft keeps the AI's own wording
+   (`ai_questions`), so the version's `origin` marks a question the AI wrote
+   and a person then changed as `"ai_edited"`. `edited_by`/`edited_at` record
+   the last edit, and each one is on the audit timeline
+   (`triage.question_set_edited`, with the changes). Needs migration
+   `20261209010000_question_set_edits.sql`.
 
 4. **Calibrate.** This runs in the background, making 2 Jev calls per sample
    alert:
@@ -148,6 +182,32 @@ Sign in and use your access token: `Authorization: Bearer <token>` (see
    POST /triage/question-sets/{version}/calibrate
    GET  /triage/question-sets/{version}          → calibration.status, calibration.gate
    ```
+
+   When the draft's severity question differs from the version in use, the
+   gate also fails if any alert labelled High or Critical is rated lower than
+   the version in use rates it (and below its label). Lowering a serious
+   rating is what made the first full drafts miss serious alerts; raising
+   one only costs an extra AI run.
+
+   **Category comparison and reruns.** The result has `category_changes`:
+   both scores, the alerts the draft got right and the reference wrong
+   (`gained`) and the other way round (`lost`), and `within_noise` when the
+   gap is no bigger than Jev's run-to-run variation (2 alerts). Each run asks
+   Jev about both wordings afresh, so a gap that small can flip between runs:
+   version 5's first run failed on 47 vs 48 of 53, and its rerun passed on 47
+   vs 47. Version 5 scored the same; the reference dropped one. The rule
+   itself is unchanged (no drop at all), but the page now says when a
+   failure or a pass is within normal variation.
+
+   **Earlier runs are kept.** A rerun or a hand edit used to replace the last
+   run, so a failed run disappeared once a rerun passed. Now the run being
+   replaced goes into `calibration_history` (newest first, up to 20), with
+   its verdict, reasons, scores, category comparison and the alerts behind a
+   failure, but not every answer. `ended_by` says what replaced it:
+   `"rerun"` (the same wording) or `"edit"` (the wording changed). The final
+   review warns when the same wording failed before the passing run. Needs
+   migration `20261209020000_calibration_history.sql`; until it's applied,
+   runs still work, but earlier ones aren't kept.
 
 5. **Approve.** This only works if the gate passed and the active version
    hasn't changed since calibration:
@@ -483,12 +543,13 @@ were on services it doesn't have.
 
 **What a calibration now tests on** (`backend/engine/profile_alerts.py`).
 A version tied to a profile is calibrated on one set of alerts for that
-profile, from four sources:
+profile, from five sources:
 
 | Source | What | Labels |
 |---|---|---|
 | standard | the standard alerts whose service is in the profile and that name nothing outside it (or outside what the service is connected to) | as written |
 | derived | made from the profile's services: one per known failure mode, one per dependency the failure modes don't already cover, a full outage of each critical service, one quiet "all is fine" alert per tier and one vague alert | fixed rules, each with its reason (`label_basis`); no AI |
+| rubric (since 2026-12-08) | up to 10 alerts on the boundaries between severity levels, on the profile's own critical service, background service, a standard service and security control: a fifth of requests failing vs 3%, a disk full within minutes vs a certificate expiring in weeks, a recovered blip, a planned restart, failing background jobs, errors a little above normal, an attack held off vs a control letting everything through | the severity rubric's rules (`engine/severity_rubric.py`), the same ones the tailored levels are built from; no AI |
 | profile | the profile's `sample_alerts` | the profile author's |
 | override | a person's corrections: leave an alert out, relabel it or add one | the person's |
 
@@ -835,12 +896,316 @@ a third of alerts instead of half.
 labelled `unknown`) is answered `application` with confidence, so it isn't
 reviewed. That's a label and wording question, not this rule.
 
+## Severity examples and "rate it as it is now" (2026-12-08)
+
+**Question:** can system-specific examples help Jev rate severity, without
+raising the bar the way the first full drafts did?
+
+**What was built:**
+
+* Drafting scope `"severity"` (`engine/question_drafter.py`). The AI only
+  returns 1-3 examples per level. Code appends them after each built-in
+  level, whose text stays word for word, so the bar can't move. Category and
+  escalation stay as they are.
+* A fixed sentence, `NOW_NOT_LATER`, added to the severity question by these
+  drafts: rate the impact as it is now; something that will only cause harm
+  in days or weeks is at most Moderate, unless it causes harm within hours.
+* A new gate rule (`engine/calibration.py`, `serious_downgrades`). When a
+  draft's severity question differs from the version in use, the gate fails
+  if an alert labelled High or Critical is rated lower than the version in
+  use rates it, and below its label.
+
+**Experiment:** `scripts.severity_batch`, 3 runs over the 77 alerts (53
+earlier plus 24 routine; 21 Low, 20 Moderate, 24 High, 12 Critical), live
+facts, failure modes held out, no score cache. Arms: the built-in, the
+built-in plus the sentence, and a fresh severity-examples draft per run.
+Data: `docs/calibration/severity-batch-20261208-0614.json`.
+
+| 3 runs, 77 alerts | Severity exact | Rated too low (serious) | Rated too high | Category | Missed serious | Serious rated lower than built-in | Gate |
+|---|---|---|---|---|---|---|---|
+| Built-in | 50, 51, 50 (50.3) | 16.0 (9.0) | 10.7 | 66, 65, 66 | 0 | — | — |
+| **Built-in + sentence** | **52, 53, 55 (53.3)** | **13.0 (7.0)** | 10.7 | 65, 65, 64 | 0 | 1, 1, 0 | 0/3 |
+| Severity examples | 42, 48, 49 (46.3) | 24.0 (15.0) | 6.7 | 66, 66, 66 | 0 | 14, 5, 4 | 0/3 |
+
+All three are within one level on 76 of 77 alerts, with the same number of AI
+runs (49-50) and reviews (about 29).
+
+* **The examples make severity worse.** 4 fewer exact on average, and
+  serious alerts rated too low rose from 9 to 15. Even with the level text
+  unchanged, concrete numbers in the examples set the bar. Run 1's High
+  examples were "~70% of card authorisations" and "50% checkout failures",
+  and that run had the most downgrades (14). Runs 2 and 3 used 40% and 20%
+  (5 and 4). `ind-05` (8% of logins failing) was Moderate in every run. `ind-03` (fraud checks failing
+  open) dropped from Critical to High in every run. The new gate rule
+  caught this in every run.
+* **The sentence alone helps,** by 3 alerts on average, more than run-to-run
+  variation (about 2), and every run beat every built-in run. Most of the
+  gain is serious alerts no longer rated too low (9 to 7): `decoy-04`
+  (`KeyError` on 7% of transactions) and `profile-06` (failed logins and
+  invalid tokens from one subnet) go from Moderate to High, and
+  `routine-14` from Low to Moderate. Its one downgrade is `profile-02`
+  (payment-db pool at 98%, nothing failing yet), Critical to High in 2 of 3
+  runs. That's what the sentence says to do, and the label is debatable;
+  High still gets the AI analysis.
+* **Why the sentence still failed the gate:** that one downgrade in runs 1
+  and 2, and in run 3 a category score of 64 vs 66. The category question
+  wasn't changed, so that gap is run-to-run variation, which the gate's
+  category rule doesn't allow for.
+
+**Conclusion:** don't use severity-example drafts (scope `"severity"` stays
+available for further experiments; the gate blocks drafts like these).
+Ideas 2 and 3 (tier-based examples, examples from the profile) would put
+examples into the wording the same way, so they're unlikely to help in this
+form. The sentence on its own is worth trying as a version: the active
+wording plus the sentence, calibrated through the dashboard.
+
+## Tier and purpose only, on version 3 (2026-12-08)
+
+**Question:** on 6 December, sending Jev only each service's tier and purpose
+(not its dependencies or failure modes) got 3 more severities right on the
+built-in wording. Does that hold with the live wording, version 3 (version 1
+plus the "rate the impact as it is now" sentence)?
+
+**Setting:** `AEGIS_JEV_FACTS` (`engine/service_facts.py`) chooses what Jev
+gets: `full` (tier, purpose, dependencies, failure modes; the default),
+`identity` (tier and purpose) or `none`. It's applied in the Jev call itself,
+so live triage and dashboard calibration always match. The AI analysis and the
+review rule's tier check still get everything.
+
+**Experiment:** `scripts.facts_batch`, version 3's wording, the same 77 alerts,
+3 runs per mode, no score cache. Data:
+`docs/calibration/facts-batch-20261208-0701.json`.
+
+| 3 runs, 77 alerts | Category | Severity exact | Serious rated too low | Missed serious | AI runs | Sent to a person | "Unknown" not reviewed |
+|---|---|---|---|---|---|---|---|
+| Full facts (live) | 66, 66, 65 (65.7) | 55, 54, 55 (54.7) | 6.0 | 0 | 47.7 | 25.3 | 0 |
+| Tier and purpose | 69, 67, 68 (68.0) | 54, 56, 55 (55.0) | 6.7 | 0 | 46.0 | 30.0 | 1 (`routine-24`) |
+
+* **No gain on severity this time.** 55.0 vs 54.7 is noise. The 6 December
+  gain was on the built-in wording; version 3's sentence already fixes the
+  alerts it helped. It does fix `profile-03` (risk model down, fraud checks
+  failing open: High to Critical) and two vague or unclassified alerts, and
+  loses `profile-06` (failed logins from one subnet: High to Moderate) and
+  `routine-18`.
+* **Category is about 2 better** (68.0 vs 65.7), right at the edge of
+  run-to-run variation, though every tier-and-purpose run beat every full run.
+  The failure modes and dependencies pull 7 alerts to the wrong category
+  (`dependency` or `security`), and without them `ind-04` and `cal-08` lose
+  `redis-cache` and become `database`.
+* **It costs reviews:** about 5 more alerts per 77 go to a person, mostly low
+  category or severity confidence. And `routine-24` (feature flag, labelled
+  `unknown`, a disputed label) is answered `application` confidently, so the
+  gate's "unknown goes to review" rule would fail.
+
+**Conclusion:** `full` stays the default. Tier and purpose alone doesn't
+improve severity on the live wording, and its category gain is small next to
+the extra reviews. The remaining severity errors are mostly the level wording
+disagreeing with the labels (Critical answered High; background delays
+answered Low), which facts don't change.
+
+## Severity levels rewritten to match the labels (2026-12-08)
+
+**Why:** with version 3, most severity errors were confident and repeated, so
+review never caught them. Critical alerts came out High 15 of 36 times
+(18-40% of payments failing isn't "full or near-full outage"), and background
+delays labelled Moderate came out Low 18 of 60 times ("no customer impact"
+reads as Low).
+
+**What changed:** only the four level texts. The severity instructions (with
+the "as it is now" sentence), the category question and the escalation
+question are version 3's. Written from how the 77 test alerts are labelled:
+
+| Level | Text |
+|---|---|
+| Low | nothing needs doing: a one-off blip that already recovered, a planned or routine event, or a warning with no effect on customers or on background work |
+| Moderate | something is broken or degraded and needs attention today, though customers are barely affected: background work (jobs, email, SMS, queues) delayed or failing, errors somewhat above normal, or a problem whose impact is still unclear |
+| High | significant customer impact, partial outage: a noticeable share of customers get errors, timeouts or failed actions (including payment or checkout errors for a smaller or unstated share), or a security control is under active attack |
+| Critical | full or near-full outage, or a large failure of the core money path: roughly a fifth or more of payments or checkouts failing, fraud checks switched off for all payments, a likely breach, or a payment system about to run out within minutes |
+
+Saved as `docs/calibration/levels-draft2-20261208.json`. A first draft said
+"more than about 10%" for Critical and nothing about payment errors in High;
+it got every Critical right but rated 34 of 72 High answers Critical
+(`docs/calibration/wording-batch-20261208-0709.json`).
+
+**Experiment:** `scripts.wording_batch`, version 3 against the new levels, the
+77 alerts, 3 runs each, live facts. Data:
+`docs/calibration/wording-batch-20261208-0712.json`.
+
+| 3 runs, 77 alerts | Severity exact | Too low (serious) | Too high | Category | Missed serious | Serious rated lower than v3 | Sent to a person |
+|---|---|---|---|---|---|---|---|
+| Version 3 | 55, 55, 55 (55.0) | 12.3 (6.3) | 9.7 | 65.3 | 0 | — | 27.0 |
+| **New levels** | **65, 64, 65 (64.7)** | **5.7 (1.0)** | 6.7 | 65.3 | 0 | 0 in every run | 24.3 |
+
+Label to answer, over the 3 runs:
+
+| Label | Version 3 | New levels |
+|---|---|---|
+| Low (63) | 50 right, 10 Moderate, 3 High | 57 right, 3 Moderate, 3 High |
+| Moderate (60) | 18 Low, 32 right, 10 High | 14 Low, 38 right, 8 High |
+| High (72) | 4 Moderate, 62 right, 6 Critical | 66 right, 6 Critical |
+| Critical (36) | 15 High, 21 right | 3 High, 33 right |
+
+* **About 10 more severities right per run,** far beyond run-to-run
+  variation, with fewer ratings too high *and* too low. Serious alerts rated
+  too low drop from 6 to 1, and no serious alert is rated lower than with
+  version 3, so the new gate rule passes. Category, AI runs and missed
+  serious are unchanged; about 3 fewer alerts go to a person.
+* **Still wrong in every run:** `profile-01` (18% of authorisations timing
+  out, labelled Critical: just under "a fifth"), `gen-payment-service-02`
+  (acquiring bank 502/504, share not given, labelled High: answered
+  Critical) and `gen-fraud-service-01` (see below). Moderate answered Low is
+  still 14 of 60, mostly recovered blips (see below).
+* **Labels that disagree with each other:** fraud checks failing open is
+  labelled Critical in `ind-03` and `profile-03` but High in
+  `gen-fraud-service-01`. And recovered restarts are Low in most alerts
+  (`routine-01`, `gen-*-04`) but Moderate in `routine-19` (worker OOMKilled,
+  recovered) and `routine-20` (SMS queue back to normal).
+* **Caveat:** the levels were written after reading these alerts' labels, so
+  this score is optimistic. Dashboard calibration and live incidents are the
+  real test.
+
+## Tailored drafts: category plus the severity rubric (2026-12-08)
+
+**Why:** the hand-written version 4 levels helped because they say what the
+labels say, but they are written for ShopFast. Most of their text isn't about
+ShopFast at all ("nothing needs doing", "background work delayed", "a
+smaller or unstated share", "a fifth or more", "switched off for everyone",
+"within minutes"); only a few words are ("payments or checkouts", "fraud
+checks", "email, SMS"). AI-written examples with their own numbers made Jev
+worse (46 vs 50 of 77).
+
+**What was built:**
+
+* `engine/severity_rubric.py`: the four levels as a fixed skeleton with
+  three blanks: `core` (the customer actions the business exists for),
+  `background` (work customers don't wait for) and `protection` (security
+  controls). With no system, generic words fill them (`GENERIC_TERMS`).
+  `RULES` lists the same boundaries in words.
+* Drafting scope `"tailored"` (`engine/question_drafter.py`): the AI
+  rewords the category question (same rules as `"category"`) and names the
+  three terms for this system. Which situation belongs to which level stays
+  fixed code. Terms are plain words under 40 characters, with no numbers and
+  no service ids; a bad answer gets the second try. Escalation is the base
+  version's. The "as it is now" sentence is added. The gate's no-downgrade
+  rule applies (the severity wording changes).
+* Test alerts on the level boundaries (source `rubric` in
+  `engine/profile_alerts.py`, see "Test alerts that match the profile"),
+  made from whatever profile is uploaded and labelled by `RULES`, never by
+  an AI.
+* A second, different sample system: `backend/samples/profiles/parcelroute-20261208.yaml`
+  plus notes (last-mile parcel delivery: dispatch, tracking, route
+  planning, driver sign-in, labels, billing, delivery photos), 37 test alerts.
+* `scripts/tailored_batch.py`: per run, a fresh tailored draft, scored with
+  the built-in plus the "as it is now" sentence (`builtin_now`, what version
+  3 is), the rubric in its generic words (`rubric`, no AI) and any saved
+  version (`--wording v4=4`).
+
+**Experiment:** 3 runs each, live facts, held-out failure modes. Data:
+`docs/calibration/tailored-batch-20261208-0918.json` (ParcelRoute) and
+`docs/calibration/tailored-batch-20261208-0920.json` (ShopFast: the 77
+alerts plus its 10 boundary alerts).
+
+| ParcelRoute, 37 alerts | Severity exact | Too low (serious) | Too high | Category | Sent to a person |
+|---|---|---|---|---|---|
+| builtin_now | 25, 24, 25 (24.7) | 9.3 (6.0) | 3.0 | 36.7 | 10.0 |
+| rubric, generic words | 32, 33, 33 (32.7) | 2.7 (2.7) | 1.7 | 36.7 | 8.7 |
+| **tailored (AI)** | **32, 35, 34 (33.7)** | 2.3 (2.3) | 1.0 | 36.7 | 7.7 |
+
+| ShopFast, 87 alerts | Severity exact | Too low (serious) | Too high | Category | Sent to a person |
+|---|---|---|---|---|---|
+| builtin_now | 59, 60, 58 (59.0) | 16.3 (8.3) | 11.7 | 73.3 | 33.0 |
+| rubric, generic words | 74, 76, 75 (75.0) | 5.3 (1.0) | 6.7 | 74.0 | 29.0 |
+| **tailored (AI)** | 73, 76, 73 (74.0) | 6.0 (1.7) | 7.0 | **77.3** | **23.0** |
+| version 4 (by hand) | 72, 71, 73 (72.0) | 5.7 (1.0) | 9.3 | 74.3 | 24.3 |
+
+No arm missed a serious alert. Serious alerts rated lower than
+`builtin_now`: none, except one tailored ShopFast run (`decoy-02`, a node
+NotReady with pods evicted, High → Moderate once in 3), so that run's draft
+would have failed the gate.
+
+Severity exactly right on the boundary alerts vs the rest (mean per run):
+
+| | ParcelRoute boundary / rest | ShopFast boundary / rest |
+|---|---|---|
+| builtin_now | 4.7/10, 20.0/27 | 4.7/10, 54.3/77 |
+| rubric | 9.0/10, 23.7/27 | 9.0/10, 66.0/77 |
+| tailored | 8.7/10, 25.0/27 | 8.0/10, 66.0/77 |
+| version 4 | | 8.0/10, 64.0/77 |
+
+**What it shows:**
+
+* **The rubric does the severity work, on both systems.** +8 of 37 on
+  ParcelRoute and +16 of 87 on ShopFast, serious alerts rated too low 6 → 3
+  and 8 → 1. It holds on the alerts the rubric didn't label (the "rest"
+  column), so it isn't only the boundary alerts agreeing with their own
+  rules. On ShopFast the generic words do as well as version 4 (75 vs 72),
+  so the ShopFast-specific words in version 4 weren't what helped.
+* **The AI's terms add nothing measurable to severity** (+1 and −1,
+  within run-to-run noise). It names sensible things (ParcelRoute: "parcel
+  deliveries or tracking", "driver sign-in or access checks"; ShopFast:
+  "checkout purchases", "authentication checks or fraud screening"), but
+  sometimes puts customer-facing work under background (ParcelRoute run 1
+  and 3: route, label printing).
+* **The AI's category wording helps on ShopFast** (+4 of 87, 10 fewer alerts
+  sent to a person), as in earlier category experiments; ParcelRoute's
+  category was already almost perfect (36.7 of 37).
+* **Caveats:** the rubric's boundaries came from the ShopFast labels, and
+  the ParcelRoute alerts were labelled by the person who wrote the rubric,
+  so both numbers are optimistic. Live incidents and the open label
+  questions (fraud fail-open, recovered restarts) are the real test.
+
+**Decision (2026-12-08):** drafts from an upload now default to scope
+`"rubric"`: the AI rewords the category question only, and the severity
+levels are the rubric in its generic words (no AI terms). `"tailored"` stays
+available for experiments. Still to do: a version with these levels,
+calibrated in the dashboard, before any of this reaches live triage.
+
+## How an active version does on real incidents
+
+Calibration tests a wording on labelled test alerts before it goes live.
+`scripts.compare_live_versions` looks afterwards, at real incidents. Every
+analysis records the version it used, and people's reviews and corrections
+show where triage was right. The script only reads the database.
+
+```powershell
+cd backend
+python -m scripts.compare_live_versions                                  # 0 vs 1, all time
+python -m scripts.compare_live_versions --since 2026-12-07T16:00:00Z     # only analyses from this time on
+python -m scripts.compare_live_versions --service payment-service --per-alert
+python -m scripts.compare_live_versions --json ..\docs\calibration\live-versions-<date>.json
+```
+
+For each version it shows:
+
+- how many analyses, incidents and distinct alerts (by service and alert title)
+- how often the AI ran (cost) and how often triage asked for a review, and why
+- the category and severity mix, and the median escalation
+- **people's verdict**: reviews confirmed as right vs corrections, and whether
+  corrections changed the category or raised or lowered the severity. A verdict
+  counts against the incident's latest analysis before it.
+- **missed serious**: a person set High or Critical where the AI was skipped.
+  The target is zero.
+
+For alerts both versions analysed (same service and first line; not the
+fingerprint, which test runs make unique on purpose), it lists where their first answers differ.
+
+Analyses saved before versions were recorded have no version. They used the
+built-in wording, so they count as version 0 (reported as "from before versions
+were recorded"); `--recorded-only` leaves them out. Live incidents aren't a
+controlled test: compare similar periods, and treat differences of 1-2 alerts
+as noise (see "How much the built-in varies between runs").
+
+First run (2026-12-07): version 0 has 35 analyses on 32 incidents, 1 judged by
+a person (severity raised, no missed serious). Version 1 was just activated and
+has no analyses yet.
+
 ## In the dashboard
 
 | Page | Who | What |
 |---|---|---|
-| Triage questions | everyone reads, admins change | versions, differences from the active or built-in wording, manual editor, calibration steps as they run, gate results with every alert tested, a final review (editor, approve, activate) when the gate passes, and an alert-by-alert explanation with next steps when it fails; roll back to version 0 |
-| System profile | admins | check a YAML/JSON profile with optional Markdown notes, see what's in it, upload, optionally import its services |
+| Triage setup → System profile | admins | three steps, each with its own explanation, each unlocked by the one before: 1. upload a profile (or pick one uploaded before); 2. draft questions from it, **Draft with AI** (scope `"rubric"`: the AI rewrites the category question, the severity levels are the standard rubric) or **Write it yourself** (the editor, tied to that profile); 3. the drafts made from it, to edit, calibrate, approve and activate. The banner names the **Current system**, the profile steps 2 and 3 use |
+| A profile's page | admins | its drafts and both ways to make another, the test alerts made from it grouped by source with the reason for each label and what was left out, and its editor |
+| Triage setup → Questions | everyone reads, admins change | versions (each says how it was made: AI draft or by hand, and from which profile), each question's origin on a version's page (written by the AI, written by the AI and edited by hand, by hand, standard severity rubric, or unchanged), differences from the active or built-in wording, manual editor, calibration steps as they run, gate results with every alert tested, **Edit wording** on a draft or approved version (before or after calibration; a calibrated or approved one then has to be calibrated again), **Edit a copy** on a live or past one, a final review (editor, approve, activate) when the gate passes, and an alert-by-alert explanation with next steps when it fails; roll back to version 0 |
 | Services | everyone reads, admins change | tier, purpose, known failure modes and dependencies |
 
 An incident's details show the question-set version used and the affected
@@ -851,6 +1216,7 @@ profile check; `PATCH /services/{id}` also takes `purpose` and
 
 ## Not built yet
 
-- AI drafting in the dashboard (API and script only, on purpose: the built-in
-  wording is the default).
+- AI drafting in the dashboard beyond scope `"rubric"`: the other scopes
+  (`"full"`, `"category"`, `"severity"`, `"tailored"`) are API and script
+  only, for experiments. (Draft with AI was added on 2026-12-09.)
 - System-specific sub-categories (open question 3 in the design).

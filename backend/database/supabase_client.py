@@ -30,7 +30,7 @@ from __future__ import annotations
 import os
 import threading
 
-from supabase import Client, create_client
+from supabase import Client, ClientOptions, create_client
 
 _local = threading.local()
 # Bumped by reset_supabase_client() so every thread rebuilds its client.
@@ -63,7 +63,11 @@ def _build_client() -> Client:
             "SUPABASE_SECRET_KEY holds a publishable key. The backend needs the "
             "secret key (sb_secret_...) from Project Settings → API Keys."
         )
-    return create_client(url, key)
+    # Implicit flow: emails Supabase sends for us (the "choose your password"
+    # link on Admin → People) must carry the session in the link itself. With
+    # the default PKCE flow the link holds a code that only this server-side
+    # client could redeem, so the dashboard's /welcome page could not use it.
+    return create_client(url, key, ClientOptions(flow_type="implicit"))
 
 
 def get_supabase() -> Client:

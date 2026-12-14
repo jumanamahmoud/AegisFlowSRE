@@ -15,15 +15,15 @@ import { getSupabase } from "./supabase";
 import type { Me, Role } from "./types";
 
 type AuthState =
-  | { status: "loading" }
-  | { status: "signed_out"; error?: string }
-  | { status: "signed_in"; session: Session; me: Me };
+  { status: "loading" } | { status: "signed_out"; error?: string } | { status: "signed_in"; session: Session; me: Me };
 
 interface AuthContextValue {
   state: AuthState;
   api: ApiClient;
   signIn: (email: string, password: string) => Promise<string | null>;
   signOut: () => Promise<void>;
+  /** Sign in with a session from an invitation link (the /welcome page, FR-55). */
+  adoptSession: (accessToken: string, refreshToken: string) => Promise<string | null>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -43,6 +43,7 @@ async function currentToken(): Promise<string | null> {
 function signInError(message: string): string {
   if (/invalid login credentials/i.test(message)) return "Wrong email or password.";
   if (/email not confirmed/i.test(message)) return "Please confirm your email address first.";
+  if (/banned/i.test(message)) return "This account is switched off. Ask an administrator.";
   if (/fetch|network/i.test(message)) return "Can't reach the sign-in service. Check your connection.";
   return message;
 }
@@ -68,7 +69,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       } catch (err) {
         const error =
           err instanceof ApiError && err.status === 403
-            ? "Your account has no role yet. Ask an administrator to give you access."
+            ? /switched off/i.test(err.detail)
+              ? "This account is switched off. Ask an administrator."
+              : "Your account has no role yet. Ask an administrator to give you access."
             : err instanceof ApiError
               ? err.detail
               : "Could not check your account.";
@@ -115,7 +118,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setState({ status: "signed_out" });
   }, []);
 
-  const value = useMemo(() => ({ state, api, signIn, signOut }), [state, api, signIn, signOut]);
+  const adoptSession = useCallback(
+    async (accessToken: string, refreshToken: string): Promise<string | null> => {
+      const { data, error } = await getSupabase().auth.setSession({
+        access_token: accessToken,
+        refresh_token: refreshToken,
+      });
+      if (error || !data.session) return signInError(error?.message ?? "This link has expired or was already used.");
+      await loadMe(data.session);
+      return null;
+    },
+    [loadMe],
+  );
+
+  const value = useMemo(
+    () => ({ state, api, signIn, signOut, adoptSession }),
+    [state, api, signIn, signOut, adoptSession],
+  );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 

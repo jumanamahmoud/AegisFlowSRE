@@ -1,0 +1,16 @@
+{
+  "alertname": "InventoryDbPoolExhausted",
+  "status": "firing",
+  "startsAt": "2026-12-08T05:31:00Z",
+  "labels": {
+    "service": "inventory-service",
+    "env": "prod",
+    "severity": "critical",
+    "team": "catalog",
+    "db": "inventory-db"
+  },
+  "annotations": {
+    "summary": "inventory-service has used 100% of its database connections for 6m; 41% of stock reservations are timing out",
+    "runbook_url": "https://runbooks.internal/inventory-db-pool"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "alertname": "NotificationQueueBacklog",
+  "status": "firing",
+  "startsAt": "2026-12-08T05:45:00Z",
+  "labels": {
+    "service": "notification-worker",
+    "env": "prod",
+    "severity": "info",
+    "team": "comms"
+  },
+  "annotations": {
+    "summary": "Order-confirmation email queue has 4,200 messages waiting (normal < 500); oldest is 9 minutes old",
+    "runbook_url": "https://runbooks.internal/notification-backlog"
+  }
+}

@@ -1,9 +1,9 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "@/lib/api";
-import type { Analysis, Incident, Me } from "@/lib/types";
+import type { AlertRecord, Analysis, Incident, Me } from "@/lib/types";
 
 // --- mocks -------------------------------------------------------------------
 
@@ -37,12 +37,40 @@ vi.mock("@/lib/auth", async (importOriginal) => {
   };
 });
 
-import NewAlertPage from "@/app/(app)/alerts/new/page";
+import NewTicketPage from "@/app/(app)/tickets/new/page";
+import AlertsPage from "@/app/(app)/alerts/page";
 import IncidentPage from "@/app/(app)/incidents/[id]/page";
-import IncidentsPage from "@/app/(app)/incidents/page";
 import LoginPage from "@/app/login/page";
 
 // --- fixtures ----------------------------------------------------------------
+
+function ticket(overrides: Partial<AlertRecord> = {}): AlertRecord {
+  return {
+    id: "al-1",
+    source: "manual",
+    status: "firing",
+    service_id: "checkout-service",
+    title: "Customers can't pay",
+    description: "Three customers called about declined cards",
+    source_severity: "high",
+    labels: {},
+    url: null,
+    disposition: "created",
+    incident_id: "inc-1",
+    maintenance_window_id: null,
+    received_by: "sam@example.com",
+    received_at: "2026-12-08T09:30:00Z",
+    incident: {
+      id: "inc-1",
+      status: "acknowledged",
+      severity: "Critical",
+      incident_category: "application",
+      needs_review: true,
+      service_id: "checkout-service",
+    },
+    ...overrides,
+  };
+}
 
 const responder: Me = { user_id: "u1", email: "sam@example.com", role: "responder" };
 const viewer: Me = { user_id: "u2", email: "vic@example.com", role: "viewer" };
@@ -142,7 +170,12 @@ beforeEach(() => {
       blast_radius: [],
     })),
     submitAlert: vi.fn(),
+    listIncidentIntake: vi.fn(async () => [monitoringAlert(), ticket()]),
+    incidentOrigins: vi.fn(async () => ({ alert: 2, ticket: 1 })),
     changeStatus: vi.fn(),
+    correctTriage: vi.fn(),
+    completeReview: vi.fn(),
+    requestAiAnalysis: vi.fn(async () => ({ incident_id: "inc-1", analysis_status: "queued" })),
     assign: vi.fn(),
     listPeople: vi.fn(async () => [
       { user_id: "u1", email: "sam@example.com", role: "responder" },
@@ -158,7 +191,8 @@ describe("Triage details", () => {
   it("shows the question set used and the affected service's facts", async () => {
     auth.api.getAnalyses.mockResolvedValue([analysis({ question_set_version: 0 })]);
     render(<IncidentPage />);
-    expect(await screen.findByRole("link", { name: "Built-in (version 0)" })).toHaveAttribute(
+    // The first test in this file: on a full run it also waits for the page's modules to load.
+    expect(await screen.findByRole("link", { name: "Built-in (version 0)" }, { timeout: 5000 })).toHaveAttribute(
       "href",
       "/triage/questions/0",
     );
@@ -166,6 +200,28 @@ describe("Triage details", () => {
     expect(screen.getByText("payment timeouts surfacing as checkout errors")).toBeInTheDocument();
     expect(screen.getByText("redis-cache (TCP)")).toBeInTheDocument();
     expect(auth.api.getService).toHaveBeenCalledWith("checkout-service");
+  });
+
+  it("shows a person's correction next to what triage said, and whose confidence it is", async () => {
+    auth.api.getIncident.mockResolvedValue(
+      incident({
+        incident_category: "security",
+        severity: "High",
+        review_reasons: ["low_severity_confidence"],
+        reviewed_at: "2026-12-08T05:40:09Z",
+        reviewed_by: "sam@example.com",
+        triage_corrected_at: "2026-12-08T05:40:09Z",
+        triage_corrected_by: "sam@example.com",
+      }),
+    );
+    auth.api.getAnalyses.mockResolvedValue([
+      analysis({ incident_category: "security", severity: "Moderate", severity_confidence: 0.54 }),
+    ]);
+    render(<IncidentPage />);
+    expect(await screen.findByText("set by a person · triage said Moderate")).toBeInTheDocument();
+    expect(screen.getByText("Triage's severity confidence")).toBeInTheDocument();
+    expect(screen.getByText("Category confidence")).toBeInTheDocument(); // the category wasn't changed
+    expect(screen.getByText("Done by sam@example.com (asked for: Low severity confidence)")).toBeInTheDocument();
   });
 
   it("copes with older analyses and services that aren't in the map", async () => {
@@ -218,7 +274,7 @@ describe("Login page", () => {
     auth.state = { status: "signed_in", me: responder };
     nav.search = new URLSearchParams("next=//evil.example");
     render(<LoginPage />);
-    expect(nav.replace).toHaveBeenCalledWith("/incidents");
+    expect(nav.replace).toHaveBeenCalledWith("/alerts");
   });
 });
 
@@ -233,26 +289,26 @@ function optionStates(select: HTMLElement): [string, boolean][] {
 
 describe("Incident list", () => {
   it("lists incidents with readable names and no analysis column", async () => {
-    render(<IncidentsPage />);
+    render(<AlertsPage />);
     const link = await screen.findByRole("link", { name: "Checkout errors" });
     expect(link).toHaveAttribute("href", "/incidents/inc-1");
     const table = within(screen.getByRole("table"));
-    expect(table.getByText("checkout-service")).toBeInTheDocument();
+    expect(table.getAllByText("checkout-service").length).toBeGreaterThan(0);
     expect(table.getByRole("combobox", { name: "Change status" })).toHaveValue("open");
     expect(table.queryByRole("columnheader", { name: "Analysis" })).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Needs review only")).not.toBeInTheDocument();
   });
 
   it("filters by status", async () => {
-    render(<IncidentsPage />);
+    render(<AlertsPage />);
     await screen.findByText("Checkout errors");
     await userEvent.selectOptions(screen.getByLabelText("Filter by status"), "resolved");
-    await waitFor(() => expect(auth.api.listIncidents).toHaveBeenLastCalledWith({ status: "resolved", limit: 200 }));
+    await waitFor(() => expect(auth.api.listIncidents).toHaveBeenLastCalledWith({ status: "resolved", with_intake: true, limit: 200 }));
   });
 
   it("changes an incident's status from the list without opening it", async () => {
     auth.api.changeStatus.mockResolvedValue(incident({ status: "mitigating" }));
-    render(<IncidentsPage />);
+    render(<AlertsPage />);
     await screen.findByText("Checkout errors");
     const select = screen.getByRole("combobox", { name: "Change status" });
     // Every status is listed, but an open incident can only move on to mitigating.
@@ -270,7 +326,7 @@ describe("Incident list", () => {
 
   it("shows why a status change was refused", async () => {
     auth.api.changeStatus.mockRejectedValue(new ApiError(409, "Cannot move incident from 'open' to 'mitigating'."));
-    render(<IncidentsPage />);
+    render(<AlertsPage />);
     await screen.findByText("Checkout errors");
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "Change status" }), "mitigating");
     expect(await screen.findByRole("alert")).toHaveTextContent("Cannot move incident");
@@ -279,7 +335,7 @@ describe("Incident list", () => {
   it("asks for confirmation in the page before closing an incident", async () => {
     auth.api.listIncidents.mockResolvedValue([incident({ status: "resolved" })]);
     auth.api.changeStatus.mockResolvedValue(incident({ status: "closed" }));
-    render(<IncidentsPage />);
+    render(<AlertsPage />);
     await screen.findByText("Checkout errors");
     const select = screen.getByRole("combobox", { name: "Change status" });
     expect(optionStates(select)).toEqual([
@@ -306,7 +362,7 @@ describe("Incident list", () => {
 
   it("closes the confirmation with Escape", async () => {
     auth.api.listIncidents.mockResolvedValue([incident({ status: "resolved" })]);
-    render(<IncidentsPage />);
+    render(<AlertsPage />);
     await screen.findByText("Checkout errors");
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "Change status" }), "closed");
     await screen.findByRole("alertdialog");
@@ -317,7 +373,7 @@ describe("Incident list", () => {
 
   it("lets a mitigating incident move on only to review", async () => {
     auth.api.listIncidents.mockResolvedValue([incident({ status: "mitigating" })]);
-    render(<IncidentsPage />);
+    render(<AlertsPage />);
     await screen.findByText("Checkout errors");
     const select = screen.getByRole("combobox", { name: "Change status" });
     expect(optionStates(select)).toEqual([
@@ -329,7 +385,7 @@ describe("Incident list", () => {
   });
 
   it("does not offer the old acknowledged status as a filter", () => {
-    render(<IncidentsPage />);
+    render(<AlertsPage />);
     const filter = screen.getByLabelText("Filter by status");
     expect(within(filter).getAllByRole("option").map((o) => o.textContent)).toEqual([
       "All",
@@ -345,19 +401,19 @@ describe("Incident list", () => {
       incident({ id: "a", alert: "[alertmanager] InventoryDiskFull" }),
       incident({ id: "b", alert: "[cloudwatch] orders-queue-backlog" }),
     ]);
-    render(<IncidentsPage />);
+    render(<AlertsPage />);
     await screen.findByText("Inventory disk full");
-    await userEvent.type(screen.getByLabelText("Search incidents by name"), "disk full");
+    await userEvent.type(screen.getByLabelText("Search by name"), "disk full");
     expect(screen.getByText("Inventory disk full")).toBeInTheDocument();
     expect(screen.queryByText("Orders queue backlog")).not.toBeInTheDocument();
-    expect(screen.getByText("1 incident")).toBeInTheDocument();
-    await userEvent.clear(screen.getByLabelText("Search incidents by name"));
-    await userEvent.type(screen.getByLabelText("Search incidents by name"), "nothing like this");
-    expect(screen.getByText("No incidents match these filters.")).toBeInTheDocument();
+    expect(screen.getByText("1 item")).toBeInTheDocument();
+    await userEvent.clear(screen.getByLabelText("Search by name"));
+    await userEvent.type(screen.getByLabelText("Search by name"), "nothing like this");
+    expect(screen.getByText("No items match these filters.")).toBeInTheDocument();
   });
 
   it("filters by service, severity and opened date and time", async () => {
-    render(<IncidentsPage />);
+    render(<AlertsPage />);
     await screen.findByText("Checkout errors");
     await screen.findByRole("option", { name: "checkout-service" });
     await userEvent.selectOptions(screen.getByLabelText("Filter by service"), "checkout-service");
@@ -370,30 +426,30 @@ describe("Incident list", () => {
         service_id: "checkout-service",
         severity: "High",
         opened_from: expectedFrom,
+        with_intake: true,
         limit: 200,
       }),
     );
     await userEvent.click(screen.getByRole("button", { name: "Clear filters" }));
-    await waitFor(() => expect(auth.api.listIncidents).toHaveBeenLastCalledWith({ limit: 200 }));
+    await waitFor(() => expect(auth.api.listIncidents).toHaveBeenLastCalledWith({ with_intake: true, limit: 200 }));
   });
 
   it("shows opened and closed times in 24-hour format", async () => {
     auth.api.listIncidents.mockResolvedValue([
       incident({ status: "closed", created_at: "2026-11-25T16:18:00", closed_at: "2026-11-26T07:05:00" }),
     ]);
-    render(<IncidentsPage />);
+    render(<AlertsPage />);
     await screen.findByText("Checkout errors");
     const table = within(screen.getByRole("table"));
-    expect(table.getByRole("columnheader", { name: "Opened" })).toBeInTheDocument();
-    expect(table.getByRole("columnheader", { name: "Closed" })).toBeInTheDocument();
-    expect(table.getAllByText("25 Nov 2026, 16:18").length).toBeGreaterThan(0);
-    expect(table.getByText("26 Nov 2026, 07:05")).toBeInTheDocument();
+    expect(table.getByRole("columnheader", { name: "Opened · Closed" })).toBeInTheDocument();
+    expect(table.getAllByText(/25 Nov 2026, 16:18/).length).toBeGreaterThan(0);
+    expect(table.getByText("Closed 26 Nov 2026, 07:05")).toBeInTheDocument();
   });
 
   it("shows and changes who is working on an incident", async () => {
     auth.api.listIncidents.mockResolvedValue([incident({ assigned_to: "u3", assigned_to_email: "ana@example.com" })]);
     auth.api.assign.mockResolvedValue(incident({ assigned_to: "u1", assigned_to_email: "sam@example.com" }));
-    render(<IncidentsPage />);
+    render(<AlertsPage />);
     const select = await screen.findByRole("combobox", { name: "Assigned to" });
     await waitFor(() => expect(select).toHaveValue("u3"));
     expect(within(select).getAllByRole("option").map((o) => o.textContent)).toEqual([
@@ -411,7 +467,7 @@ describe("Incident list", () => {
   it("shows viewers the assignee's name only", async () => {
     auth.state = { status: "signed_in", me: viewer };
     auth.api.listIncidents.mockResolvedValue([incident({ assigned_to: "u3", assigned_to_email: "ana@example.com" })]);
-    render(<IncidentsPage />);
+    render(<AlertsPage />);
     await screen.findByText("Checkout errors");
     expect(screen.queryByRole("combobox", { name: "Assigned to" })).not.toBeInTheDocument();
     expect(screen.getByText("ana")).toHaveAttribute("title", "ana@example.com");
@@ -420,7 +476,7 @@ describe("Incident list", () => {
 
   it("shows viewers the status without a dropdown", async () => {
     auth.state = { status: "signed_in", me: viewer };
-    render(<IncidentsPage />);
+    render(<AlertsPage />);
     await screen.findByText("Checkout errors");
     expect(screen.queryByRole("combobox", { name: "Change status" })).not.toBeInTheDocument();
     expect(within(screen.getByRole("table")).getByText("Open")).toBeInTheDocument();
@@ -428,28 +484,21 @@ describe("Incident list", () => {
 
   it("shows closed incidents without a dropdown", async () => {
     auth.api.listIncidents.mockResolvedValue([incident({ status: "closed" })]);
-    render(<IncidentsPage />);
+    render(<AlertsPage />);
     await screen.findByText("Checkout errors");
     expect(screen.queryByRole("combobox", { name: "Change status" })).not.toBeInTheDocument();
   });
 
   it("says when there are no incidents", async () => {
     auth.api.listIncidents.mockResolvedValue([]);
-    render(<IncidentsPage />);
-    expect(await screen.findByText("No incidents yet.")).toBeInTheDocument();
+    render(<AlertsPage />);
+    expect(await screen.findByText("No items yet.")).toBeInTheDocument();
   });
 
   it("shows load errors", async () => {
     auth.api.listIncidents.mockRejectedValue(new ApiError(0, "Can't reach the AegisFlow backend. Is it running?"));
-    render(<IncidentsPage />);
+    render(<AlertsPage />);
     expect(await screen.findByText(/Can't reach the AegisFlow backend/)).toBeInTheDocument();
-  });
-
-  it("hides 'Report an alert' from viewers", async () => {
-    auth.state = { status: "signed_in", me: viewer };
-    render(<IncidentsPage />);
-    await screen.findByText("Checkout errors");
-    expect(screen.queryByRole("link", { name: /Report an alert/ })).not.toBeInTheDocument();
   });
 });
 
@@ -462,8 +511,12 @@ describe("Incident detail", () => {
     expect(await screen.findByText("The payment API is failing.")).toBeInTheDocument();
     expect(screen.getByText("1) Likely root cause").tagName).toBe("STRONG");
     expect(screen.getByText("87%")).toBeInTheDocument();
-    expect(screen.getByText("Payment Service (gRPC)")).toBeInTheDocument();
-    expect(screen.getByText(/API Gateway · 1 step away/)).toBeInTheDocument();
+    const picture = screen.getByRole("group", { name: "Services around this incident" });
+    const deps = within(within(picture).getByRole("region", { name: "It depends on" }));
+    expect(deps.getByText("Payment Service")).toBeInTheDocument();
+    expect(deps.getByText("service · gRPC")).toBeInTheDocument();
+    const direct = within(within(picture).getByRole("region", { name: "Depend on it directly" }));
+    expect(direct.getByText("API Gateway")).toBeInTheDocument();
     expect(await screen.findByText("Incident opened")).toBeInTheDocument();
   });
 
@@ -518,8 +571,26 @@ describe("Incident detail", () => {
       incident({ grouped_services: ["order-service"], probable_cause: { id: "payment-service", name: "Payment Service" } }),
     );
     render(<IncidentPage />);
-    expect(await screen.findByText("Probable cause")).toBeInTheDocument();
+    // Once the analysis has loaded, the cause is the direct dependency it names.
+    await waitFor(() => {
+      const deps = within(screen.getByRole("region", { name: "It depends on" }));
+      expect(deps.getByText("Payment Service").closest("li")).toHaveTextContent("Probable cause");
+    });
+    expect(screen.getByText("Also alerting, through a shared dependency")).toBeInTheDocument();
     expect(screen.getByText("order-service")).toBeInTheDocument();
+  });
+
+  it("marks a dependency that has its own active incident", async () => {
+    auth.api.listServices.mockResolvedValue([
+      { id: "payment-service", name: "Payment Service", type: "service", tier: "critical", retired_at: null },
+    ]);
+    auth.api.listIncidents.mockImplementation(async (filters: { status?: string }) =>
+      filters.status === "open" ? [incident(), incident({ id: "inc-pay", service_id: "payment-service" })] : [],
+    );
+    render(<IncidentPage />);
+    const link = await screen.findByRole("link", { name: /Also alerting: open Payment Service's active incident/ });
+    expect(link).toHaveAttribute("href", "/incidents/inc-pay");
+    expect(auth.api.listIncidents).toHaveBeenCalledWith({ status: "mitigating", limit: 200 });
   });
 
   it("changes the status from the detail page and reloads the timeline", async () => {
@@ -545,6 +616,77 @@ describe("Incident detail", () => {
     expect(await screen.findByText(/rated this incident low risk/)).toBeInTheDocument();
   });
 
+  it("corrects the category and severity during review", async () => {
+    auth.api.getIncident.mockResolvedValue(
+      incident({ needs_review: true, review_reasons: ["category_unknown"], incident_category: "unknown", severity: "Low" }),
+    );
+    auth.api.correctTriage.mockResolvedValue(incident({ incident_category: "dependency", severity: "High" }));
+    render(<IncidentPage />);
+    const notice = (await screen.findByText("This incident needs a person to check it")).closest("[role]") ?? document.body;
+    const form = within(notice as HTMLElement);
+    expect(form.getByRole("button", { name: "Confirm it's right" })).toBeEnabled();
+    await userEvent.selectOptions(form.getByLabelText("Category"), "dependency");
+    await userEvent.selectOptions(form.getByLabelText("Severity"), "High");
+    await userEvent.type(form.getByLabelText("Note (optional)"), "card provider outage");
+    await userEvent.click(form.getByRole("button", { name: "Save correction" }));
+    await waitFor(() =>
+      expect(auth.api.correctTriage).toHaveBeenCalledWith("inc-1", {
+        incident_category: "dependency",
+        severity: "High",
+        note: "card provider outage",
+      }),
+    );
+    expect(auth.api.completeReview).not.toHaveBeenCalled();
+  });
+
+  it("confirms an unsure triage without changing it", async () => {
+    auth.api.getIncident.mockResolvedValue(incident({ needs_review: true, review_reasons: ["low_severity_confidence"] }));
+    auth.api.completeReview.mockResolvedValue(incident());
+    render(<IncidentPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Confirm it's right" }));
+    await waitFor(() => expect(auth.api.completeReview).toHaveBeenCalledWith("inc-1", ""));
+    expect(auth.api.correctTriage).not.toHaveBeenCalled();
+  });
+
+  it("lets a responder correct the triage later, and shows who did", async () => {
+    auth.api.getIncident.mockResolvedValue(
+      incident({ triage_corrected_at: "2026-12-08T09:30:00", triage_corrected_by: "sam@example.com" }),
+    );
+    auth.api.correctTriage.mockRejectedValue(new ApiError(409, "A closed incident can't be changed"));
+    render(<IncidentPage />);
+    expect(await screen.findByText(/Set by sam@example.com on 8 Dec 2026, 09:30/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Correct the category or severity" }));
+    expect(screen.getByRole("button", { name: "Confirm it's right" })).toBeDisabled(); // nothing changed yet
+    await userEvent.selectOptions(screen.getByLabelText("Severity"), "Moderate");
+    await userEvent.click(screen.getByRole("button", { name: "Save correction" }));
+    expect(await screen.findByText("A closed incident can't be changed")).toBeInTheDocument();
+    expect(auth.api.correctTriage).toHaveBeenCalledWith("inc-1", { incident_category: undefined, severity: "Moderate", note: "" });
+  });
+
+  it("does not offer corrections or the AI to viewers", async () => {
+    auth.state = { status: "signed_in", me: viewer };
+    auth.api.getAnalyses.mockResolvedValue([analysis({ llm_reasoning: null, analysis_source: "skipped" })]);
+    render(<IncidentPage />);
+    expect(await screen.findByText(/rated this incident low risk/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Correct the category or severity" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Run the AI analysis/ })).not.toBeInTheDocument();
+  });
+
+  it("runs the AI analysis on request when it was skipped", async () => {
+    auth.api.getAnalyses.mockResolvedValue([analysis({ llm_reasoning: null, analysis_source: "skipped" })]);
+    render(<IncidentPage />);
+    const calls = auth.api.getIncident.mock.calls.length;
+    await userEvent.click(await screen.findByRole("button", { name: "Run the AI analysis anyway" }));
+    await waitFor(() => expect(auth.api.requestAiAnalysis).toHaveBeenCalledWith("inc-1"));
+    await waitFor(() => expect(auth.api.getIncident.mock.calls.length).toBeGreaterThan(calls));
+  });
+
+  it("does not offer the AI again when it already ran", async () => {
+    render(<IncidentPage />);
+    await screen.findByText("The payment API is failing.");
+    expect(screen.queryByRole("button", { name: /Run the AI analysis/ })).not.toBeInTheDocument();
+  });
+
   it("says when the incident doesn't exist", async () => {
     auth.api.getIncident.mockRejectedValue(new ApiError(404, "Incident not found"));
     render(<IncidentPage />);
@@ -552,24 +694,115 @@ describe("Incident detail", () => {
   });
 });
 
-// --- alert form ----------------------------------------------------------------
+// --- alerts & tickets ------------------------------------------------------------
 
-describe("Report an alert", () => {
+function monitoringAlert(overrides: Partial<AlertRecord> = {}): AlertRecord {
+  return ticket({
+    id: "al-9",
+    source: "alertmanager",
+    title: "CheckoutHttp5xxRateHigh",
+    description: "checkout-api 5xx error rate is 8.4% (threshold > 2% for 5m)",
+    source_severity: "page",
+    labels: { alertname: "CheckoutHttp5xxRateHigh", service: "checkout-api", env: "prod", region: "ap-southeast-1" },
+    url: "https://runbooks.internal/checkout-5xx",
+    received_by: "apikey:prometheus-prod",
+    service_id: "checkout-api",
+    ...overrides,
+  });
+}
+
+describe("Alerts & tickets", () => {
+  it("marks each row by what opened it, with the ticket rows striped", async () => {
+    auth.api.listIncidents.mockResolvedValue([
+      incident({ intake: { alerts: 2, tickets: 1 } }),
+      incident({ id: "inc-2", source: "manual", alert: "[manual] Customers can't pay", intake: { alerts: 0, tickets: 1 } }),
+      incident({ id: "inc-3", source: null, alert: "Made by a script", intake: { alerts: 0, tickets: 0 } }),
+    ]);
+    render(<AlertsPage />);
+    await screen.findByText("Checkout errors");
+    const [alertRow, ticketRow, apiRow] = screen.getAllByRole("row").slice(1);
+    expect(within(alertRow).getByText("Alert · Alertmanager")).toBeInTheDocument();
+    expect(within(ticketRow).getByText("Ticket")).toBeInTheDocument();
+    expect(within(apiRow).getByText("API")).toBeInTheDocument();
+    expect(ticketRow).toHaveAttribute("data-kind", "ticket");
+    expect(ticketRow.firstElementChild).toHaveClass("border-l-violet-400");
+    expect(alertRow.firstElementChild).not.toHaveClass("border-l-violet-400");
+    // Status, assignee, opened and closed are on every row.
+    expect(within(alertRow).getByRole("combobox", { name: "Change status" })).toBeInTheDocument();
+    expect(within(ticketRow).getByRole("combobox", { name: "Assigned to" })).toBeInTheDocument();
+    expect(within(ticketRow).getByText("Not closed")).toBeInTheDocument();
+    // What came in is summed up; an incident made through the API has nothing to show.
+    expect(within(alertRow).getByRole("button", { name: "Show 2 alerts · 1 ticket" })).toBeInTheDocument();
+    expect(within(apiRow).queryByRole("button", { name: /Show/ })).toBeNull();
+    expect(auth.api.listIncidents).toHaveBeenCalledWith(expect.objectContaining({ with_intake: true }));
+  });
+
+  it("expands a row to show the alerts and tickets behind it, without opening it", async () => {
+    auth.api.listIncidents.mockResolvedValue([incident({ intake: { alerts: 1, tickets: 1 } })]);
+    render(<AlertsPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Show 1 alert · 1 ticket" }));
+    const list = within(await screen.findByRole("list", { name: "What came in" }));
+    expect(auth.api.listIncidentIntake).toHaveBeenCalledWith("inc-1");
+    expect(nav.push).not.toHaveBeenCalled();
+    // The alert: the tool, its key, labels, runbook and the tool's own severity.
+    expect(list.getByText("Alert · Alertmanager")).toBeInTheDocument();
+    expect(list.getByText(/Sent by Alertmanager \(key prometheus-prod\)/)).toBeInTheDocument();
+    expect(list.getByText("env=prod")).toBeInTheDocument();
+    expect(list.queryByText(/alertname=/)).toBeNull();
+    expect(list.getByRole("link", { name: /Runbook/ })).toHaveAttribute("href", "https://runbooks.internal/checkout-5xx");
+    expect(list.getByText("Tool's severity: page")).toBeInTheDocument();
+    // The ticket: who filed it, their words and their estimate.
+    expect(list.getByText(/Filed by sam@example.com/)).toBeInTheDocument();
+    expect(list.getByText("Three customers called about declined cards")).toBeInTheDocument();
+    expect(list.getByText("Filer's estimate: High")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Hide 1 alert · 1 ticket" }));
+    expect(screen.queryByRole("list", { name: "What came in" })).toBeNull();
+  });
+
+  it("has tabs with counts that switch the list", async () => {
+    render(<AlertsPage />);
+    expect(await screen.findByRole("tab", { name: /All\s*3/ })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: /Alerts\s*2/ })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("tab", { name: /Tickets\s*1/ }));
+    expect(nav.replace).toHaveBeenCalledWith(expect.stringMatching(/\?type=ticket$/));
+  });
+
+  it("opens on the tab in the address", async () => {
+    nav.search = new URLSearchParams("type=ticket");
+    render(<AlertsPage />);
+    expect(await screen.findByRole("tab", { name: /Tickets/ })).toHaveAttribute("aria-selected", "true");
+    expect(auth.api.listIncidents).toHaveBeenCalledWith(expect.objectContaining({ origin: "ticket" }));
+    expect(await screen.findByText("1 ticket")).toBeInTheDocument();
+  });
+
+  it("offers 'File a ticket' to responders only", async () => {
+    render(<AlertsPage />);
+    await screen.findByText("Checkout errors");
+    expect(screen.getByRole("link", { name: "File a ticket" })).toHaveAttribute("href", "/tickets/new");
+    cleanup();
+    auth.state = { status: "signed_in", me: viewer };
+    render(<AlertsPage />);
+    await screen.findByText("Checkout errors");
+    expect(screen.queryByRole("link", { name: "File a ticket" })).not.toBeInTheDocument();
+  });
+});
+
+describe("File a ticket", () => {
   it("is not available to viewers", () => {
     auth.state = { status: "signed_in", me: viewer };
-    render(<NewAlertPage />);
-    expect(screen.getByText("You can't report alerts")).toBeInTheDocument();
+    render(<NewTicketPage />);
+    expect(screen.getByText("You can't file tickets")).toBeInTheDocument();
   });
 
   it("offers active services from the service map", async () => {
-    render(<NewAlertPage />);
+    render(<NewTicketPage />);
     expect(await screen.findByRole("option", { name: "Checkout Service (checkout-service)" })).toBeInTheDocument();
     expect(screen.queryByRole("option", { name: /Old/ })).not.toBeInTheDocument();
   });
 
   it("checks the form before sending", async () => {
-    render(<NewAlertPage />);
-    await userEvent.click(screen.getByRole("button", { name: "Send alert" }));
+    render(<NewTicketPage />);
+    await userEvent.click(screen.getByRole("button", { name: "File ticket" }));
     expect(await screen.findByText("Choose the affected service.")).toBeInTheDocument();
     expect(screen.getByText("Describe the problem in a few words.")).toBeInTheDocument();
     expect(auth.api.submitAlert).not.toHaveBeenCalled();
@@ -577,13 +810,13 @@ describe("Report an alert", () => {
 
   it("submits and opens the resulting incident", async () => {
     auth.api.submitAlert.mockResolvedValue({ disposition: "created", incident_id: "inc-7", service_id: "checkout-service" });
-    render(<NewAlertPage />);
+    render(<NewTicketPage />);
     await screen.findByRole("option", { name: /Checkout Service/ });
     await userEvent.selectOptions(screen.getByLabelText("Affected service"), "checkout-service");
     await userEvent.type(screen.getByLabelText("Summary"), "Checkout is down");
     await userEvent.selectOptions(screen.getByLabelText("How serious is it?"), "high");
-    await userEvent.click(screen.getByRole("button", { name: "Send alert" }));
-    await waitFor(() => expect(nav.push).toHaveBeenCalledWith("/incidents/inc-7?from=alert&d=created"));
+    await userEvent.click(screen.getByRole("button", { name: "File ticket" }));
+    await waitFor(() => expect(nav.push).toHaveBeenCalledWith("/incidents/inc-7?from=ticket&d=created"));
     expect(auth.api.submitAlert).toHaveBeenCalledWith({
       service_id: "checkout-service",
       title: "Checkout is down",
@@ -594,28 +827,28 @@ describe("Report an alert", () => {
 
   it("explains an alert that opened no incident", async () => {
     auth.api.submitAlert.mockResolvedValue({ disposition: "suppressed", incident_id: null, service_id: "checkout-service" });
-    render(<NewAlertPage />);
+    render(<NewTicketPage />);
     await screen.findByRole("option", { name: /Checkout Service/ });
     await userEvent.selectOptions(screen.getByLabelText("Affected service"), "checkout-service");
     await userEvent.type(screen.getByLabelText("Summary"), "Planned restart");
-    await userEvent.click(screen.getByRole("button", { name: "Send alert" }));
+    await userEvent.click(screen.getByRole("button", { name: "File ticket" }));
     expect(await screen.findByText(/is in a maintenance window/)).toBeInTheDocument();
     expect(nav.push).not.toHaveBeenCalled();
   });
 
   it("shows the backend's error", async () => {
     auth.api.submitAlert.mockRejectedValue(new ApiError(503, "Alert could not be stored; please retry"));
-    render(<NewAlertPage />);
+    render(<NewTicketPage />);
     await screen.findByRole("option", { name: /Checkout Service/ });
     await userEvent.selectOptions(screen.getByLabelText("Affected service"), "checkout-service");
     await userEvent.type(screen.getByLabelText("Summary"), "Checkout is down");
-    await userEvent.click(screen.getByRole("button", { name: "Send alert" }));
+    await userEvent.click(screen.getByRole("button", { name: "File ticket" }));
     expect(await screen.findByText("Alert could not be stored; please retry")).toBeInTheDocument();
   });
 
   it("lets people type the service when the service map is down", async () => {
     auth.api.listServices.mockRejectedValue(new ApiError(503, "Service map unavailable"));
-    render(<NewAlertPage />);
+    render(<NewTicketPage />);
     const input = await screen.findByPlaceholderText("payment-service");
     expect(input.tagName).toBe("INPUT");
     expect(screen.getByText(/service map can't be reached/)).toBeInTheDocument();

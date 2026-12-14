@@ -1,0 +1,28 @@
+{
+  "based_on_version": 3,
+  "questions": {
+    "incident_category": {
+      "instructions": "Based on `alert`, what is the primary category of this incident?",
+      "criteria": {
+        "infrastructure": "Hardware, network, or cloud-provider failure.",
+        "application": "Bug or regression in application code.",
+        "database": "Database connectivity, query, or data-integrity issue.",
+        "dependency": "A downstream third-party or internal service is failing.",
+        "security": "Potential breach, DDoS, or abnormal access pattern.",
+        "unknown": "Cannot be determined from the available information."
+      }
+    },
+    "severity": {
+      "instructions": "How severe is the incident described in `alert`? Consider customer impact, revenue loss, and blast radius. Rate the impact as it is now: a problem that will only cause harm later (for example a certificate or disk running out in days or weeks) is at most Moderate, unless it will cause harm within hours.",
+      "levels": [
+        "Low – nothing needs doing: a one-off blip that already recovered, a planned or routine event, or a warning with no effect on customers or on background work.",
+        "Moderate – something is broken or degraded and needs attention today, though customers are barely affected: background work (jobs, email, SMS, queues) delayed or failing, errors somewhat above normal, or a problem whose impact is still unclear.",
+        "High – significant customer impact, partial outage: a noticeable share of customers get errors, timeouts or failed actions (including payment or checkout errors for a smaller or unstated share), or a security control is under active attack.",
+        "Critical – full or near-full outage, or a large failure of the core money path: roughly a fifth or more of payments or checkouts failing, fraud checks switched off for all payments, a likely breach, or a payment system about to run out within minutes."
+      ]
+    },
+    "needs_escalation": {
+      "instructions": "Does `alert` describe a situation that requires immediate escalation to the incident response team right now, without waiting for further diagnosis?"
+    }
+  }
+}

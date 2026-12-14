@@ -6,8 +6,10 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useState } from "react";
 
+import { RunHistory } from "@/components/calibration-history";
 import { FailureExplanation, FinalReview, GateResults, ProcessView } from "@/components/calibration-views";
 import { ProblemAlert, QuestionSetBadge, RollbackButton, WordingDiff } from "@/components/question-sets";
+import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -15,8 +17,17 @@ import { Alert } from "@/components/ui/field";
 import { ApiError } from "@/lib/api";
 import { hasRole, useAuth, useMe } from "@/lib/auth";
 import { formatDateTime } from "@/lib/format";
-import { FIELD_GROUPS, calibrationRunning, gatePassed, toWording, versionLabel } from "@/lib/questions";
-import type { AlertOverride, QuestionSetDetail, QuestionSetList } from "@/lib/types";
+import {
+  FIELD_GROUPS,
+  calibrationRunning,
+  gatePassed,
+  originText,
+  toWording,
+  versionLabel,
+  wordingSourceText,
+} from "@/lib/questions";
+import type { Tone } from "@/lib/format";
+import type { AlertOverride, QuestionSetDetail, QuestionSetList, WordingSource } from "@/lib/types";
 import { useQuery } from "@/lib/use-query";
 
 export default function QuestionSetPage() {
@@ -82,8 +93,9 @@ function QuestionSetView({ version }: { version: number }) {
               {data.rationale ? <p className="text-sm break-words text-muted-foreground">{data.rationale}</p> : null}
               {data.created_at ? (
                 <p className="text-xs text-muted-foreground">
-                  {formatDateTime(data.created_at)} · {data.created_by}
-                  {data.drafted_by_model ? ` · drafted by ${data.drafted_by_model}` : ""}
+                  {formatDateTime(data.created_at)} · {data.created_by} · {originText(data)}
+                  {data.drafted_by_model ? ` (${data.drafted_by_model})` : ""}
+                  {data.edited_by ? ` · edited by ${data.edited_by}, ${formatDateTime(data.edited_at)}` : ""}
                   {data.approved_by ? ` · approved by ${data.approved_by}` : ""}
                 </p>
               ) : null}
@@ -91,8 +103,26 @@ function QuestionSetView({ version }: { version: number }) {
             {admin ? (
               <div className="flex flex-wrap items-start gap-2">
                 {data.active ? <RollbackButton activeVersion={version} onDone={() => void refresh()} /> : null}
-                <Link href={`/triage/questions/new?from=${version}`} className={cn(buttonVariants({ variant: "outline" }))}>
-                  New version from this
+                {data.profile_id ? (
+                  <Link
+                    href={`/triage/profiles/${data.profile_id}`}
+                    className={cn(buttonVariants({ variant: "outline" }))}
+                  >
+                    Its system profile
+                  </Link>
+                ) : null}
+                {data.editable ? (
+                  <Link href={`/triage/questions/${version}/edit`} className={cn(buttonVariants())}>
+                    Edit wording
+                  </Link>
+                ) : null}
+                <Link
+                  href={`/triage/questions/new?from=${version}`}
+                  className={cn(buttonVariants({ variant: "outline" }))}
+                >
+                  {version !== 0 && !data.editable && data.status !== "draft" && data.status !== "approved"
+                    ? "Edit a copy"
+                    : "New version from this"}
                 </Link>
               </div>
             ) : null}
@@ -122,7 +152,15 @@ function QuestionSetView({ version }: { version: number }) {
 
 type Action = "calibrate" | "approve" | "reject" | "activate";
 
-const CONFIRM: Record<Action, { title: string; label: string; destructive?: boolean; body: (v: number) => string }> = {
+const CONFIRM: Record<
+  Action,
+  {
+    title: string;
+    label: string;
+    destructive?: boolean;
+    body: (v: number) => string;
+  }
+> = {
   calibrate: {
     title: "Run the calibration?",
     label: "Run calibration",
@@ -161,7 +199,10 @@ function CalibrationSection({
   const { api } = useAuth();
   const [confirming, setConfirming] = useState<Action | null>(null);
   const [busy, setBusy] = useState<Action | null>(null);
-  const [problem, setProblem] = useState<{ message: string; errors: string[] } | null>(null);
+  const [problem, setProblem] = useState<{
+    message: string;
+    errors: string[];
+  } | null>(null);
   // Alert changes to send with the next calibration (from the failure explanation).
   const [overrides, setOverrides] = useState<AlertOverride[] | null>(null);
 
@@ -272,6 +313,8 @@ function CalibrationSection({
         />
       ) : null}
 
+      <RunHistory set={set} />
+
       {confirming ? (
         <ConfirmDialog
           open
@@ -339,15 +382,33 @@ function DiffCard({ set, activeVersion }: { set: QuestionSetDetail; activeVersio
   );
 }
 
+const ORIGIN_TONE: Record<WordingSource, Tone> = {
+  ai: "info",
+  ai_edited: "warning",
+  hand: "info",
+  rubric: "success",
+  unchanged: "neutral",
+};
+
 function WordingCard({ set }: { set: QuestionSetDetail }) {
   const wording = toWording(set.questions);
   return (
     <Card>
-      <CardHeader title="Full wording" />
+      <CardHeader
+        title="Full wording"
+        description={set.origin ? "Each question says where its wording came from" : undefined}
+      />
       <CardBody className="space-y-5">
         {FIELD_GROUPS.map((group) => (
           <section key={group.title}>
-            <h3 className="text-sm font-semibold">{group.title}</h3>
+            <h3 className="flex flex-wrap items-center gap-2 text-sm font-semibold">
+              {group.title}
+              {set.origin ? (
+                <Badge tone={ORIGIN_TONE[set.origin.questions[group.question]]}>
+                  {wordingSourceText(set.origin.questions[group.question], set.based_on_version)}
+                </Badge>
+              ) : null}
+            </h3>
             <dl className="mt-1 divide-y text-sm">
               {group.fields.map((f) => (
                 <div key={f.field} className="grid gap-1 py-2 sm:grid-cols-[9rem_minmax(0,1fr)]">

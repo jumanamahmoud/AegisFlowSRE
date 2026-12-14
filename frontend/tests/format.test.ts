@@ -82,6 +82,27 @@ describe("labels", () => {
 });
 
 describe("eventDetail", () => {
+  it("describes a triage correction and a requested AI analysis", () => {
+    expect(
+      eventDetail({
+        event_type: "triage.corrected",
+        payload: {
+          from: { category: "unknown", severity: "Low" },
+          to: { category: "dependency", severity: "Low" },
+          note: "card provider outage",
+        },
+      }),
+    ).toBe('Unknown → Dependency · "card provider outage"');
+    expect(
+      eventDetail({ event_type: "triage.corrected", payload: { from: { severity: null }, to: { severity: "High" } } }),
+    ).toBe("Pending → High");
+    expect(eventDetail({ event_type: "analysis.queued", payload: { force_ai: true } })).toBe(
+      "A person asked for the AI analysis",
+    );
+    expect(eventDetail({ event_type: "analysis.queued", payload: {} })).toBeNull();
+    expect(eventLabel("triage.corrected")).toBe("Triage corrected by a person");
+  });
+
   it("shows status changes", () => {
     expect(eventDetail({ event_type: "incident.status_changed", payload: { from: "open", to: "mitigating" } })).toBe(
       "Open → Mitigating",
@@ -234,11 +255,11 @@ describe("shortName", () => {
 describe("safeNext", () => {
   it.each([
     ["/incidents/abc", "/incidents/abc"],
-    [null, "/incidents"],
-    ["https://evil.example", "/incidents"],
-    ["//evil.example", "/incidents"],
-    ["/\\evil.example", "/incidents"],
-    ["/login", "/incidents"],
+    [null, "/alerts"],
+    ["https://evil.example", "/alerts"],
+    ["//evil.example", "/alerts"],
+    ["/\\evil.example", "/alerts"],
+    ["/login", "/alerts"],
   ])("%s -> %s", (next, expected) => {
     expect(safeNext(next)).toBe(expected);
   });

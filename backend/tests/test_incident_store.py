@@ -56,11 +56,18 @@ class TestSupabaseClient:
         monkeypatch.setenv("SUPABASE_SECRET_KEY", "sb_secret_abc")
         calls = []
         monkeypatch.setattr(
-            supabase_client, "create_client", lambda url, key: calls.append((url, key)) or object()
+            supabase_client, "create_client", lambda url, key, options=None: calls.append((url, key)) or object()
         )
         first = supabase_client.get_supabase()
         assert supabase_client.get_supabase() is first
         assert calls == [("https://x.supabase.co", "sb_secret_abc")]
+
+    def test_client_uses_implicit_flow(self, monkeypatch):
+        """Emailed "choose your password" links must carry the session in the
+        link; a PKCE code could only be redeemed by this server-side client."""
+        monkeypatch.setenv("SUPABASE_URL", "https://x.supabase.co")
+        monkeypatch.setenv("SUPABASE_SECRET_KEY", "sb_secret_abc")
+        assert supabase_client.get_supabase().auth._flow_type == "implicit"
 
     def test_legacy_names_are_accepted(self, monkeypatch):
         monkeypatch.setenv("NEXT_PUBLIC_SUPABASE_URL", "https://y.supabase.co")
@@ -219,7 +226,7 @@ class TestPerThreadClient:
     def _env(self, monkeypatch):
         monkeypatch.setenv("SUPABASE_URL", "https://x.supabase.co")
         monkeypatch.setenv("SUPABASE_SECRET_KEY", "sb_secret_abc")
-        monkeypatch.setattr(supabase_client, "create_client", lambda url, key: object())
+        monkeypatch.setattr(supabase_client, "create_client", lambda url, key, options=None: object())
         supabase_client.reset_supabase_client()
         yield
         supabase_client.reset_supabase_client()

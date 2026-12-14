@@ -261,12 +261,58 @@ def gate_notes(candidate: Metrics, baseline: Metrics, cand_results: list[dict], 
     return notes
 
 
-def gate_check(candidate: Metrics, baseline: Metrics) -> dict:
+def category_changes(cand_results: list[dict], base_results: list[dict], margin: int = NOISE_MARGIN) -> dict:
+    """The category comparison behind the gate, alert by alert: which alerts
+    the candidate got right and the reference wrong ("gained"), and the other
+    way round ("lost"). The scores differ by ``len(gained) - len(lost)``.
+    ``within_noise``: the gap is no bigger than the same wording's run-to-run
+    variation, so a rerun can change the verdict with no change to the wording."""
+    base = {r["id"]: r for r in base_results}
+    gained, lost = [], []
+    for c in cand_results:
+        b = base.get(c["id"])
+        if b is None:
+            continue
+        c_ok = c["incident_category"] == c["expected_category"]
+        b_ok = b["incident_category"] == b["expected_category"]
+        if c_ok and not b_ok:
+            gained.append(c["id"])
+        elif b_ok and not c_ok:
+            lost.append(c["id"])
+    cand_correct = sum(1 for c in cand_results if c["incident_category"] == c["expected_category"])
+    base_correct = sum(1 for b in base_results if b["incident_category"] == b["expected_category"])
+    return {"candidate": cand_correct, "baseline": base_correct, "total": len(cand_results),
+            "gained": gained, "lost": lost, "margin": margin,
+            "within_noise": abs(cand_correct - base_correct) <= margin}
+
+
+def serious_downgrades(cand_results: list[dict], base_results: list[dict]) -> list[str]:
+    """Alerts labelled High or Critical that the candidate rates below their
+    label AND lower than the version in use does: a wording that talks Jev out
+    of a serious rating (as the first full drafts did, 2026-11-29)."""
+    base = {r["id"]: r["severity_score"] for r in base_results}
+    return [r["id"] for r in cand_results
+            if r["expected_severity"] >= 2 and r["id"] in base
+            and r["severity_score"] < r["expected_severity"] and r["severity_score"] < base[r["id"]]]
+
+
+def severity_wording_changed(candidate_spec: dict | None, baseline_spec: dict | None) -> bool:
+    """Whether the severity question differs. When it doesn't, any severity
+    difference is Jev's run-to-run variation and isn't held against the draft."""
+    if candidate_spec is None or baseline_spec is None:
+        return False
+    return not _same_wording({"s": candidate_spec.get("severity")}, {"s": baseline_spec.get("severity")})
+
+
+def gate_check(candidate: Metrics, baseline: Metrics, downgrades: list[str] | None = None) -> dict:
     """May the candidate question set be approved?
 
     1. no serious alert would skip the AI analysis (can't be overridden)
     2. every alert labelled "unknown" still goes to review
     3. category accuracy is no worse than the version in use
+    4. when the severity wording changed: no serious alert is rated lower
+       than the version in use rates it, and below its label
+       (``downgrades``, from ``serious_downgrades``)
     """
     failures = []
     if candidate.missed_serious:
@@ -276,7 +322,15 @@ def gate_check(candidate: Metrics, baseline: Metrics) -> dict:
     if candidate.category_correct < baseline.category_correct:
         failures.append(f"category accuracy drops from {baseline.category_correct} to "
                         f"{candidate.category_correct} of {candidate.total}")
+    if downgrades:
+        failures.append("serious alerts rated lower than with the version in use: " + ", ".join(downgrades))
     return {"passed": not failures, "failures": failures}
+
+
+def _downgrades_if_severity_changed(candidate, baseline, cand_results, base_results) -> list[str] | None:
+    if not severity_wording_changed(getattr(candidate, "spec", None), getattr(baseline, "spec", None)):
+        return None
+    return serious_downgrades(cand_results, base_results)
 
 
 #: Tries per sample (on top of the Jev client's own retries), with a pause between.
@@ -371,7 +425,7 @@ def compare_question_sets(samples: list[dict], candidate, baseline, policy: Tria
     cand_results = [r for r in cand_results if r["id"] not in failed]
     base_results = [r for r in base_results if r["id"] not in failed]
     cand, base = evaluate(cand_results, policy), evaluate(base_results, policy)
-    gate = gate_check(cand, base)
+    gate = gate_check(cand, base, _downgrades_if_severity_changed(candidate, baseline, cand_results, base_results))
     if failed:
         gate = {"passed": False, "failures": [
             f"{len(failed)} of {len(samples)} alerts couldn't be classified (is Jev slow or down?): "
@@ -391,6 +445,7 @@ def compare_question_sets(samples: list[dict], candidate, baseline, policy: Tria
         "gate_notes": gate_notes(cand, base, cand_results, base_results,
                                  getattr(candidate, "spec", None), getattr(baseline, "spec", None)),
         "answers": {"candidate": answer_breakdown(cand_results), "baseline": answer_breakdown(base_results)},
+        "category_changes": category_changes(cand_results, base_results),
         "results": {"candidate": cand_results, "baseline": base_results},
     }
 
@@ -416,7 +471,8 @@ def compare_many(samples: list[dict], candidates: dict, baseline, policy: Triage
            "candidates": {}}
     for name, results in cand_results.items():
         metrics = evaluate(keep(results), policy)
-        gate = gate_check(metrics, base)
+        gate = gate_check(metrics, base, _downgrades_if_severity_changed(
+            candidates[name], baseline, keep(results), keep(base_results)))
         if failed:
             gate = {"passed": False, "failures": [
                 f"{len(failed)} of {len(samples)} alerts couldn't be classified: "

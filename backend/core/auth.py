@@ -133,22 +133,29 @@ class RoleLookup:
     def __init__(self, client_factory: Callable = get_supabase, ttl_seconds: float = 30.0) -> None:
         self._client_factory = client_factory
         self._ttl = ttl_seconds
-        self._cache: dict[str, tuple[float, Role | None]] = {}
+        self._cache: dict[str, tuple[float, Role | None, bool]] = {}
         self._lock = threading.Lock()
 
-    def role_for(self, user_id: str) -> Role | None:
+    def lookup(self, user_id: str) -> tuple[Role | None, bool]:
+        """``(role, switched_off)``. A switched-off account (FR-55) keeps its
+        role row, so its history stays, but is refused."""
         now = time.monotonic()
         with self._lock:
             hit = self._cache.get(user_id)
             if hit and hit[0] > now:
-                return hit[1]
+                return hit[1], hit[2]
         rows = (
-            self._client_factory().table("user_roles").select("role").eq("user_id", user_id).execute().data
+            self._client_factory().table("user_roles").select("role, disabled_at").eq("user_id", user_id)
+            .execute().data
         )
         role = Role(rows[0]["role"]) if rows else None
+        off = bool(rows and rows[0].get("disabled_at"))
         with self._lock:
-            self._cache[user_id] = (now + self._ttl, role)
-        return role
+            self._cache[user_id] = (now + self._ttl, role, off)
+        return role, off
+
+    def role_for(self, user_id: str) -> Role | None:
+        return self.lookup(user_id)[0]
 
     def invalidate(self, user_id: str | None = None) -> None:
         with self._lock:
@@ -195,9 +202,12 @@ def get_current_user(
         raise _unauthorized("Invalid or expired token") from None
 
     user_id = claims["sub"]
-    role = roles.role_for(user_id)
+    role, switched_off = roles.lookup(user_id)
     if role is None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No role assigned to this account")
+    if switched_off:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="This account is switched off. Ask an administrator.")
     # Sync dependencies run in a worker thread, so a contextvar set here would
     # not reach the access-log middleware; request.state does.
     request.state.user_id = user_id

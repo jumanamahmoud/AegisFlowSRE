@@ -52,7 +52,8 @@ from engine.calibration import compare_question_sets
 from engine.gate_explain import explain_gate
 from engine.profile_alerts import build_alert_set, profile_facts, samples_for_calibration
 from engine.question_drafter import Draft, DraftError, draft_question_set
-from engine.service_facts import service_facts
+from engine.service_facts import facts_for_jev, service_facts
+from engine.severity_rubric import rubric_levels
 from engine.question_sets import (
     BUILTIN,
     BUILTIN_VERSION,
@@ -141,15 +142,27 @@ class ProfileUploadRequest(BaseModel):
 
 class DraftRequest(BaseModel):
     profile_id: str
-    scope: Literal["full", "category"] = Field(
-        default="full", description="full: reword all three questions. category: reword only the category "
-                                    "question; severity and escalation stay as in the active version")
+    scope: Literal["full", "category", "severity", "tailored", "rubric"] = Field(
+        default="rubric", description="rubric (default): reword the category question; the severity levels "
+                                      "are the fixed severity rubric (engine.severity_rubric) in its generic "
+                                      "words, with no AI; escalation stays as it is. full: reword all three "
+                                      "questions. category: reword only the category question; severity and escalation stay as in the active version. "
+                                    "severity: add this system's examples to the active version's severity "
+                                    "levels, which stay word for word; nothing else changes. tailored: reword "
+                                    "the category question and name this system's kinds of work in the fixed "
+                                    "severity rubric (engine.severity_rubric); escalation stays as it is")
 
 
 class ManualDraftRequest(BaseModel):
     questions: dict[str, Any]
     rationale: Optional[str] = Field(default=None, max_length=1000)
     profile_id: Optional[str] = None
+
+
+class EditRequest(BaseModel):
+    """New wording for a draft (the whole spec, as in a new version)."""
+    questions: dict[str, Any]
+    rationale: Optional[str] = Field(default=None, max_length=1000)
 
 
 class AlertOverride(BaseModel):
@@ -240,13 +253,61 @@ def _version_summary(row: dict, active_version: int) -> dict:
         "created_at": row.get("created_at"),
         "approved_by": row.get("approved_by"),
         "activated_at": row.get("activated_at"),
+        "edited_by": row.get("edited_by"),
+        "edited_at": row.get("edited_at"),
+        # A person can change the wording in place (an approved one goes back to draft).
+        "editable": row["status"] in QuestionSetStore.EDITABLE and not _calibration_running(row.get("calibration")),
         "calibration": _gate(row),
     }
 
 
+QUESTIONS = ("incident_category", "severity", "needs_escalation")
+
+
+def wording_origin(spec: dict, base_spec: dict, drafted_by_model: str | None,
+                   ai_spec: dict | None = None) -> dict:
+    """Where each question's wording came from, compared with the version it
+    was based on: "unchanged", "ai" (an AI draft reworded it), "hand" (a
+    person did), "ai_edited" (the AI reworded it, then a person changed the
+    AI's wording) or "rubric" (the fixed severity rubric,
+    engine.severity_rubric, written by code). ``ai_spec`` is the AI draft's
+    wording before any hand edit."""
+    by = "ai" if drafted_by_model else "hand"
+    generic_levels = rubric_levels()
+    out: dict[str, str] = {}
+    for q in QUESTIONS:
+        if spec.get(q) == base_spec.get(q):
+            out[q] = "unchanged"
+        elif drafted_by_model and ai_spec is not None and spec.get(q) != ai_spec.get(q):
+            out[q] = "ai_edited"
+        elif q == "severity" and spec[q].get("levels") == generic_levels:
+            out[q] = "rubric"
+        else:
+            out[q] = by
+    return {"by": by, "questions": out}
+
+
+def _base_spec(store: QuestionSetStore, row: dict) -> dict:
+    based_on = row.get("based_on_version")
+    base = store.get_set(based_on) if based_on else None
+    return base["questions"] if base else BUILTIN.spec
+
+
+def _profile_names(store: QuestionSetStore, ids: set[str]) -> dict[str, str | None]:
+    """System name of each profile id (None when it can't be read)."""
+    rows = {r["id"]: r for r in store.list_profiles(limit=100)} if ids else {}
+    out: dict[str, str | None] = {}
+    for pid in ids:
+        row = rows.get(pid) or store.get_profile(pid)
+        summary = _profile_summary(row)["summary"] if row else None
+        out[pid] = summary["system"] if summary else None
+    return out
+
+
 _BUILTIN_SUMMARY = {
     "version": BUILTIN_VERSION, "status": "built-in", "rationale": "The generic wording shipped with AegisFlow.",
-    "profile_id": None, "based_on_version": None, "drafted_by_model": None, "created_by": "system",
+    "profile_id": None, "profile_name": None, "based_on_version": None, "drafted_by_model": None,
+    "created_by": "system",
     "created_at": None, "approved_by": None, "activated_at": None, "calibration": None,
 }
 
@@ -361,7 +422,8 @@ def list_question_sets(sb: Client = Depends(get_supabase), user: Principal = Dep
     store = QuestionSetStore(sb)
     rows = store.list_sets()
     active = next((r["version"] for r in rows if r["status"] == "active"), BUILTIN_VERSION)
-    versions = [_version_summary(r, active) for r in rows]
+    names = _profile_names(store, {r["profile_id"] for r in rows if r.get("profile_id")})
+    versions = [{**_version_summary(r, active), "profile_name": names.get(r.get("profile_id"))} for r in rows]
     versions.append({**_BUILTIN_SUMMARY, "active": active == BUILTIN_VERSION})
     return {"active_version": active, "versions": versions, "policy": asdict(TriagePolicy.from_env())}
 
@@ -385,6 +447,12 @@ def get_question_set(version: int, sb: Client = Depends(get_supabase), user: Pri
         "changes_from_active": diff_specs(active.spec, row["questions"]),
         "changes_from_builtin": diff_specs(BUILTIN.spec, row["questions"]),
         "calibration_details": row.get("calibration"),
+        # Earlier runs, newest first: each with its verdict, reasons and what replaced it (a rerun or an edit).
+        "calibration_history": row.get("calibration_history") or [],
+        "profile_name": _profile_names(store, {row["profile_id"]}).get(row["profile_id"])
+        if row.get("profile_id") else None,
+        "origin": wording_origin(row["questions"], _base_spec(store, row), row.get("drafted_by_model"),
+                                 row.get("ai_questions")),
     }
 
 
@@ -414,6 +482,54 @@ def save_manual_draft(
            {"version": row["version"], "based_on_version": base.version, "by": "hand",
             "profile_id": payload.profile_id}, user.actor)
     return _version_summary(row, base.version)
+
+
+@router.patch("/question-sets/{version}")
+def edit_question_set(
+    version: int,
+    payload: EditRequest,
+    sb: Client = Depends(get_supabase),
+    graph=Depends(get_service_graph),
+    user: Principal = Depends(admin),
+) -> dict:
+    """Change a draft's wording by hand: an AI draft or a hand-written one,
+    before or after calibration. A calibration result or approval is for the
+    old wording, so it is cleared and the version must be calibrated again.
+    Active, retired and rejected versions are history: edit a copy instead
+    (POST /question-sets based on them)."""
+    if version == BUILTIN_VERSION:
+        raise _problem(status.HTTP_400_BAD_REQUEST, "The built-in version can't be edited; edit a copy instead")
+    store = QuestionSetStore(sb)
+    row = store.get_set(version)
+    if row is None:
+        raise _problem(status.HTTP_404_NOT_FOUND, f"Question set version {version} not found")
+    if row["status"] not in QuestionSetStore.EDITABLE:
+        raise _problem(status.HTTP_409_CONFLICT,
+                       f"Version {version} is '{row['status']}', so it can't be changed in place; "
+                       "edit a copy instead (it becomes a new draft)")
+    if _calibration_running(row.get("calibration")):
+        raise _problem(status.HTTP_409_CONFLICT, "Wait for the calibration to finish before editing")
+    profile = _load_profile(store, row["profile_id"])[1] if row.get("profile_id") else None
+    try:
+        spec = validate_spec(payload.questions, known_service_ids=_known_ids(profile, graph) or None)
+    except QuestionSetValidationError as exc:
+        raise _problem(status.HTTP_422_UNPROCESSABLE_ENTITY, "The questions don't have the required shape", exc.errors)
+    rationale = payload.rationale.strip() if payload.rationale and payload.rationale.strip() else None
+    if spec == row["questions"] and (rationale is None or rationale == row.get("rationale")):
+        raise _problem(status.HTTP_422_UNPROCESSABLE_ENTITY, "Nothing changed")
+    # Keep the AI's own wording the first time a person edits an AI draft.
+    ai_questions = row["questions"] if row.get("drafted_by_model") and not row.get("ai_questions") else None
+    cleared = [what for what, present in (("calibration", bool(row.get("calibration"))),
+                                          ("approval", row["status"] == "approved")) if present]
+    _archive_run(store, row, "edit")  # its result was for the old wording, but stays on record
+    try:
+        updated = store.edit(version, spec, user.actor, rationale=rationale, ai_questions=ai_questions)
+    except QuestionSetStateError as exc:
+        raise _problem(status.HTTP_409_CONFLICT, str(exc))
+    _audit(sb, AuditEventType.QUESTION_SET_EDITED,
+           {"version": version, "changes": diff_specs(row["questions"], spec), "cleared": cleared}, user.actor)
+    active = store.active_question_set()
+    return {**_version_summary(updated, active.version), "cleared": cleared}
 
 
 @router.post("/question-sets/draft", status_code=status.HTTP_201_CREATED)
@@ -467,6 +583,7 @@ def _alert_summary(alert_set: dict) -> str:
     c = alert_set["counts"]
     parts = [f"{n} {label}" for label, n in (("from the profile's samples", c.get("profile", 0)),
                                              ("derived from its services", c.get("derived", 0)),
+                                             ("on the severity level boundaries", c.get("rubric", 0)),
                                              ("standard", c.get("standard", 0)),
                                              ("added or relabelled by a person", c.get("override", 0))) if n]
     out = f"{len(alert_set['alerts'])} alerts: " + ", ".join(parts)
@@ -573,6 +690,7 @@ def calibrate(
     baseline = store.active_question_set()
     if baseline.version == version:
         raise _problem(status.HTTP_409_CONFLICT, "This version is already active")
+    _archive_run(store, row, "rerun")  # the run this one replaces stays visible
     started_at = _now()
     record: dict = {"status": "running", "started_at": started_at, "baseline_version": baseline.version,
                     "started_by": user.actor, "steps": {},
@@ -599,7 +717,7 @@ def calibrate(
             _fail_before_start(store, version, record, "No test alert matches this profile",
                                [f"{e['id']}: {'; '.join(e['reasons'])}" for e in alert_set["excluded"]][:20])
         facts_fn = profile_facts(profile)
-        alert_set["facts"] = {sid: facts_fn(sid) for sid in alert_set["services"]}
+        alert_set["facts"] = {sid: facts_for_jev(facts_fn(sid)) for sid in alert_set["services"]}  # what Jev sees
         alert_set["source"] = "profile"
         alert_set["profile_id"] = profile_id
         profile_services = {s.id for s in profile.services}
@@ -613,7 +731,8 @@ def calibrate(
                                                       for s in all_samples],
                      "excluded": [], "overrides": [], "services": sorted({s["service_id"] for s in all_samples}),
                      "counts": {"standard": len(all_samples)}}
-        alert_set["facts"] = {sid: facts_fn(sid) if facts_fn else None for sid in alert_set["services"]}
+        alert_set["facts"] = {sid: facts_for_jev(facts_fn(sid)) if facts_fn else None
+                              for sid in alert_set["services"]}
     record["steps"]["alerts"] = _step("completed", _alert_summary(alert_set))
     record["steps"]["evaluation"] = _step("running", f"{2 * len(all_samples)} Jev calls")
     record.update(samples=len(all_samples), alert_set=alert_set,
@@ -625,6 +744,18 @@ def calibrate(
     return {"version": version, "status": "running", "baseline_version": baseline.version,
             "samples": len(all_samples), "jev_calls": 2 * len(all_samples),
             "alert_counts": alert_set["counts"], "excluded": len(alert_set["excluded"])}
+
+
+def _archive_run(store: QuestionSetStore, row: dict, ended_by: str) -> None:
+    """Keep the current calibration run in the version's history before it is
+    replaced. A missing history column (migration not applied yet) must not
+    stop the calibration or the edit, so it is logged instead."""
+    try:
+        store.archive_calibration(row, ended_by)
+    except Exception:
+        logger.warning("could not keep the earlier calibration run (apply migration "
+                       "20261209020000_calibration_history.sql)", extra={"version": row.get("version")},
+                       exc_info=True)
 
 
 def _fail_before_start(store: QuestionSetStore, version: int, record: dict, message: str,

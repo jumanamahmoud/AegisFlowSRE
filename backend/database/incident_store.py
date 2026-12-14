@@ -24,6 +24,10 @@ from models.incident import (
 )
 
 INCIDENTS = "incidents"
+#: Where an incident came from (``source`` filter): a ticket a person filed
+#: (alerts.source "manual"), or everything else (monitoring tools, the API).
+TICKET_SOURCE = "manual"
+INCIDENT_ORIGINS = ("ticket", "alert")
 ANALYSES = "incident_analyses"
 AUDIT_EVENTS = "audit_events"
 CHANGE_STATUS_FN = "change_incident_status"
@@ -231,9 +235,12 @@ class IncidentStore:
         assigned_to: str | None = None,
         opened_from: str | None = None,
         opened_to: str | None = None,
+        origin: str | None = None,
         limit: int = 50,
     ) -> list[dict]:
-        """Newest first. ``opened_from``/``opened_to`` are ISO timestamps
+        """Newest first. ``origin``: "ticket" (opened by a ticket a person
+        filed) or "alert" (by a monitoring alert or the API).
+        ``opened_from``/``opened_to`` are ISO timestamps
         (inclusive). ``severity="pending"`` lists incidents not triaged yet;
         ``assigned_to="none"`` lists unassigned ones."""
         q = self._sb.table(INCIDENTS).select("*")
@@ -251,7 +258,38 @@ class IncidentStore:
             q = q.gte("created_at", opened_from)
         if opened_to is not None:
             q = q.lte("created_at", opened_to)
+        if origin == "ticket":
+            q = q.eq("source", TICKET_SOURCE)
+        elif origin == "alert":
+            q = q.or_(f"source.is.null,source.neq.{TICKET_SOURCE}")
         return q.order("created_at", desc=True).limit(limit).execute().data
+
+    def origin_counts(self) -> dict[str, int]:
+        """How many incidents a ticket opened, and how many the rest did."""
+        rows = self._sb.table(INCIDENTS).select("source").execute().data
+        tickets = sum(1 for r in rows if r.get("source") == TICKET_SOURCE)
+        return {"alert": len(rows) - tickets, "ticket": tickets}
+
+    def intake_counts(self, incident_ids: list[str]) -> dict[str, dict[str, int]]:
+        """For each incident, how many alerts (from tools) and tickets (from
+        people) fed it, repeats included."""
+        ids = [i for i in dict.fromkeys(incident_ids) if _is_uuid(i)]
+        out = {i: {"alerts": 0, "tickets": 0} for i in ids}
+        if not ids:
+            return out
+        rows = self._sb.table("alerts").select("incident_id,source").in_("incident_id", ids).execute().data
+        for r in rows:
+            counts = out.get(r.get("incident_id"))
+            if counts is not None:
+                counts["tickets" if r.get("source") == TICKET_SOURCE else "alerts"] += 1
+        return out
+
+    def get_many(self, incident_ids: list[str]) -> list[dict]:
+        """The incidents with these ids (malformed ids are skipped)."""
+        ids = [i for i in dict.fromkeys(incident_ids) if _is_uuid(i)]
+        if not ids:
+            return []
+        return self._sb.table(INCIDENTS).select("*").in_("id", ids).execute().data
 
     def status_counts(self) -> dict[str, int]:
         """How many incidents are in each status (for the dashboard header)."""
@@ -319,6 +357,53 @@ class IncidentStore:
         if not rows:
             raise ReviewNotPendingError(incident_id)
         self.append_event(incident_id, AuditEventType.TRIAGE_REVIEWED, {"note": note}, actor=actor)
+        return rows[0]
+
+    def correct_triage(
+        self,
+        incident_id: str,
+        actor: str,
+        category: str | None = None,
+        severity: str | None = None,
+        note: str | None = None,
+    ) -> dict:
+        """A person sets the category and/or severity (FR-44).
+
+        The change is recorded as a ``triage.corrected`` event with the old and
+        new values, and later analyses keep it (see ``save_analysis``). A
+        pending review is completed too: correcting the triage is checking it.
+        Raises ``IncidentClosedError`` for closed incidents and ``ValueError``
+        when nothing would change.
+        """
+        current = self.get_incident(incident_id)
+        if current["status"] == IncidentStatus.CLOSED.value:
+            raise IncidentClosedError(incident_id)
+        changes: dict = {}
+        if category is not None and category != current.get("incident_category"):
+            changes["incident_category"] = category
+        if severity is not None and severity != current.get("severity"):
+            changes["severity"] = severity
+        if not changes:
+            raise ValueError("The category and severity are already set to these values")
+
+        now = _now_iso()
+        update = {**changes, "triage_corrected_at": now, "triage_corrected_by": actor}
+        review_done = bool(current.get("needs_review"))
+        if review_done:
+            update.update(needs_review=False, reviewed_at=now, reviewed_by=actor)
+        rows = self._sb.table(INCIDENTS).update(update).eq("id", incident_id).execute().data
+        if not rows:
+            raise IncidentNotFoundError(incident_id)
+        self.append_event(
+            incident_id, AuditEventType.TRIAGE_CORRECTED,
+            {
+                "from": {"category": current.get("incident_category"), "severity": current.get("severity")},
+                "to": {"category": rows[0].get("incident_category"), "severity": rows[0].get("severity")},
+                "note": note,
+                "review_completed": review_done,
+            },
+            actor=actor,
+        )
         return rows[0]
 
     def get_incident(self, incident_id: str) -> dict:
@@ -397,6 +482,9 @@ class IncidentStore:
 
         An uncertain triage (FR-14) also flags the incident for human review;
         a later confident analysis never clears a pending review by itself.
+        Once a person has corrected the triage (FR-44) their category and
+        severity stand: a new analysis is saved but neither overwrites them
+        nor asks for another review.
         """
         saved = (
             self._sb.table(ANALYSES)
@@ -404,11 +492,16 @@ class IncidentStore:
             .execute()
             .data[0]
         )
-        changes = {"incident_category": record["incident_category"], "severity": record["severity"]}
-        if record.get("needs_review"):
+        # select("*") so this still works on a database without the Phase 6 columns.
+        corrected = bool(self.get_incident(incident_id).get("triage_corrected_at"))
+        changes: dict = {}
+        if not corrected:
+            changes = {"incident_category": record["incident_category"], "severity": record["severity"]}
+        if record.get("needs_review") and not corrected:
             changes.update(needs_review=True, review_reasons=record.get("review_reasons") or [],
                            reviewed_at=None, reviewed_by=None)
-        self._sb.table(INCIDENTS).update(changes).eq("id", incident_id).execute()
+        if changes:
+            self._sb.table(INCIDENTS).update(changes).eq("id", incident_id).execute()
         return saved
 
     def list_analyses(self, incident_id: str) -> list[dict]:
@@ -426,17 +519,24 @@ class IncidentStore:
     # Background analysis status
     # ------------------------------------------------------------------
 
-    def enqueue_analysis(self, incident_id: str, actor: str, request_id: str | None = None) -> dict:
+    def enqueue_analysis(
+        self, incident_id: str, actor: str, request_id: str | None = None, *, force_ai: bool = False
+    ) -> dict:
         """Mark an incident ``queued`` (compare-and-set) and record who asked.
 
         Raises ``AnalysisAlreadyPendingError`` if a run is already queued or
         running, so double-clicks can't start two analyses of one incident.
+        ``force_ai`` (FR-45): the run uses the AI even for a low-risk alert;
+        it is stored on the row so it survives a restart.
         """
-        self.get_incident(incident_id)  # 404 for unknown ids
+        current = self.get_incident(incident_id)  # 404 for unknown ids
+        changes: dict = {"analysis_status": "queued", "analysis_error": None, "analysis_updated_at": _now_iso()}
+        # Only touch the Phase 6 column when it matters, so databases without it keep working.
+        if force_ai or current.get("analysis_force_ai"):
+            changes["analysis_force_ai"] = force_ai
         updated = (
             self._sb.table(INCIDENTS)
-            .update({"analysis_status": "queued", "analysis_error": None,
-                     "analysis_updated_at": _now_iso()})
+            .update(changes)
             .eq("id", incident_id)
             .in_("analysis_status", list(ANALYSIS_IDLE))
             .execute()
@@ -444,9 +544,10 @@ class IncidentStore:
         )
         if not updated:
             raise AnalysisAlreadyPendingError(f"Analysis already pending for incident {incident_id}")
-        self.append_event(
-            incident_id, AuditEventType.ANALYSIS_QUEUED, {"request_id": request_id}, actor=actor
-        )
+        payload: dict = {"request_id": request_id}
+        if force_ai:
+            payload["force_ai"] = True
+        self.append_event(incident_id, AuditEventType.ANALYSIS_QUEUED, payload, actor=actor)
         return updated[0]
 
     def mark_analysis_running(self, incident_id: str) -> bool:

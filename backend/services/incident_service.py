@@ -27,10 +27,10 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _default_pipeline(alert: str, service_id: str) -> dict:
+def _default_pipeline(alert: str, service_id: str, force_ai: bool = False) -> dict:
     from engine.langgraph_pipeline import execute_pipeline  # deferred: import has side effects
 
-    return execute_pipeline(alert, service_id)
+    return execute_pipeline(alert, service_id, force_ai=force_ai)
 
 
 def build_analysis_record(state: dict, started_at: str, completed_at: str) -> dict:
@@ -69,11 +69,14 @@ def analyze_and_record(
     service_id: str,
     incident_id: str | None = None,
     metadata: dict | None = None,
-    pipeline: Callable[[str, str], dict] = _default_pipeline,
+    pipeline: Callable[..., dict] = _default_pipeline,
+    force_ai: bool = False,
 ) -> dict[str, Any]:
     """Run the pipeline for an incident and persist the result + timeline.
 
     Creates the incident (status ``open``) when ``incident_id`` is not given.
+    The AI analysis runs regardless of the triage rule when ``force_ai`` is
+    set or the queued run was asked for by a person (FR-45).
     Returns ``{"incident": ..., "analysis": ..., "final_response": ...}``.
     """
     if incident_id is None:
@@ -82,6 +85,7 @@ def analyze_and_record(
         incident = store.get_incident(incident_id)
         # Analyse what is stored, not whatever the caller re-sent.
         alert, service_id = incident["alert"], incident["service_id"]
+        force_ai = force_ai or bool(incident.get("analysis_force_ai"))
     incident_id = incident["id"]
 
     started_at = _now_iso()
@@ -90,7 +94,8 @@ def analyze_and_record(
     )
 
     try:
-        state = pipeline(alert, service_id)
+        # Only pass the flag when set, so simple two-argument pipelines still work.
+        state = pipeline(alert, service_id, force_ai=True) if force_ai else pipeline(alert, service_id)
     except Exception as exc:
         store.append_event(
             incident_id,

@@ -7,7 +7,8 @@ Endpoints                                   who
 ---------                                   ---
 POST /alerts/webhooks/{source}              monitoring tool, with an API key
 POST /alerts                                responder: enter an alert by hand (FR-2)
-GET  /alerts                                viewer: recent alerts, filterable
+GET  /alerts                                viewer: recent alerts and tickets, filterable (?kind=)
+GET  /alerts/counts                         viewer: how many alerts and tickets
 GET  /alerts/{alert_id}                     viewer: one alert, with its raw payload
 
 ``source`` is one of alertmanager, grafana, datadog, cloudwatch. Each webhook
@@ -145,6 +146,16 @@ class ManualAlertRequest(BaseModel):
     labels: dict[str, str] = {}
 
 
+class IncidentBrief(BaseModel):
+    """The incident an alert or ticket fed, for the tickets table."""
+    id: str
+    status: str
+    severity: Optional[str] = None
+    incident_category: Optional[str] = None
+    needs_review: bool = False
+    service_id: str
+
+
 class AlertResponse(BaseModel):
     id: str
     source: str
@@ -165,6 +176,7 @@ class AlertResponse(BaseModel):
     received_by: str
     received_at: str
     processed_at: Optional[str] = None
+    incident: Optional[IncidentBrief] = None
 
 
 class AlertDetailResponse(AlertResponse):
@@ -172,7 +184,7 @@ class AlertDetailResponse(AlertResponse):
 
 
 def _alert(row: dict, model=AlertResponse):
-    data = {k: row.get(k) for k in model.model_fields}
+    data = {k: row.get(k) for k in model.model_fields if k != "incident"}
     data["labels"] = row.get("labels") or {}
     if "raw" in model.model_fields:
         data["raw"] = row.get("raw") or {}
@@ -310,14 +322,42 @@ def list_alerts(
     source: Optional[str] = Query(default=None, max_length=50),
     disposition: Optional[Disposition] = None,
     service_id: Optional[str] = Query(default=None, max_length=200),
+    kind: Optional[Literal["alert", "ticket"]] = Query(
+        default=None, description="alert: from a monitoring tool; ticket: filed by a person"),
+    with_incident: bool = Query(default=False, description="also return each alert's incident (status, severity)"),
     limit: int = Query(default=50, ge=1, le=200),
     alerts: AlertStore = Depends(get_alert_store),
+    sb: Client = Depends(get_supabase),
     user: Principal = Depends(require_role(Role.VIEWER)),
 ) -> list[AlertResponse]:
-    """Recent alerts, newest first."""
+    """Recent alerts, newest first. Tickets (alerts a person filed) are
+    ``?source=manual``."""
     rows = alerts.list_alerts(incident_id=incident_id, source=source, disposition=disposition,
-                              service_id=service_id, limit=limit)
-    return [_alert(r) for r in rows]
+                              service_id=service_id, kind=kind, limit=limit)
+    out = [_alert(r) for r in rows]
+    if with_incident:
+        ids = [r["incident_id"] for r in rows if r.get("incident_id")]
+        incidents = {i["id"]: i for i in IncidentStore(sb).get_many(ids)}
+        for a in out:
+            inc = incidents.get(a.incident_id or "")
+            if inc:
+                a.incident = IncidentBrief(**{k: inc.get(k) for k in IncidentBrief.model_fields
+                                              if inc.get(k) is not None})
+    return out
+
+
+class KindCountsResponse(BaseModel):
+    alert: int
+    ticket: int
+
+
+@router.get("/counts", response_model=KindCountsResponse)
+def alert_counts(
+    alerts: AlertStore = Depends(get_alert_store),
+    user: Principal = Depends(require_role(Role.VIEWER)),
+) -> KindCountsResponse:
+    """How many alerts (from tools) and tickets (filed by people) are stored."""
+    return KindCountsResponse(**alerts.kind_counts())
 
 
 @router.get("/{alert_id}", response_model=AlertDetailResponse)

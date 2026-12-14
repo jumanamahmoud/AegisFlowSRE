@@ -2,14 +2,26 @@
 // person's access token; the backend checks it and the person's role.
 
 import type {
+  AlertRecord,
+  IntakeCounts,
   AlertOverride,
+  AlertSourceName,
+  ApiKey,
+  ApiKeyCreated,
   Analysis,
   AuditEvent,
+  Category,
+  DraftResult,
   Health,
   Incident,
   IncidentFilters,
   IncidentStatus,
   IntakeResult,
+  InviteDelivery,
+  InviteInput,
+  InviteResult,
+  MaintenanceWindow,
+  MaintenanceWindowInput,
   ManualAlertInput,
   Me,
   Person,
@@ -17,15 +29,19 @@ import type {
   ProfileDetail,
   ProfileInput,
   ProfileRow,
+  ProfileTestAlerts,
   ProfileUploadResult,
   QuestionSetDetail,
   QuestionSetInput,
   QuestionSetList,
   QuestionSetSummary,
+  Role,
   Service,
   ServiceDetail,
   ServiceFactsInput,
+  Severity,
   StatusSummary,
+  UserAccount,
 } from "./types";
 
 export class ApiError extends Error {
@@ -130,6 +146,8 @@ export class ApiClient {
     if (filters.assigned_to) query.set("assigned_to", filters.assigned_to);
     if (filters.opened_from) query.set("opened_from", filters.opened_from);
     if (filters.opened_to) query.set("opened_to", filters.opened_to);
+    if (filters.origin) query.set("origin", filters.origin);
+    if (filters.with_intake) query.set("with_intake", "true");
     if (filters.limit) query.set("limit", String(filters.limit));
     const qs = query.toString();
     return this.request<Incident[]>(`/incidents/${qs ? `?${qs}` : ""}`);
@@ -164,12 +182,128 @@ export class ApiClient {
     });
   }
 
+  /** Mark an unsure triage as checked, without changing it (FR-14). */
+  completeReview(id: string, note?: string) {
+    return this.request<Incident>(`/incidents/${encodeURIComponent(id)}/review`, {
+      method: "POST",
+      body: JSON.stringify(note?.trim() ? { note: note.trim() } : {}),
+    });
+  }
+
+  /** Set the category and/or severity by hand (FR-44); also completes a pending review. */
+  correctTriage(
+    id: string,
+    change: {
+      incident_category?: Category;
+      severity?: Severity;
+      note?: string;
+    },
+  ) {
+    const body: Record<string, unknown> = {};
+    if (change.incident_category) body.incident_category = change.incident_category;
+    if (change.severity) body.severity = change.severity;
+    if (change.note?.trim()) body.note = change.note.trim();
+    return this.request<Incident>(`/incidents/${encodeURIComponent(id)}/triage`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    });
+  }
+
+  /** Run the analysis again with the AI, even for a low-risk alert (FR-45). */
+  requestAiAnalysis(id: string) {
+    return this.request<{ incident_id: string; analysis_status: string }>(
+      `/incidents/${encodeURIComponent(id)}/ai-analysis`,
+      { method: "POST" },
+    );
+  }
+
   getAnalyses(id: string) {
     return this.request<Analysis[]>(`/incidents/${encodeURIComponent(id)}/analyses`);
   }
 
   getTimeline(id: string) {
     return this.request<AuditEvent[]>(`/incidents/${encodeURIComponent(id)}/timeline`);
+  }
+
+  // --- maintenance windows (FR-4, FR-46) ---
+
+  /** Current and upcoming windows that haven't been cancelled. */
+  listMaintenanceWindows() {
+    return this.request<MaintenanceWindow[]>("/maintenance-windows");
+  }
+
+  createMaintenanceWindow(input: MaintenanceWindowInput) {
+    const body: Record<string, unknown> = { service_id: input.service_id, ends_at: input.ends_at };
+    if (input.starts_at) body.starts_at = input.starts_at;
+    if (input.reason?.trim()) body.reason = input.reason.trim();
+    return this.request<MaintenanceWindow>("/maintenance-windows", { method: "POST", body: JSON.stringify(body) });
+  }
+
+  /** Cancel an upcoming window, or end an active one now. */
+  cancelMaintenanceWindow(id: string) {
+    return this.request<MaintenanceWindow>(`/maintenance-windows/${encodeURIComponent(id)}/cancel`, {
+      method: "POST",
+    });
+  }
+
+  // --- administration (FR-47) ---
+
+  listUsers() {
+    return this.request<UserAccount[]>("/admin/users");
+  }
+
+  /** The signed-in person has chosen their password from an invitation (FR-55). */
+  acceptInvitation() {
+    return this.request<void>("/auth/welcome", { method: "POST" });
+  }
+
+  /** Add a person (FR-55). The invitation's link opens the dashboard's /welcome page. */
+  inviteUser(input: InviteInput, redirectTo: string) {
+    return this.request<InviteResult>("/admin/users", {
+      method: "POST",
+      body: JSON.stringify({ ...input, redirect_to: redirectTo }),
+    });
+  }
+
+  resendInvite(userId: string, delivery: InviteDelivery, redirectTo: string) {
+    return this.request<InviteResult>(`/admin/users/${encodeURIComponent(userId)}/invite`, {
+      method: "POST",
+      body: JSON.stringify({ delivery, redirect_to: redirectTo }),
+    });
+  }
+
+  switchOffUser(userId: string) {
+    return this.request<UserAccount>(`/admin/users/${encodeURIComponent(userId)}/disable`, { method: "POST" });
+  }
+
+  switchOnUser(userId: string) {
+    return this.request<UserAccount>(`/admin/users/${encodeURIComponent(userId)}/enable`, { method: "POST" });
+  }
+
+  removeInvitation(userId: string) {
+    return this.request<void>(`/admin/users/${encodeURIComponent(userId)}`, { method: "DELETE" });
+  }
+
+  changeRole(userId: string, role: Role) {
+    return this.request<UserAccount>(`/admin/users/${encodeURIComponent(userId)}/role`, {
+      method: "PUT",
+      body: JSON.stringify({ role }),
+    });
+  }
+
+  listApiKeys() {
+    return this.request<ApiKey[]>("/admin/api-keys");
+  }
+
+  createApiKey(name: string, source: AlertSourceName | null) {
+    return this.request<ApiKeyCreated>("/admin/api-keys", {
+      method: "POST",
+      body: JSON.stringify({ name: name.trim(), source }),
+    });
+  }
+
+  revokeApiKey(id: string) {
+    return this.request<ApiKey>(`/admin/api-keys/${encodeURIComponent(id)}/revoke`, { method: "POST" });
   }
 
   listServices() {
@@ -204,6 +338,20 @@ export class ApiClient {
     return this.request<ProfileDetail>(`/triage/profiles/${encodeURIComponent(id)}`);
   }
 
+  /** The alerts a calibration tied to this profile would test on. */
+  getProfileTestAlerts(id: string) {
+    return this.request<ProfileTestAlerts>(`/triage/profiles/${encodeURIComponent(id)}/test-alerts`);
+  }
+
+  /** An AI draft from a profile: the AI rewords the category question; the
+   * severity levels are the standard rubric (scope "rubric", the default). */
+  draftQuestionSet(profileId: string) {
+    return this.request<DraftResult>("/triage/question-sets/draft", {
+      method: "POST",
+      body: JSON.stringify({ profile_id: profileId }),
+    });
+  }
+
   listQuestionSets() {
     return this.request<QuestionSetList>("/triage/question-sets");
   }
@@ -214,6 +362,17 @@ export class ApiClient {
 
   createQuestionSet(input: QuestionSetInput) {
     return this.request<QuestionSetSummary>("/triage/question-sets", { method: "POST", body: JSON.stringify(input) });
+  }
+
+  /**
+   * Change a draft's wording by hand. A calibration result or approval belonged to the
+   * old wording, so the backend clears them (listed in ``cleared``): calibrate again.
+   */
+  editQuestionSet(version: number, input: { questions: QuestionSetInput["questions"]; rationale?: string }) {
+    return this.request<QuestionSetSummary & { cleared: string[] }>(`/triage/question-sets/${version}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    });
   }
 
   /** ``body.alert_overrides``: leave out, relabel or add test alerts for this run. */
@@ -238,6 +397,16 @@ export class ApiClient {
       `/triage/question-sets/${version}/activate`,
       { method: "POST" },
     );
+  }
+
+  /** The alerts and tickets that fed one incident, newest first. */
+  listIncidentIntake(incidentId: string) {
+    return this.request<AlertRecord[]>(`/alerts?incident_id=${encodeURIComponent(incidentId)}&limit=100`);
+  }
+
+  /** How many incidents tickets opened, and how many alerts (or the API) did. */
+  incidentOrigins() {
+    return this.request<IntakeCounts>("/incidents/origins");
   }
 
   submitAlert(input: ManualAlertInput) {

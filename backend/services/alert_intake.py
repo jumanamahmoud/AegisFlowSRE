@@ -42,7 +42,7 @@ from database.incident_store import (
     IncidentStore,
 )
 from models.incident import ACTIVE_STATUSES, AuditEventType
-from services.alert_sources import UNKNOWN_SERVICE, NormalizedAlert
+from services.alert_sources import MANUAL_SOURCE, UNKNOWN_SERVICE, NormalizedAlert
 
 logger = logging.getLogger(__name__)
 
@@ -164,9 +164,12 @@ class AlertIntake:
             self._alerts.mark(alert_id, "suppressed", maintenance_window_id=window["id"])
             return IntakeResult(alert_id, "suppressed", service_id, fp, maintenance_window_id=window["id"])
 
-        active = self._active_incident_for(fp)
+        active = self._active_incident_for(fp, row)
         if active is None:
-            group = self._find_group(service_id)
+            # A person who reports an alert chose the service and described the
+            # cause, so their report never disappears into another service's
+            # incident; only monitoring alerts are grouped through the service map.
+            group = self._find_group(service_id, same_service_only=row["source"] == MANUAL_SOURCE)
             if group is not None:
                 incident, cause = group
                 return self._attach_grouped(row, base, incident, cause, actor)
@@ -198,9 +201,14 @@ class AlertIntake:
     # ------------------------------------------------------------------
     # Duplicate lookup and grouping (FR-3, FR-13)
     # ------------------------------------------------------------------
-    def _active_incident_for(self, fingerprint: str) -> dict | None:
+    def _active_incident_for(self, fingerprint: str, row: dict | None = None) -> dict | None:
         """The active incident this alert already belongs to: the one it
-        opened, or the one an earlier copy of it was grouped into."""
+        opened, or the one an earlier copy of it was grouped into.
+
+        A person's report (``row`` from the manual source) only counts as a
+        repeat of a grouped copy on its own service: a copy grouped into
+        another service's incident (before reports stopped being grouped that
+        way) doesn't pull the report back there."""
         active = self._incidents.find_active_by_fingerprint(fingerprint)
         if active is not None:
             return active
@@ -208,11 +216,17 @@ class AlertIntake:
         if grouped_id is None:
             return None
         incident = self._incidents.get_incident(grouped_id)
-        return incident if incident["status"] in _ACTIVE else None
+        if incident["status"] not in _ACTIVE:
+            return None
+        if row is not None and row["source"] == MANUAL_SOURCE and incident["service_id"] != row["service_id"]:
+            return None
+        return incident
 
-    def _find_group(self, service_id: str) -> tuple[dict, dict] | None:
+    def _find_group(self, service_id: str, same_service_only: bool = False) -> tuple[dict, dict] | None:
         """A recent active incident whose service shares a dependency with
         ``service_id`` (or is the same service), and that shared component.
+        ``same_service_only`` skips the service map: only an incident on the
+        same service counts.
 
         Picks the closest relation (fewest links from both services), then the
         newest incident. Never fails the alert: if the service map can't be
@@ -231,7 +245,7 @@ class AlertIntake:
             relations[service_id] = {"id": service_id, "name": service_id, "type": "service",
                                      "kind": "service", "hops_a": 0, "hops_b": 0}
         others = sorted({c["service_id"] for c in candidates} - {service_id})
-        if others and self._service_map is not None:
+        if others and self._service_map is not None and not same_service_only:
             try:
                 relations.update(self._service_map.find_shared_dependencies(
                     service_id, others, max_hops=self._grouping.max_hops))

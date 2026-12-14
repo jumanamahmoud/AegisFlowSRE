@@ -15,6 +15,8 @@ from supabase import Client
 from services.alert_sources import NormalizedAlert
 
 ALERTS = "alerts"
+#: A ticket is an alert a person filed by hand; everything else came from a tool.
+TICKET_SOURCE = "manual"
 WINDOWS = "maintenance_windows"
 
 DISPOSITIONS = ("received", "created", "deduplicated", "grouped", "suppressed", "resolved", "ignored")
@@ -134,9 +136,16 @@ class AlertStore:
         source: str | None = None,
         disposition: str | None = None,
         service_id: str | None = None,
+        kind: str | None = None,
         limit: int = 50,
     ) -> list[dict]:
+        """Newest first. ``kind``: "ticket" (filed by a person) or "alert"
+        (from a monitoring tool)."""
         q = self._sb.table(ALERTS).select("*")
+        if kind == "ticket":
+            q = q.eq("source", TICKET_SOURCE)
+        elif kind == "alert":
+            q = q.or_(f"source.neq.{TICKET_SOURCE}")
         if incident_id is not None:
             if not _is_uuid(incident_id):
                 return []
@@ -148,6 +157,12 @@ class AlertStore:
         if service_id is not None:
             q = q.eq("service_id", service_id)
         return q.order("received_at", desc=True).limit(limit).execute().data
+
+    def kind_counts(self) -> dict[str, int]:
+        """How many alerts and tickets are stored (for the page's tabs)."""
+        rows = self._sb.table(ALERTS).select("source").execute().data
+        tickets = sum(1 for r in rows if r.get("source") == TICKET_SOURCE)
+        return {"alert": len(rows) - tickets, "ticket": tickets}
 
     def unprocessed(self, limit: int = 500) -> list[dict]:
         """Alerts stored but never processed (e.g. the server stopped), oldest first."""

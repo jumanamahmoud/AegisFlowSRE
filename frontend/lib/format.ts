@@ -162,6 +162,17 @@ export function localInputToIso(value: string): string | undefined {
   return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
 }
 
+/** A Date as a datetime-local input value ("2026-11-25T14:30", local time). */
+export function dateToLocalInput(d: Date): string {
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** Is a maintenance window running now, or still to come? */
+export function windowState(w: { starts_at: string; ends_at: string }, now: Date = new Date()): "active" | "upcoming" | "ended" {
+  if (new Date(w.ends_at) <= now) return "ended";
+  return new Date(w.starts_at) <= now ? "active" : "upcoming";
+}
+
 /** Makes "Inventory disk full", "InventoryDiskFull" and "inventory-disk-full" compare equal. */
 export function searchKey(text: string): string {
   return text.toLowerCase().replace(/[^a-z0-9]+/g, "");
@@ -188,25 +199,50 @@ export function timeAgo(iso: string | null | undefined, now: Date = new Date()):
   return `${days} d ago`;
 }
 
-/** What happened to a submitted alert, in one sentence. */
-export function dispositionMessage(disposition: Disposition, serviceId: string): string {
+/** What happened to a submitted alert or ticket, in one sentence. */
+export function dispositionMessage(disposition: Disposition, serviceId: string, noun: "alert" | "ticket" = "alert"): string {
+  const This = noun === "ticket" ? "This ticket" : "This alert";
+  const the = `the ${noun}`;
   switch (disposition) {
     case "created":
       return "A new incident was opened and the analysis has started.";
     case "deduplicated":
-      return "This alert repeats one that already has an open incident, so it was added to that incident.";
+      return `${This} repeats one that already has an open incident, so it was added to that incident.`;
     case "grouped":
-      return "This alert is related to a recent incident, so it was added to that incident.";
+      return `${This} is related to a recent incident, so it was added to that incident.`;
     case "suppressed":
-      return `${serviceId} is in a maintenance window, so the alert was recorded but no incident was opened.`;
+      return `${serviceId} is in a maintenance window, so ${the} was recorded but no incident was opened.`;
     case "resolved":
-      return "The alert was marked as recovered and noted on the incident.";
+      return `The ${noun} was marked as recovered and noted on the incident.`;
     case "ignored":
-      return "The alert was recorded for information only. No incident was opened.";
+      return `The ${noun} was recorded for information only. No incident was opened.`;
     default:
-      return "The alert was stored and will be processed shortly.";
+      return `The ${noun} was stored and will be processed shortly.`;
   }
 }
+
+/** Monitoring tools that send alerts, by their source id. */
+export const SOURCE_NAMES: Record<string, string> = {
+  alertmanager: "Alertmanager",
+  grafana: "Grafana",
+  datadog: "Datadog",
+  cloudwatch: "CloudWatch",
+};
+
+export function sourceName(source: string): string {
+  return SOURCE_NAMES[source] ?? humanize(source);
+}
+
+/** What an alert or ticket led to, for the Alerts & tickets table. */
+export const INTAKE_OUTCOMES: Record<Disposition, string> = {
+  received: "Being processed",
+  created: "Opened an incident",
+  deduplicated: "Added to an open incident (repeat)",
+  grouped: "Added to a related incident",
+  suppressed: "Recorded during maintenance",
+  resolved: "Marked recovered",
+  ignored: "Recorded only",
+};
 
 const EVENT_LABELS: Record<string, string> = {
   "incident.created": "Incident opened",
@@ -228,6 +264,7 @@ const EVENT_LABELS: Record<string, string> = {
   "alert.grouped": "Related alert grouped in",
   "triage.review_requested": "Sent for human review",
   "triage.reviewed": "Reviewed by a person",
+  "triage.corrected": "Triage corrected by a person",
   "incident.assigned": "Assignee changed",
 };
 
@@ -264,6 +301,22 @@ export function eventDetail(event: Pick<AuditEvent, "event_type" | "payload">): 
       const to = str(p.to);
       return to ? `Now: ${to}` : "Unassigned";
     }
+    case "triage.corrected": {
+      const obj = (v: unknown) => (v && typeof v === "object" ? (v as Record<string, unknown>) : {});
+      const from = obj(p.from);
+      const to = obj(p.to);
+      const parts: string[] = [];
+      if (str(from.category) !== str(to.category) && str(to.category)) {
+        parts.push(`${from.category ? humanize(String(from.category)) : "Pending"} → ${humanize(String(to.category))}`);
+      }
+      if (str(from.severity) !== str(to.severity) && str(to.severity)) {
+        parts.push(`${str(from.severity) ?? "Pending"} → ${str(to.severity)}`);
+      }
+      const note = str(p.note);
+      return [parts.join(", "), note && `"${note}"`].filter(Boolean).join(" · ") || null;
+    }
+    case "analysis.queued":
+      return p.force_ai === true ? "A person asked for the AI analysis" : null;
     case "ai.invoked":
     case "analysis.saved":
       return str(p.model_name) ?? str(p.model);

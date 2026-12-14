@@ -89,6 +89,13 @@ class AuditEventType(str, Enum):
     ANALYSIS_SAVED = "analysis.saved"
     ANALYSIS_FAILED = "analysis.failed"
     USER_ROLE_CHANGED = "user.role_changed"
+    # FR-55: people added and managed from the dashboard
+    USER_INVITED = "user.invited"
+    USER_INVITE_RESENT = "user.invite_resent"
+    USER_JOINED = "user.joined"  # chose a password from the invitation
+    USER_DISABLED = "user.disabled"
+    USER_ENABLED = "user.enabled"
+    USER_REMOVED = "user.removed"
     # Week 3 — alert intake
     ALERT_RECEIVED = "alert.received"
     ALERT_DEDUPLICATED = "alert.deduplicated"
@@ -103,6 +110,8 @@ class AuditEventType(str, Enum):
     ALERT_GROUPED = "alert.grouped"
     TRIAGE_REVIEW_REQUESTED = "triage.review_requested"
     TRIAGE_REVIEWED = "triage.reviewed"
+    TRIAGE_CORRECTED = "triage.corrected"  # Phase 6: a person set the category/severity (FR-44)
+    AI_REQUESTED = "ai.requested"  # Phase 6: a person asked for the AI analysis (FR-45)
     # Phase 5: who is working on the incident (FR-16)
     INCIDENT_ASSIGNED = "incident.assigned"
     SERVICE_CREATED = "service.created"
@@ -114,6 +123,7 @@ class AuditEventType(str, Enum):
     TRIAGE_PROFILE_UPLOADED = "triage.profile_uploaded"
     TRIAGE_PROFILE_IMPORTED = "triage.profile_imported"
     QUESTION_SET_DRAFTED = "triage.question_set_drafted"
+    QUESTION_SET_EDITED = "triage.question_set_edited"
     QUESTION_SET_CALIBRATED = "triage.question_set_calibrated"
     QUESTION_SET_APPROVED = "triage.question_set_approved"
     QUESTION_SET_ACTIVATED = "triage.question_set_activated"

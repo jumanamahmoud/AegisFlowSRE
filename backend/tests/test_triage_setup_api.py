@@ -257,7 +257,7 @@ class TestProfileMatchedCalibration:
         profile = env.upload()
         body = env.client.get(f"/triage/profiles/{profile['id']}/test-alerts").json()
         assert body["counts"] == ALERT_SET["counts"] and len(body["alerts"]) == len(ALERT_SET["alerts"])
-        assert {a["source"] for a in body["alerts"]} == {"standard", "derived", "profile"}
+        assert {a["source"] for a in body["alerts"]} == {"standard", "derived", "rubric", "profile"}
         assert body["facts"]["payment-service"]["tier"] == "critical"
         assert body["summary"].startswith(f"{len(ALERT_SET['alerts'])} alerts: 2 from the profile's samples")
         env.login(VIEWER)
@@ -521,3 +521,163 @@ class TestNotes:
         env.draft(env.upload_with_notes()["id"])
         assert "read replica of\n  orders-db" in seen[0].notes or "read replica" in seen[0].notes
         assert "orders-db" in seen[0].known_ids()
+
+
+class TestWordingOrigin:
+    def test_a_draft_says_where_each_question_came_from_and_its_profile(self, env):
+        profile = env.upload()
+        version = env.draft(profile["id"])["version"]
+        body = env.client.get(f"/triage/question-sets/{version}").json()
+        # tailored_spec(): the category and one severity level were reworded by the (fake) AI.
+        assert body["origin"] == {"by": "ai", "questions": {
+            "incident_category": "ai", "severity": "ai", "needs_escalation": "unchanged"}}
+        assert body["profile_name"] == "ShopFast"
+        listed = next(v for v in env.client.get("/triage/question-sets").json()["versions"]
+                      if v["version"] == version)
+        assert listed["profile_name"] == "ShopFast"
+
+    def test_the_standard_rubric_is_named(self, env):
+        from engine.question_drafter import with_rubric_levels
+        from engine.question_sets import BUILTIN
+
+        spec = with_rubric_levels(None, BUILTIN)
+        r = env.client.post("/triage/question-sets", json={"questions": spec})
+        body = env.client.get(f"/triage/question-sets/{r.json()['version']}").json()
+        assert body["origin"]["questions"] == {"incident_category": "unchanged", "severity": "rubric",
+                                               "needs_escalation": "unchanged"}
+        assert body["origin"]["by"] == "hand" and body["profile_name"] is None
+
+
+class TestEditing:
+    """A person can review and change a draft by hand, before or after calibration."""
+
+    @staticmethod
+    def _reword(spec: dict, text: str = "Reworded by a person: the database itself is failing.") -> dict:
+        import copy
+        spec = copy.deepcopy(spec)
+        spec["incident_category"]["criteria"]["database"] = text
+        return spec
+
+    def test_edit_an_ai_draft_before_calibration(self, env):
+        version = env.draft(env.upload()["id"])["version"]
+        before = env.client.get(f"/triage/question-sets/{version}").json()
+        assert before["editable"] is True and before["edited_by"] is None
+        r = env.client.patch(f"/triage/question-sets/{version}",
+                             json={"questions": self._reword(before["questions"]), "rationale": "Clearer"})
+        assert r.status_code == 200, r.text
+        assert r.json()["status"] == "draft" and r.json()["cleared"] == []
+        body = env.client.get(f"/triage/question-sets/{version}").json()
+        assert body["questions"]["incident_category"]["criteria"]["database"].startswith("Reworded by a person")
+        assert body["edited_by"] == "admin@example.com" and body["edited_at"] and body["rationale"] == "Clearer"
+        # The category now carries a person's edit on top of the AI's wording; severity is still the AI's.
+        assert body["origin"]["questions"] == {"incident_category": "ai_edited", "severity": "ai",
+                                               "needs_escalation": "unchanged"}
+        row = QuestionSetStore(env.sb).get_set(version)
+        assert row["ai_questions"] == before["questions"]  # the AI's own wording is kept
+        assert env.events()[-1] == "triage.question_set_edited"
+
+        # A second edit keeps the AI's original, not the first edit.
+        env.client.patch(f"/triage/question-sets/{version}",
+                         json={"questions": self._reword(body["questions"], "Second edit of the database rule.")})
+        assert QuestionSetStore(env.sb).get_set(version)["ai_questions"] == before["questions"]
+
+    def test_editing_after_calibration_or_approval_needs_a_new_calibration(self, env):
+        version = env.draft(env.upload()["id"])["version"]
+        env.client.post(f"/triage/question-sets/{version}/calibrate")
+        assert env.client.post(f"/triage/question-sets/{version}/approve").json()["status"] == "approved"
+        spec = env.client.get(f"/triage/question-sets/{version}").json()["questions"]
+        r = env.client.patch(f"/triage/question-sets/{version}", json={"questions": self._reword(spec)})
+        assert r.status_code == 200 and r.json()["cleared"] == ["calibration", "approval"]
+        body = env.client.get(f"/triage/question-sets/{version}").json()
+        assert body["status"] == "draft" and body["calibration"] is None and body["approved_by"] is None
+        # It must pass calibration again before it can be approved or activated.
+        assert env.client.post(f"/triage/question-sets/{version}/approve").status_code == 409
+        assert env.client.post(f"/triage/question-sets/{version}/activate").status_code == 409
+        assert env.client.post(f"/triage/question-sets/{version}/calibrate").status_code == 202
+        assert env.client.post(f"/triage/question-sets/{version}/approve").status_code == 200
+
+    def test_live_and_past_versions_are_edited_as_a_copy(self, env):
+        _activate_version(env)
+        spec = env.client.get("/triage/question-sets/1").json()["questions"]
+        assert env.client.get("/triage/question-sets/1").json()["editable"] is False
+        r = env.client.patch("/triage/question-sets/1", json={"questions": self._reword(spec)})
+        assert r.status_code == 409 and "edit a copy" in r.json()["detail"]
+        assert env.client.patch("/triage/question-sets/0", json={"questions": spec}).status_code == 400
+        assert env.client.patch("/triage/question-sets/99", json={"questions": spec}).status_code == 404
+
+    def test_edits_keep_the_shape_and_must_change_something(self, env):
+        version = env.draft(env.upload()["id"])["version"]
+        spec = env.client.get(f"/triage/question-sets/{version}").json()["questions"]
+        assert env.client.patch(f"/triage/question-sets/{version}", json={"questions": spec}).status_code == 422
+        broken = {**spec, "severity": {"question": "x"}}
+        r = env.client.patch(f"/triage/question-sets/{version}", json={"questions": broken})
+        assert r.status_code == 422 and r.json()["detail"]["errors"]
+
+    def test_not_while_calibrating_and_only_admins(self, env):
+        version = env.draft(env.upload()["id"])["version"]
+        spec = env.client.get(f"/triage/question-sets/{version}").json()["questions"]
+        from datetime import datetime, timezone
+        QuestionSetStore(env.sb).set_calibration(
+            version, {"status": "running", "steps": {}, "started_at": datetime.now(timezone.utc).isoformat()})
+        assert env.client.get(f"/triage/question-sets/{version}").json()["editable"] is False
+        r = env.client.patch(f"/triage/question-sets/{version}", json={"questions": self._reword(spec)})
+        assert r.status_code == 409
+        env.login(VIEWER)
+        assert env.client.patch(f"/triage/question-sets/{version}",
+                                json={"questions": self._reword(spec)}).status_code == 403
+
+    def test_hand_written_drafts_stay_hand_written(self, env):
+        from engine.question_sets import BUILTIN
+        r = env.client.post("/triage/question-sets", json={"questions": self._reword(BUILTIN.spec, "First.")})
+        version = r.json()["version"]
+        env.client.patch(f"/triage/question-sets/{version}", json={"questions": self._reword(BUILTIN.spec, "Second.")})
+        body = env.client.get(f"/triage/question-sets/{version}").json()
+        assert body["origin"]["questions"]["incident_category"] == "hand"
+        assert QuestionSetStore(env.sb).get_set(version)["ai_questions"] is None
+
+
+class TestCalibrationHistory:
+    """A rerun or an edit no longer wipes out the run before it."""
+
+    def test_a_failed_run_stays_visible_after_a_rerun_passes(self, env):
+        env.jev.quality = {0: "good", 1: "meh"}  # the draft misses one category the reference gets
+        version = env.draft(env.upload()["id"])["version"]
+        env.client.post(f"/triage/question-sets/{version}/calibrate")
+        first = env.client.get(f"/triage/question-sets/{version}").json()
+        assert first["calibration"]["gate"]["passed"] is False and first["calibration_history"] == []
+        changes = first["calibration_details"]["category_changes"]
+        assert changes["lost"] and changes["gained"] == [] and changes["within_noise"] is True
+        assert changes["candidate"] == changes["baseline"] - 1 and changes["margin"] == 2
+
+        env.jev.quality[1] = "good"  # the same wording, answered differently this time
+        env.client.post(f"/triage/question-sets/{version}/calibrate")
+        body = env.client.get(f"/triage/question-sets/{version}").json()
+        assert body["calibration"]["gate"]["passed"] is True
+        [earlier] = body["calibration_history"]
+        assert earlier["ended_by"] == "rerun" and earlier["gate"]["passed"] is False
+        assert earlier["gate"]["failures"][0].startswith("category accuracy drops")
+        assert earlier["category_changes"]["lost"] == changes["lost"]
+        assert earlier["candidate"]["metrics"]["category_correct"] == changes["candidate"]
+        assert earlier["diagnostics"]["alerts"] and "results" not in earlier and "alert_set" not in earlier
+
+    def test_an_edit_keeps_the_run_it_replaces(self, env):
+        version = env.draft(env.upload()["id"])["version"]
+        env.client.post(f"/triage/question-sets/{version}/calibrate")
+        spec = env.client.get(f"/triage/question-sets/{version}").json()["questions"]
+        env.client.patch(f"/triage/question-sets/{version}", json={"questions": TestEditing._reword(spec)})
+        body = env.client.get(f"/triage/question-sets/{version}").json()
+        assert body["calibration"] is None
+        assert [r["ended_by"] for r in body["calibration_history"]] == ["edit"]
+        assert body["calibration_history"][0]["gate"]["passed"] is True
+
+    def test_history_is_capped_and_a_missing_column_never_blocks(self, env, monkeypatch):
+        version = env.draft(env.upload()["id"])["version"]
+        for _ in range(QuestionSetStore.MAX_HISTORY + 3):
+            env.client.post(f"/triage/question-sets/{version}/calibrate")
+        assert len(env.client.get(f"/triage/question-sets/{version}").json()["calibration_history"]) \
+            == QuestionSetStore.MAX_HISTORY
+
+        def broken(*a, **k):
+            raise RuntimeError("column calibration_history does not exist")
+        monkeypatch.setattr(QuestionSetStore, "archive_calibration", broken)
+        assert env.client.post(f"/triage/question-sets/{version}/calibrate").status_code == 202

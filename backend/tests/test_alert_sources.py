@@ -131,6 +131,40 @@ class TestAlertmanager:
         with pytest.raises(PayloadError):
             parse("alertmanager", bad)
 
+    def test_one_bare_alert_without_an_alerts_list(self):
+        """What many tools and scripts send: one alert on its own, alertname at the top."""
+        p = {"alertname": "CheckoutHttp5xxRateHigh", "status": "firing", "startsAt": "2026-12-08T05:12:00Z",
+             "labels": {"service": "checkout-api", "env": "prod", "severity": "page"},
+             "annotations": {"summary": "checkout-api 5xx error rate is 8.4% (threshold > 2% for 5m)",
+                             "runbook_url": "https://runbooks.internal/checkout-5xx",
+                             "dashboard_url": "https://grafana.internal/d/checkout-overview"}}
+        [a] = parse("alertmanager", p)
+        assert (a.service_id, a.title, a.source_severity, a.status) ==             ("checkout-api", "CheckoutHttp5xxRateHigh", "page", "firing")
+        assert a.description.startswith("checkout-api 5xx error rate is 8.4%")
+        assert a.url == "https://runbooks.internal/checkout-5xx"  # the runbook, ahead of the dashboard
+        assert a.labels["alertname"] == "CheckoutHttp5xxRateHigh" and a.starts_at.startswith("2026-12-08T05:12")
+        # The same alert sent again is a repeat (same labels, same fingerprint).
+        assert parse("alertmanager", dict(p))[0].fingerprint == a.fingerprint
+        resolved = parse("alertmanager", {**p, "status": "resolved"})[0]
+        assert resolved.status == "resolved" and resolved.fingerprint == a.fingerprint
+
+    def test_single_alert_samples(self):
+        """The files scripts/send_json_alerts.py sends: each parses as one alert on its service."""
+        import json as _json
+        from pathlib import Path as _Path
+        folder = _Path(__file__).resolve().parent.parent / "samples" / "webhooks" / "single"
+        files = sorted(folder.glob("*.json"))
+        assert len(files) >= 5
+        for f in files:
+            body = _json.loads(f.read_text(encoding="utf-8"))
+            [a] = parse("alertmanager", body)
+            assert a.service_id == body["labels"]["service"] and a.title == body["alertname"]
+            assert a.description and a.url and a.source_severity and a.starts_at
+
+    def test_a_bare_alert_needs_labels(self):
+        with pytest.raises(PayloadError, match="one alert with 'labels'"):
+            parse("alertmanager", {"alertname": "X", "annotations": {"summary": "y"}})
+
     def test_nested_label_values_dropped_and_long_values_capped(self):
         p = sample("alertmanager")
         p["alerts"][0]["labels"]["nested"] = {"a": 1}

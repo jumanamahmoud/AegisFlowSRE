@@ -51,13 +51,25 @@ export interface Incident {
   assigned_to: string | null;
   assigned_to_email: string | null;
   assigned_at: string | null;
+  /** Set when a person corrected the category or severity (FR-44). */
+  triage_corrected_at?: string | null;
+  triage_corrected_by?: string | null;
+  /** How many alerts and tickets fed it (only when listed with with_intake). */
+  intake?: { alerts: number; tickets: number } | null;
 }
+
+export const CATEGORIES = ["application", "database", "infrastructure", "dependency", "security", "unknown"] as const;
+export type Category = (typeof CATEGORIES)[number];
+export const SEVERITIES = ["Low", "Moderate", "High", "Critical"] as const;
+export type Severity = (typeof SEVERITIES)[number];
 
 /** Someone an incident can be assigned to (a responder or admin). */
 export interface Person {
   user_id: string;
   email: string | null;
   role: "responder" | "admin";
+  /** Optional name set when the person was invited (FR-55). */
+  display_name?: string | null;
 }
 
 export interface StatusSummary {
@@ -145,17 +157,32 @@ export interface ServiceFactsInput {
 // --- triage setup (backend/routers/triage_setup.py) ---------------------------
 
 export interface ProfileContent {
-  system: { name: string; description?: string; business_hours?: string; worst_outcomes?: string[] };
+  system: {
+    name: string;
+    description?: string;
+    business_hours?: string;
+    worst_outcomes?: string[];
+  };
   services: {
     id: string;
     name?: string;
     tier?: string;
     purpose?: string;
-    depends_on?: { target: string; kind?: string; protocol?: string; type?: string }[];
+    depends_on?: {
+      target: string;
+      kind?: string;
+      protocol?: string;
+      type?: string;
+    }[];
     known_failure_modes?: string[];
   }[];
   escalation_hints?: string[];
-  sample_alerts?: { service_id: string; alert: string; expected_category: string; expected_severity: number }[];
+  sample_alerts?: {
+    service_id: string;
+    alert: string;
+    expected_category: string;
+    expected_severity: number;
+  }[];
   notes?: string;
 }
 
@@ -265,7 +292,7 @@ export interface CalibrationStep {
   error?: string;
 }
 
-export type AlertSource = "standard" | "derived" | "profile" | "override";
+export type AlertSource = "standard" | "derived" | "rubric" | "profile" | "override";
 
 /** A labelled alert the calibration tests on (backend/engine/profile_alerts.py). */
 export interface TestAlert {
@@ -301,6 +328,11 @@ export interface AlertSet {
   overrides: string[];
   services: string[];
   facts?: Record<string, ServiceFacts | null>;
+}
+
+/** GET /triage/profiles/{id}/test-alerts. */
+export interface ProfileTestAlerts extends AlertSet {
+  summary: string;
 }
 
 /** A person's correction to the test alerts, sent with a calibration run. */
@@ -361,6 +393,41 @@ export interface GateDiagnostics {
   actions: string[];
 }
 
+/** The category comparison behind the gate, alert by alert. */
+export interface CategoryChanges {
+  /** Categories right, out of ``total``. */
+  candidate: number;
+  baseline: number;
+  total: number;
+  /** Alerts the candidate got right and the reference wrong. */
+  gained: string[];
+  /** Alerts the reference got right and the candidate wrong. */
+  lost: string[];
+  /** How far apart the same wording can score between runs. */
+  margin: number;
+  /** The gap is no bigger than ``margin``: a rerun can change the verdict with no change to the wording. */
+  within_noise: boolean;
+}
+
+/** An earlier calibration run of a version, kept when a rerun or an edit replaced it. */
+export interface CalibrationRun {
+  status: "completed" | "failed";
+  started_at?: string;
+  finished_at?: string;
+  started_by?: string;
+  baseline_version?: number;
+  samples?: number;
+  error?: string;
+  gate?: { passed: boolean; failures: string[] };
+  gate_notes?: string[];
+  category_changes?: CategoryChanges;
+  candidate?: { version: number; metrics: CalibrationMetrics };
+  baseline?: { version: number; metrics: CalibrationMetrics };
+  diagnostics?: Pick<GateDiagnostics, "failures" | "actions" | "alerts">;
+  /** "rerun": the same wording was calibrated again; "edit": the wording was changed after it. */
+  ended_by: "rerun" | "edit";
+}
+
 export interface CalibrationDetails extends CalibrationState {
   samples?: number;
   failed_samples?: Record<string, string>;
@@ -374,6 +441,7 @@ export interface CalibrationDetails extends CalibrationState {
   diagnostics?: GateDiagnostics;
   /** What to know before trusting the verdict (never changes it). */
   gate_notes?: string[];
+  category_changes?: CategoryChanges;
   results?: { candidate: JevResult[]; baseline: JevResult[] };
 }
 
@@ -385,12 +453,19 @@ export interface QuestionSetSummary {
   active: boolean;
   rationale: string | null;
   profile_id: string | null;
+  /** The profile's system name, when the version is tied to one. */
+  profile_name?: string | null;
   based_on_version: number | null;
   drafted_by_model: string | null;
   created_by: string | null;
   created_at: string | null;
   approved_by: string | null;
   activated_at: string | null;
+  /** The last hand edit of the wording, if any. */
+  edited_by?: string | null;
+  edited_at?: string | null;
+  /** A person can change the wording in place (a draft or approved version, not while calibrating). */
+  editable?: boolean;
   calibration: CalibrationState | null;
 }
 
@@ -400,13 +475,33 @@ export interface QuestionSetList {
   policy: TriagePolicy;
 }
 
+/** Where one question's wording came from, compared with the version it was based on. */
+/** "ai_edited": the AI reworded it, then a person changed the AI's wording. */
+export type WordingSource = "unchanged" | "ai" | "ai_edited" | "hand" | "rubric";
+export type QuestionName = "incident_category" | "severity" | "needs_escalation";
+
+export interface WordingOrigin {
+  by: "ai" | "hand";
+  questions: Record<QuestionName, WordingSource>;
+}
+
+/** POST /triage/question-sets/draft: the new draft. */
+export interface DraftResult extends QuestionSetSummary {
+  questions: QuestionSpec;
+  changes_from_active: WordingChange[];
+  warnings: string[];
+}
+
 export interface QuestionSetDetail extends QuestionSetSummary {
+  origin?: WordingOrigin;
   questions: QuestionSpec;
   warnings: string[];
   review_note?: string | null;
   changes_from_active: WordingChange[];
   changes_from_builtin: WordingChange[];
   calibration_details?: CalibrationDetails | null;
+  /** Earlier calibration runs, newest first. */
+  calibration_history?: CalibrationRun[];
 }
 
 export interface QuestionSetInput {
@@ -415,14 +510,7 @@ export interface QuestionSetInput {
   profile_id?: string;
 }
 
-export type Disposition =
-  | "received"
-  | "created"
-  | "deduplicated"
-  | "grouped"
-  | "suppressed"
-  | "resolved"
-  | "ignored";
+export type Disposition = "received" | "created" | "deduplicated" | "grouped" | "suppressed" | "resolved" | "ignored";
 
 export interface ManualAlertInput {
   service_id: string;
@@ -430,6 +518,43 @@ export interface ManualAlertInput {
   description?: string;
   severity?: string | null;
 }
+
+/** The incident a ticket fed (GET /alerts?with_incident=true). */
+export interface IncidentBrief {
+  id: string;
+  status: IncidentStatus;
+  severity: string | null;
+  incident_category: string | null;
+  needs_review: boolean;
+  service_id: string;
+}
+
+/** A stored alert. A ticket is an alert a person filed (source "manual"). */
+export interface AlertRecord {
+  id: string;
+  source: string;
+  status: string;
+  service_id: string;
+  title: string;
+  description: string | null;
+  source_severity: string | null;
+  labels: Record<string, unknown>;
+  url: string | null;
+  disposition: Disposition;
+  incident_id: string | null;
+  maintenance_window_id: string | null;
+  received_by: string;
+  received_at: string;
+  incident?: IncidentBrief | null;
+}
+
+export interface IntakeCounts {
+  alert: number;
+  ticket: number;
+}
+
+/** Where an incident came from: a ticket a person filed, or a monitoring alert / the API. */
+export type IncidentOrigin = "ticket" | "alert";
 
 export interface IntakeResult {
   alert_id: string;
@@ -453,5 +578,91 @@ export interface IncidentFilters {
   /** ISO timestamps with timezone */
   opened_from?: string;
   opened_to?: string;
+  origin?: IncidentOrigin;
+  /** Also count the alerts and tickets behind each incident. */
+  with_intake?: boolean;
   limit?: number;
+}
+
+// --- Phase 6: maintenance windows (FR-4, FR-46) and administration (FR-47) ---
+
+export interface MaintenanceWindow {
+  id: string;
+  service_id: string;
+  starts_at: string;
+  ends_at: string;
+  reason: string | null;
+  created_by: string;
+  created_at: string;
+  cancelled_at: string | null;
+  cancelled_by: string | null;
+}
+
+export interface MaintenanceWindowInput {
+  service_id: string;
+  /** Omit to start now. */
+  starts_at?: string;
+  ends_at: string;
+  reason?: string;
+}
+
+/** "invited": hasn't accepted yet; "switched_off": can't sign in (FR-55). */
+export type AccountStatus = "invited" | "active" | "switched_off";
+
+export interface UserAccount {
+  user_id: string;
+  email: string | null;
+  role: Role;
+  updated_at: string | null;
+  updated_by: string | null;
+  display_name?: string | null;
+  status?: AccountStatus;
+  invited_at?: string | null;
+  invited_by?: string | null;
+  /** When the person chose a password from the invitation. */
+  accepted_at?: string | null;
+  /** Invited, and the link was opened, but no password chosen yet. */
+  link_opened?: boolean;
+  last_sign_in_at?: string | null;
+  disabled_at?: string | null;
+  disabled_by?: string | null;
+}
+
+export type InviteDelivery = "email" | "link";
+
+export interface InviteInput {
+  email: string;
+  role: Role;
+  display_name?: string;
+  delivery: InviteDelivery;
+}
+
+export interface InviteResult {
+  user: UserAccount;
+  delivered_by: InviteDelivery;
+  /** One-time set-password link, only when delivered_by is "link". Shown once. */
+  link: string | null;
+  /** Why the email wasn't sent, when it was asked for and failed. */
+  email_error: string | null;
+}
+
+export const ALERT_SOURCES = ["alertmanager", "grafana", "datadog", "cloudwatch"] as const;
+export type AlertSourceName = (typeof ALERT_SOURCES)[number];
+
+export interface ApiKey {
+  id: string;
+  name: string;
+  key_prefix: string;
+  /** null = may send to any monitoring-tool address */
+  source: AlertSourceName | null;
+  created_by: string;
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  revoked_by: string | null;
+}
+
+/** Returned once, when the key is created: ``key`` is never shown again. */
+export interface ApiKeyCreated extends ApiKey {
+  key: string;
 }

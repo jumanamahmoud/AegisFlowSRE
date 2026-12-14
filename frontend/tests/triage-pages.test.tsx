@@ -45,6 +45,7 @@ import ServicesPage from "@/app/(app)/services/page";
 import EditProfilePage from "@/app/(app)/triage/profiles/[id]/page";
 import ProfilesPage from "@/app/(app)/triage/profiles/page";
 import QuestionSetPage from "@/app/(app)/triage/questions/[version]/page";
+import EditQuestionSetPage from "@/app/(app)/triage/questions/[version]/edit/page";
 import NewQuestionSetPage from "@/app/(app)/triage/questions/new/page";
 import QuestionSetsPage from "@/app/(app)/triage/questions/page";
 import { AppShell } from "@/components/app-shell";
@@ -139,6 +140,26 @@ const SERVICE: ServiceDetail = {
   blast_radius: [],
 };
 
+const TEST_ALERTS = {
+  source: "profile",
+  alerts: [
+    {
+      id: "gen-rubric-01", service_id: "cart-service", alert: "cart-service: 25% of requests fail", source: "rubric",
+      expected_category: "application", expected_severity: 3,
+      label_basis: "severity rubric 'core-large': roughly a fifth or more failing → Critical", warnings: [],
+    },
+    {
+      id: "profile-01", service_id: "cart-service", alert: "Cart totals wrong", source: "profile",
+      expected_category: "application", expected_severity: 2, warnings: [],
+    },
+  ],
+  excluded: [{ id: "cal-01", service_id: "api-gateway", reasons: ["service 'api-gateway' is not in this profile"] }],
+  counts: { rubric: 1, profile: 1 },
+  overrides: [],
+  services: ["cart-service"],
+  summary: "2 alerts: 1 from the profile's samples, 1 on the severity level boundaries",
+};
+
 beforeEach(() => {
   vi.clearAllMocks();
   nav.params = {};
@@ -148,6 +169,7 @@ beforeEach(() => {
     listQuestionSets: vi.fn(async () => setList(0, [draft(), builtin()])),
     getQuestionSet: vi.fn(async (v: number) => (v === 0 ? builtin() : draft())),
     createQuestionSet: vi.fn(async () => ({ ...draft() })),
+    editQuestionSet: vi.fn(async () => ({ ...draft(), cleared: [] })),
     calibrateQuestionSet: vi.fn(async () => ({ samples: 22, jev_calls: 44 })),
     approveQuestionSet: vi.fn(),
     rejectQuestionSet: vi.fn(),
@@ -156,6 +178,8 @@ beforeEach(() => {
     getProfile: vi.fn(),
     validateProfile: vi.fn(),
     uploadProfile: vi.fn(),
+    draftQuestionSet: vi.fn(),
+    getProfileTestAlerts: vi.fn(async () => TEST_ALERTS),
     listServices: vi.fn(async () => [SERVICE]),
     getService: vi.fn(async () => SERVICE),
     updateService: vi.fn(async () => SERVICE),
@@ -215,8 +239,8 @@ describe("question wording", () => {
 
 describe("navigation", () => {
   it.each([
-    [admin, ["Services", "Triage questions", "System profile"], []],
-    [viewer, ["Services", "Triage questions"], ["System profile", "Report an alert"]],
+    [admin, ["Alerts & tickets", "Services", "Maintenance", "System profile", "Questions", "Admin"], []],
+    [viewer, ["Alerts & tickets", "Services", "Maintenance", "Questions"], ["System profile", "Admin", "Incidents"]],
   ])("shows what the role may open", async (me, shown, hidden) => {
     auth.state.me = me;
     render(<AppShell>content</AppShell>);
@@ -465,7 +489,7 @@ describe("Version page", () => {
     expect(screen.getByText(/Left out of the test \(1\)/)).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "Before you trust this result" })).toHaveTextContent(
       /identical to the version in use/);
-    expect(screen.getByRole("link", { name: "Edit wording in the manual editor" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Edit a copy" })).toHaveAttribute(
       "href", "/triage/questions/new?from=1");
     expect(screen.getByRole("link", { name: "Start again from the built-in" })).toHaveAttribute(
       "href", "/triage/questions/new?from=0");
@@ -615,6 +639,154 @@ describe("Manual editor", () => {
 });
 
 // --- profiles -------------------------------------------------------------------------
+
+describe("Editing a draft", () => {
+  it("changes an AI draft in place before calibration", async () => {
+    nav.params = { version: "1" };
+    auth.api.getQuestionSet.mockImplementation(async (v: number) =>
+      v === 0 ? builtin() : draft({ drafted_by_model: "gpt-oss-120b", editable: true, rationale: "AI's reasons" }),
+    );
+    render(<EditQuestionSetPage />);
+    const field = await screen.findByLabelText("Database");
+    expect(screen.getByRole("heading", { name: "Edit Version 1" })).toBeInTheDocument();
+    expect(screen.getByText(/AI draft\. Review the wording/)).toBeInTheDocument();
+    expect(screen.queryByText("Saving means calibrating again")).toBeNull();
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+    await userEvent.clear(field);
+    await userEvent.type(field, "orders-db replication is behind.");
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(auth.api.editQuestionSet).toHaveBeenCalled());
+    const [version, body] = auth.api.editQuestionSet.mock.calls[0];
+    expect(version).toBe(1);
+    expect(body.questions.incident_category.criteria.database).toBe("orders-db replication is behind.");
+    expect(body.rationale).toBe("AI's reasons");
+    expect(auth.api.createQuestionSet).not.toHaveBeenCalled();
+    expect(nav.push).toHaveBeenCalledWith("/triage/questions/1");
+  });
+
+  it("warns that editing after calibration or approval means calibrating again", async () => {
+    nav.params = { version: "1" };
+    auth.api.getQuestionSet.mockImplementation(async (v: number) =>
+      v === 0 ? builtin() : draft({ ...calibrated(true), status: "approved", editable: true }),
+    );
+    render(<EditQuestionSetPage />);
+    await userEvent.type(await screen.findByLabelText("Database"), " More.");
+    expect(screen.getByText("Saving means calibrating again")).toBeInTheDocument();
+    expect(screen.getByText(/clears its calibration result and its approval/)).toBeInTheDocument();
+  });
+
+  it("sends a live version to 'Edit a copy'", async () => {
+    nav.params = { version: "1" };
+    auth.api.getQuestionSet.mockImplementation(async (v: number) =>
+      v === 0 ? builtin() : draft({ status: "active", active: true, editable: false }),
+    );
+    render(<EditQuestionSetPage />);
+    expect(await screen.findByText("This version can't be changed in place")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Edit a copy instead" })).toHaveAttribute(
+      "href",
+      "/triage/questions/new?from=1",
+    );
+    expect(screen.queryByLabelText("Database")).toBeNull();
+  });
+
+  it("offers 'Edit wording' on an editable version and shows who edited it", async () => {
+    nav.params = { version: "1" };
+    auth.api.getQuestionSet.mockImplementation(async (v: number) =>
+      v === 0
+        ? builtin()
+        : draft({
+            drafted_by_model: "gpt-oss-120b",
+            editable: true,
+            edited_by: "ana@example.com",
+            edited_at: "2026-12-09T09:00:00Z",
+            origin: {
+              by: "ai",
+              questions: { incident_category: "ai_edited", severity: "rubric", needs_escalation: "unchanged" },
+            },
+          }),
+    );
+    render(<QuestionSetPage />);
+    expect(await screen.findByRole("link", { name: "Edit wording" })).toHaveAttribute("href", "/triage/questions/1/edit");
+    expect(screen.getByText(/AI draft, edited by hand/)).toBeInTheDocument();
+    expect(screen.getByText(/edited by ana@example.com/)).toBeInTheDocument();
+    expect(screen.getByText("Written by the AI, edited by hand")).toBeInTheDocument();
+  });
+
+  it("offers 'Edit a copy' rather than editing a live version", async () => {
+    nav.params = { version: "1" };
+    auth.api.getQuestionSet.mockImplementation(async (v: number) =>
+      v === 0 ? builtin(false) : draft({ status: "active", active: true, editable: false }),
+    );
+    render(<QuestionSetPage />);
+    expect(await screen.findByRole("link", { name: "Edit a copy" })).toHaveAttribute(
+      "href",
+      "/triage/questions/new?from=1",
+    );
+    expect(screen.queryByRole("link", { name: "Edit wording" })).toBeNull();
+  });
+});
+
+describe("Calibration runs", () => {
+  const CHANGES_FAILED = {
+    candidate: 47, baseline: 48, total: 53, gained: ["gen-fraud-service-01"],
+    lost: ["gen-inventory-service-02", "cal-07"], margin: 2, within_noise: true,
+  };
+  const FAILED_RUN = {
+    status: "completed" as const, started_at: "2026-12-09T19:44:00Z", finished_at: "2026-12-09T19:45:50Z",
+    started_by: "ana@example.com", baseline_version: 0, samples: 53, ended_by: "rerun" as const,
+    gate: { passed: false, failures: ["category accuracy drops from 48 to 47 of 53"] },
+    category_changes: CHANGES_FAILED,
+    candidate: { version: 1, metrics: metrics(47) }, baseline: { version: 0, metrics: metrics(48) },
+  };
+
+  it("explains a category failure with both directions and says when it's within normal variation", async () => {
+    nav.params = { version: "1" };
+    const failed = calibrated(false);
+    failed.calibration!.gate = FAILED_RUN.gate;
+    failed.calibration_details = { ...failed.calibration_details!, gate: FAILED_RUN.gate, category_changes: CHANGES_FAILED,
+      gate_notes: ["Category accuracy is 47 vs 48 of 53: the same wording can score up to 2 alerts apart between runs."] };
+    auth.api.getQuestionSet.mockImplementation(async (v: number) => (v === 0 ? builtin() : draft(failed)));
+    render(<QuestionSetPage />);
+    const why = await screen.findByRole("region", { name: "Gate criteria that failed" });
+    expect(why).toHaveTextContent("category accuracy drops from 48 to 47 of 53");
+    const comparisons = screen.getAllByRole("region", { name: "Category comparison" });
+    expect(comparisons.length).toBeGreaterThan(0);
+    const c = within(comparisons[comparisons.length - 1]);
+    expect(comparisons[comparisons.length - 1]).toHaveTextContent(
+      "Version 1 got 47 of 53 right; the reference (built-in (version 0)) got 48.",
+    );
+    expect(c.getByText("gen-fraud-service-01")).toBeInTheDocument();
+    expect(c.getByText("cal-07")).toBeInTheDocument();
+    expect(c.getByText("A gap of 1: within normal variation")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Before you act on this result" })).toHaveTextContent(/up to 2 alerts apart/);
+  });
+
+  it("keeps earlier runs and warns when the same wording failed before passing", async () => {
+    nav.params = { version: "1" };
+    auth.api.listQuestionSets.mockResolvedValue(setList(0, [{ ...draft(calibrated(true)), editable: true }]));
+    auth.api.getQuestionSet.mockImplementation(async (v: number) =>
+      v === 0 ? builtin() : draft({ ...calibrated(true), editable: true, calibration_history: [FAILED_RUN] }),
+    );
+    render(<QuestionSetPage />);
+    expect(await screen.findByText("This wording failed an earlier run before passing")).toBeInTheDocument();
+    const history = within(screen.getByRole("listitem", { name: "Earlier run 1" }));
+    expect(history.getByText("Failed the gate")).toBeInTheDocument();
+    expect(history.getByText("Same wording, calibrated again after this run")).toBeInTheDocument();
+    expect(history.getByText("category accuracy drops from 48 to 47 of 53")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Earlier calibration runs (1)" })).toBeInTheDocument();
+    expect(screen.getAllByRole("link", { name: "Edit wording" })[0]).toHaveAttribute("href", "/triage/questions/1/edit");
+  });
+
+  it("doesn't hold a run of older wording against the current one", async () => {
+    nav.params = { version: "1" };
+    auth.api.getQuestionSet.mockImplementation(async (v: number) =>
+      v === 0 ? builtin() : draft({ ...calibrated(true), calibration_history: [{ ...FAILED_RUN, ended_by: "edit" }] }),
+    );
+    render(<QuestionSetPage />);
+    expect(await screen.findByText("The wording was edited after this run")).toBeInTheDocument();
+    expect(screen.queryByText(/failed an earlier run before passing/)).toBeNull();
+  });
+});
 
 describe("System profile upload", () => {
   const check = {
@@ -779,7 +951,10 @@ describe("Profile editing", () => {
   it("is linked from the list", async () => {
     auth.api.listProfiles.mockResolvedValue([row]);
     render(<ProfilesPage />);
-    expect(await screen.findByRole("link", { name: /^Edit Shop/ })).toHaveAttribute("href", "/triage/profiles/p1");
+    expect(await screen.findByRole("link", { name: "Open profile and its test alerts" })).toHaveAttribute(
+      "href",
+      "/triage/profiles/p1",
+    );
   });
 
   it("is for admins only", () => {
@@ -878,5 +1053,113 @@ describe("Services", () => {
     render(<ServicePage />);
     expect(await screen.findByText(/This service is retired/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+  });
+});
+
+describe("Triage setup steps", () => {
+  const row = {
+    id: "p1", sha256: "a".repeat(64), filename: "shop.yaml", uploaded_by: "ana@example.com",
+    uploaded_at: "2026-12-02T10:00:00Z",
+    summary: { system: "Shop", services: 1, dependencies: 0, sample_alerts: 1, notes_chars: 0 },
+  };
+  const step = (n: number) => screen.getByRole("heading", { name: new RegExp(`^Step ${n}:`) });
+
+  it("locks drafting and going live until there is a profile", async () => {
+    render(<ProfilesPage />);
+    expect(await screen.findByText("Upload a system profile in step 1 first.")).toBeInTheDocument();
+    expect(screen.getByText("Make a draft in step 2 first.")).toBeInTheDocument();
+    expect(step(2)).toHaveTextContent("not available yet");
+    expect(screen.queryByRole("button", { name: "Draft with AI" })).toBeNull();
+    // Every step says what it does, even while locked.
+    expect(screen.getByText(/A short YAML or JSON file/)).toBeInTheDocument();
+    expect(screen.getByText(/rates every alert by answering three questions/)).toBeInTheDocument();
+  });
+
+  it("offers both ways to draft once a profile is uploaded, each with its own explanation", async () => {
+    auth.api.listProfiles.mockResolvedValue([row]);
+    auth.api.listQuestionSets.mockResolvedValue(setList(0, [builtin()]));
+    render(<ProfilesPage />);
+    expect(await screen.findByRole("button", { name: "Draft with AI" })).toBeInTheDocument();
+    expect(screen.getByText(/You review it: open the draft and edit any wording by hand/)).toBeInTheDocument();
+    expect(screen.getByText(/The severity levels are the standard rubric/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Write it yourself" })).toHaveAttribute(
+      "href",
+      "/triage/questions/new?from=0&profile=p1",
+    );
+    expect(step(1)).toHaveTextContent("(done)");
+    expect(step(2)).toHaveTextContent("(current step)");
+    expect(screen.getByText("Make a draft in step 2 first.")).toBeInTheDocument();
+  });
+
+  it("drafts with the AI and unlocks step 3", async () => {
+    auth.api.listProfiles.mockResolvedValue([row]);
+    auth.api.listQuestionSets
+      .mockResolvedValueOnce(setList(0, [builtin()]))
+      .mockResolvedValue(setList(0, [draft({ version: 7, profile_id: "p1", drafted_by_model: "m" }), builtin()]));
+    auth.api.draftQuestionSet.mockResolvedValue({ ...draft({ version: 7, profile_id: "p1" }) });
+    render(<ProfilesPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Draft with AI" }));
+    expect(auth.api.draftQuestionSet).toHaveBeenCalledWith("p1");
+    expect(await screen.findByRole("link", { name: "Review it" })).toHaveAttribute(
+      "href",
+      "/triage/questions/7",
+    );
+    expect(await screen.findByRole("link", { name: "Calibrate" })).toHaveAttribute("href", "/triage/questions/7");
+    expect(screen.queryByText("Make a draft in step 2 first.")).toBeNull();
+  });
+
+  it("says why a draft wasn't made", async () => {
+    auth.api.listProfiles.mockResolvedValue([row]);
+    auth.api.draftQuestionSet.mockRejectedValue(new ApiError(503, "The AI models are unavailable right now"));
+    render(<ProfilesPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Draft with AI" }));
+    expect(await screen.findByText("No draft was made")).toBeInTheDocument();
+  });
+
+  it("uses the profile chosen in the address", async () => {
+    const older = { ...row, id: "p0", summary: { ...row.summary, system: "Old shop" } };
+    auth.api.listProfiles.mockResolvedValue([row, older]);
+    nav.search = new URLSearchParams("profile=p0");
+    render(<ProfilesPage />);
+    expect(await screen.findByText("Current system: Old shop")).toBeInTheDocument();
+  });
+
+  it("shows a profile's drafts and the test alerts made from it", async () => {
+    nav.params = { id: "p1" };
+    auth.api.getProfile.mockResolvedValue({ ...row, content: { system: { name: "Shop" }, services: [] }, yaml: "x" });
+    auth.api.listQuestionSets.mockResolvedValue(
+      setList(0, [draft({ version: 7, profile_id: "p1", drafted_by_model: "m" }), builtin()]),
+    );
+    render(<EditProfilePage />);
+    expect(await screen.findByText("Version 7")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Draft with AI" })).toBeInTheDocument();
+    expect(await screen.findByText(/1 on the severity level boundaries/)).toBeInTheDocument();
+    expect(screen.getByText("Severity boundary")).toBeInTheDocument();
+    expect(screen.getByText(/roughly a fifth or more failing/)).toBeInTheDocument();
+    expect(screen.getByText(/not in this profile/)).toBeInTheDocument();
+  });
+
+  it("starts the editor tied to the profile from 'Write it yourself'", async () => {
+    auth.api.listProfiles.mockResolvedValue([row]);
+    nav.search = new URLSearchParams("from=0&profile=p1");
+    render(<NewQuestionSetPage />);
+    expect(await screen.findByLabelText(/System profile/)).toHaveValue("p1");
+    expect(screen.getByRole("button", { name: "Save draft" })).toBeEnabled();
+  });
+
+  it("says where each question's wording came from", async () => {
+    nav.params = { version: "7" };
+    auth.api.getQuestionSet.mockResolvedValue(
+      draft({
+        version: 7, profile_id: "p1", profile_name: "Shop", drafted_by_model: "m", based_on_version: 3,
+        origin: { by: "ai", questions: { incident_category: "ai", severity: "rubric", needs_escalation: "unchanged" } },
+      }),
+    );
+    render(<QuestionSetPage />);
+    expect(await screen.findByText("Written by the AI for this system")).toBeInTheDocument();
+    expect(screen.getByText("Standard severity rubric")).toBeInTheDocument();
+    expect(screen.getByText("Unchanged from version 3")).toBeInTheDocument();
+    expect(screen.getByText(/AI draft from the Shop profile/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Its system profile" })).toHaveAttribute("href", "/triage/profiles/p1");
   });
 });

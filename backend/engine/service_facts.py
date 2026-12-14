@@ -13,6 +13,7 @@ goes through the same redaction as alert text before it reaches an AI.
 from __future__ import annotations
 
 import logging
+import os
 
 from engine.prompt_safety import sanitize_alert
 
@@ -20,6 +21,30 @@ logger = logging.getLogger(__name__)
 
 FACT_TEXT_LIMIT = 300
 FACT_LIST_LIMIT = 20
+
+#: Which facts Jev gets (AEGIS_JEV_FACTS). "identity": the tier and purpose
+#: only; "full": also the dependencies and known failure modes; "none": no
+#: facts. The full facts are still collected for everything else (the AI
+#: analysis, the tier used by the review rule).
+JEV_FACT_MODES: tuple[str, ...] = ("identity", "full", "none")
+IDENTITY_KEYS: tuple[str, ...] = ("tier", "purpose")
+DEFAULT_JEV_FACTS = "full"
+
+
+def jev_fact_mode(value: str | None = None) -> str:
+    """The mode to use: ``value``, else AEGIS_JEV_FACTS, else the default."""
+    mode = (value if value is not None else os.environ.get("AEGIS_JEV_FACTS", DEFAULT_JEV_FACTS)).strip().lower()
+    return mode if mode in JEV_FACT_MODES else DEFAULT_JEV_FACTS
+
+
+def facts_for_jev(facts: dict | None, mode: str | None = None) -> dict | None:
+    """The part of ``facts`` Jev gets under ``mode`` (see JEV_FACT_MODES)."""
+    mode = jev_fact_mode(mode)
+    if not facts or mode == "none":
+        return None
+    if mode == "identity":
+        return {k: facts[k] for k in IDENTITY_KEYS if k in facts} or None
+    return facts
 
 
 def _fact_text(value) -> str | None:

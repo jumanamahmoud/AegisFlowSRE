@@ -161,10 +161,11 @@ export function ProfileReview({
   );
 }
 
-export function ProfileSaved({ result }: { result: ProfileUploadResult }) {
+export function ProfileSaved({ result, next }: { result: ProfileUploadResult; next?: React.ReactNode }) {
   return (
     <Alert tone="success" title="Profile uploaded">
       {result.import ? <ImportSummary report={result.import} /> : "The service map was not changed."}
+      {next ? <p className="mt-2 font-medium">{next}</p> : null}
     </Alert>
   );
 }

@@ -4,17 +4,32 @@ import { cn } from "cn";
 import { LogOut, ShieldAlert } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { Fragment } from "react";
 
 import { HealthIndicator, IncidentSummary } from "@/components/health-indicator";
 import { Button } from "@/components/ui/button";
 import { hasRole, useAuth, useMe } from "@/lib/auth";
+import type { Role } from "@/lib/types";
 
-const NAV = [
-  { href: "/incidents", label: "Incidents", minimum: "viewer" as const },
-  { href: "/alerts/new", label: "Report an alert", minimum: "responder" as const },
-  { href: "/services", label: "Services", minimum: "viewer" as const },
-  { href: "/triage/questions", label: "Triage questions", minimum: "viewer" as const },
-  { href: "/triage/profiles", label: "System profile", minimum: "admin" as const },
+interface NavItem {
+  href: string;
+  label: string;
+  minimum: Role;
+  /** Items of one group sit together under its name. */
+  group?: string;
+  /** Other paths that belong to this item (it is highlighted on them too). */
+  also?: string[];
+}
+
+const NAV: NavItem[] = [
+  // One row per incident; each incident's own page is /incidents/<id>.
+  { href: "/alerts", label: "Alerts & tickets", minimum: "viewer", also: ["/incidents", "/tickets"] },
+  { href: "/services", label: "Services", minimum: "viewer" },
+  { href: "/maintenance", label: "Maintenance", minimum: "viewer" },
+  // Triage setup, in the order it is done: the system profile, then the questions made from it.
+  { href: "/triage/profiles", label: "System profile", minimum: "admin", group: "Triage setup" },
+  { href: "/triage/questions", label: "Questions", minimum: "viewer", group: "Triage setup" },
+  { href: "/admin", label: "Admin", minimum: "admin" },
 ];
 
 export function AppShell({ children }: { children: React.ReactNode }) {
@@ -26,25 +41,40 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     <div className="flex min-h-full flex-1 flex-col">
       <header className="sticky top-0 z-10 border-b bg-background/90 backdrop-blur">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 gap-y-1.5 px-4 pt-2.5 sm:gap-x-6">
-          <Link href="/incidents" className="flex shrink-0 items-center gap-2 font-semibold">
+          <Link href="/alerts" className="flex shrink-0 items-center gap-2 font-semibold">
             <ShieldAlert className="size-5" aria-hidden />
             AegisFlow
           </Link>
-          <nav className="order-last -mx-2.5 flex w-full min-w-0 items-center gap-1 overflow-x-auto pb-2 text-sm" aria-label="Main">
-            {NAV.filter((item) => hasRole(me, item.minimum)).map((item) => {
-              const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
+          <nav
+            className="order-last -mx-2.5 flex w-full min-w-0 items-center gap-1 overflow-x-auto pb-2 text-sm"
+            aria-label="Main"
+          >
+            {NAV.filter((item) => hasRole(me, item.minimum)).map((item, i, shown) => {
+              const active = [item.href, ...(item.also ?? [])].some(
+                (href) => pathname === href || pathname.startsWith(`${href}/`),
+              );
+              const group = item.group;
+              const prevGroup = shown[i - 1]?.group;
+              const nextGroup = shown[i + 1]?.group;
               return (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  aria-current={active ? "page" : undefined}
-                  className={cn(
-                    "rounded-md px-2.5 py-1.5 whitespace-nowrap transition-colors hover:bg-muted",
-                    active ? "bg-muted font-medium text-foreground" : "text-muted-foreground",
-                  )}
-                >
-                  {item.label}
-                </Link>
+                <Fragment key={item.href}>
+                  {group && group !== prevGroup ? (
+                    <span className="ml-1 flex items-center gap-1 border-l pl-2 text-xs whitespace-nowrap text-muted-foreground">
+                      {group}:
+                    </span>
+                  ) : null}
+                  <Link
+                    href={item.href}
+                    aria-current={active ? "page" : undefined}
+                    className={cn(
+                      "rounded-md px-2.5 py-1.5 whitespace-nowrap transition-colors hover:bg-muted",
+                      active ? "bg-muted font-medium text-foreground" : "text-muted-foreground",
+                    )}
+                  >
+                    {item.label}
+                  </Link>
+                  {group && group !== nextGroup ? <span className="mx-1 h-4 border-l" aria-hidden /> : null}
+                </Fragment>
               );
             })}
           </nav>

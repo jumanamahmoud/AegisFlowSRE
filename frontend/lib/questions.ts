@@ -2,7 +2,7 @@
 // The shape is fixed by the backend (backend/engine/question_sets.py); only
 // the text of each field can change.
 
-import type { QuestionSetSummary, QuestionSpec, WordingChange } from "./types";
+import type { QuestionName, QuestionSetSummary, QuestionSpec, WordingChange, WordingSource } from "./types";
 
 export const CATEGORY_IDS = ["infrastructure", "application", "database", "dependency", "security", "unknown"] as const;
 export const LEVEL_NAMES = ["Low", "Moderate", "High", "Critical"] as const;
@@ -18,6 +18,7 @@ export interface FieldInfo {
 }
 
 export interface FieldGroup {
+  question: QuestionName;
   title: string;
   description: string;
   fields: FieldInfo[];
@@ -25,6 +26,7 @@ export interface FieldGroup {
 
 export const FIELD_GROUPS: FieldGroup[] = [
   {
+    question: "incident_category",
     title: "Category",
     description: "What kind of problem is it? The six categories are fixed; their descriptions can change.",
     fields: [
@@ -37,6 +39,7 @@ export const FIELD_GROUPS: FieldGroup[] = [
     ],
   },
   {
+    question: "severity",
     title: "Severity",
     description: "How serious is it? Four levels, always Low to Critical.",
     fields: [
@@ -45,6 +48,7 @@ export const FIELD_GROUPS: FieldGroup[] = [
     ],
   },
   {
+    question: "needs_escalation",
     title: "Escalation",
     description: "Does it need people right now?",
     fields: [{ field: "needs_escalation.instructions", label: "Question", limit: MAX_INSTRUCTIONS }],
@@ -116,7 +120,10 @@ export function validateWording(wording: Wording): Record<string, string> {
 }
 
 /** Splits backend errors ("severity.levels[2]: must ...") into per-field ones and the rest. */
-export function splitErrors(errors: string[]): { fields: Record<string, string>; other: string[] } {
+export function splitErrors(errors: string[]): {
+  fields: Record<string, string>;
+  other: string[];
+} {
   const fields: Record<string, string> = {};
   const other: string[] = [];
   for (const error of errors) {
@@ -148,4 +155,40 @@ export function calibrationRunning(set: Pick<QuestionSetSummary, "calibration">,
 export function gatePassed(set: Pick<QuestionSetSummary, "calibration">, activeVersion: number): boolean {
   const cal = set.calibration;
   return cal?.status === "completed" && !!cal.gate?.passed && cal.baseline_version === activeVersion;
+}
+
+/** One line on where a version's calibration stands. */
+export function calibrationText(v: QuestionSetSummary): string {
+  if (v.version === 0) return "Reference version";
+  const cal = v.calibration;
+  if (!cal?.status) return "Not calibrated";
+  if (cal.status === "running") return calibrationRunning(v) ? "Calibrating…" : "Calibration stopped";
+  if (cal.status === "failed") return "Calibration failed";
+  return cal.gate?.passed ? "Passed the gate" : "Didn't pass the gate";
+}
+
+/** How a version came to be, in a few words ("AI draft from the ShopFast profile"). */
+export function originText(
+  v: Pick<QuestionSetSummary, "version" | "drafted_by_model" | "profile_id" | "profile_name" | "edited_by">,
+) {
+  if (v.version === 0) return "shipped with AegisFlow";
+  const how = v.drafted_by_model ? (v.edited_by ? "AI draft, edited by hand" : "AI draft") : "written by hand";
+  if (!v.profile_id) return how;
+  return `${how} from the ${v.profile_name ?? "system"} profile`;
+}
+
+/** What one question's origin badge says. */
+export function wordingSourceText(source: WordingSource, basedOn: number | null): string {
+  switch (source) {
+    case "ai":
+      return "Written by the AI for this system";
+    case "ai_edited":
+      return "Written by the AI, edited by hand";
+    case "hand":
+      return "Written by hand";
+    case "rubric":
+      return "Standard severity rubric";
+    default:
+      return `Unchanged from ${basedOn ? `version ${basedOn}` : "the built-in"}`;
+  }
 }

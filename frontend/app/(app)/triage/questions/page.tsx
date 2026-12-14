@@ -9,8 +9,8 @@ import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { Alert } from "@/components/ui/field";
 import { hasRole, useAuth, useMe } from "@/lib/auth";
 import { formatDateTime } from "@/lib/format";
-import { calibrationRunning, versionLabel } from "@/lib/questions";
-import type { QuestionSetSummary, TriagePolicy } from "@/lib/types";
+import { calibrationRunning, calibrationText, originText, versionLabel } from "@/lib/questions";
+import type { TriagePolicy } from "@/lib/types";
 import { useQuery } from "@/lib/use-query";
 
 export default function QuestionSetsPage() {
@@ -31,6 +31,15 @@ export default function QuestionSetsPage() {
             The wording used to rate every alert. A new version must pass calibration and be approved before it can be
             activated.
           </p>
+          {admin ? (
+            <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
+              To draft questions for your own system, start from its profile in{" "}
+              <Link href="/triage/profiles" className="text-foreground underline underline-offset-4">
+                Triage setup
+              </Link>
+              .
+            </p>
+          ) : null}
         </div>
         {admin && data ? (
           <div className="flex flex-wrap items-start gap-2">
@@ -79,8 +88,7 @@ export default function QuestionSetsPage() {
                       ) : null}
                       {v.created_at ? (
                         <p className="text-xs text-muted-foreground">
-                          {formatDateTime(v.created_at)} · {v.created_by}
-                          {v.drafted_by_model ? ` · drafted by ${v.drafted_by_model}` : " · written by hand"}
+                          {formatDateTime(v.created_at)} · {v.created_by} · {originText(v)}
                         </p>
                       ) : null}
                     </div>
@@ -94,15 +102,6 @@ export default function QuestionSetsPage() {
       )}
     </div>
   );
-}
-
-function calibrationText(v: QuestionSetSummary): string {
-  if (v.version === 0) return "Reference version";
-  const cal = v.calibration;
-  if (!cal?.status) return "Not calibrated";
-  if (cal.status === "running") return calibrationRunning(v) ? "Calibrating…" : "Calibration stopped";
-  if (cal.status === "failed") return "Calibration failed";
-  return cal.gate?.passed ? "Passed the gate" : "Didn't pass the gate";
 }
 
 function Policy({ policy, activeVersion }: { policy: TriagePolicy; activeVersion: number }) {

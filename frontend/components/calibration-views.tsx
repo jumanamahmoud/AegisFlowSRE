@@ -11,6 +11,7 @@ import { Check, Circle, Loader2, Minus, X } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 
+import { CategoryComparison, EarlierFailuresNotice } from "@/components/calibration-history";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
@@ -155,14 +156,15 @@ export function ProcessView({ set }: { set: QuestionSetDetail }) {
 
 // --- gate results ----------------------------------------------------------------
 
-const SOURCE_LABELS: Record<AlertSource, string> = {
+export const SOURCE_LABELS: Record<AlertSource, string> = {
   standard: "Standard",
   derived: "From the profile's services",
+  rubric: "Severity boundary",
   profile: "Profile sample",
   override: "Changed by a person",
 };
 
-function levelName(n: number | null | undefined) {
+export function levelName(n: number | null | undefined) {
   return n === null || n === undefined ? "–" : (LEVEL_NAMES[n] ?? String(n));
 }
 
@@ -275,6 +277,13 @@ export function GateResults({ cal }: { cal: CalibrationDetails }) {
       {cal.candidate && cal.baseline ? (
         <MetricsTable candidate={cal.candidate} baseline={cal.baseline} threshold={p?.escalation_threshold} />
       ) : null}
+      {cal.category_changes ? (
+        <CategoryComparison
+          changes={cal.category_changes}
+          version={cal.candidate?.version ?? 0}
+          baselineVersion={cal.baseline_version}
+        />
+      ) : null}
       {set ? (
         <details className="text-sm">
           <summary className="cursor-pointer font-medium">
@@ -349,17 +358,20 @@ export function FinalReview({
         description="It passed the gate. Read the wording one last time, then approve and activate it"
       />
       <CardBody className="space-y-4 text-sm">
+        <EarlierFailuresNotice set={set} />
         <ol className="list-decimal space-y-2 pl-5">
           <li>
-            <span className="font-medium">Review the wording</span> below. To change it, open the manual editor: it
-            saves your edits as a new version, which is calibrated again before it can be approved.
+            <span className="font-medium">Review the wording</span> below.{" "}
+            {set.editable
+              ? "You can still edit it: that clears this result, and it is calibrated again before it can be approved."
+              : "To change it, edit a copy: that makes a new version, which is calibrated before it can be approved."}
             {admin ? (
               <span className="mt-2 flex flex-wrap gap-2">
                 <Link
-                  href={`/triage/questions/new?from=${set.version}`}
+                  href={set.editable ? `/triage/questions/${set.version}/edit` : `/triage/questions/new?from=${set.version}`}
                   className={cn(buttonVariants({ variant: "outline", size: "sm" }))}
                 >
-                  Edit wording in the manual editor
+                  {set.editable ? "Edit wording" : "Edit a copy"}
                 </Link>
                 <Link
                   href="/triage/questions/new?from=0"
@@ -534,6 +546,25 @@ export function FailureExplanation({
             ))}
           </ul>
         </section>
+
+        {cal?.category_changes && failures.some((f) => f.startsWith("category accuracy")) ? (
+          <CategoryComparison
+            changes={cal.category_changes}
+            version={set.version}
+            baselineVersion={cal.baseline_version}
+          />
+        ) : null}
+
+        {cal?.gate_notes?.length ? (
+          <section aria-label="Before you act on this result">
+            <h3 className="font-medium">Before you act on this result</h3>
+            <ul className="mt-1 list-disc space-y-0.5 pl-5 text-muted-foreground">
+              {cal.gate_notes.map((n) => (
+                <li key={n}>{n}</li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
 
         {alerts.length ? (
           <section aria-label="Alerts behind the failure" className="space-y-3">

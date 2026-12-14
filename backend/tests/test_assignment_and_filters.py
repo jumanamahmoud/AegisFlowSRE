@@ -72,8 +72,16 @@ class TestPeople:
         resp = env.client.get("/people")
         assert resp.status_code == 200
         assert resp.json() == [
-            {"user_id": ALICE_ID, "email": "alice@example.com", "role": "responder"},
-            {"user_id": BOB_ID, "email": "bob@example.com", "role": "admin"},
+            {"user_id": ALICE_ID, "email": "alice@example.com", "role": "responder", "display_name": None},
+            {"user_id": BOB_ID, "email": "bob@example.com", "role": "admin", "display_name": None},
+        ]
+
+    def test_names_are_shown_and_switched_off_people_left_out(self, env):
+        rows = env.db.tables["user_roles"]
+        next(r for r in rows if r["user_id"] == ALICE_ID)["disabled_at"] = "2026-12-14T00:00:00+00:00"
+        next(r for r in rows if r["user_id"] == BOB_ID)["display_name"] = "Bob Builder"
+        assert env.client.get("/people").json() == [
+            {"user_id": BOB_ID, "email": "bob@example.com", "role": "admin", "display_name": "Bob Builder"},
         ]
 
     def test_viewers_cannot_list_people(self, env):

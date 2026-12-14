@@ -1,0 +1,17 @@
+{
+  "alertname": "CheckoutHttp5xxRateHigh",
+  "status": "firing",
+  "startsAt": "2026-12-08T05:12:00Z",
+  "labels": {
+    "service": "checkout-api",
+    "env": "prod",
+    "severity": "page",
+    "team": "checkout-core",
+    "region": "ap-southeast-1"
+  },
+  "annotations": {
+    "summary": "checkout-api 5xx error rate is 8.4% (threshold > 2% for 5m)",
+    "runbook_url": "https://runbooks.internal/checkout-5xx",
+    "dashboard_url": "https://grafana.internal/d/checkout-overview"
+  }
+}
