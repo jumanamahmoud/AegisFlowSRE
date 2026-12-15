@@ -28,7 +28,9 @@ from core.auth import (
     get_role_lookup,
     get_token_verifier,
 )
+from core.reauth import get_password_check
 from database.supabase_client import get_supabase
+import routers.admin as admin_module
 from routers.admin import admin_router, auth_router
 from tests.fakes import FakeSupabase
 
@@ -162,6 +164,18 @@ class TestRoleLookup:
 # ---------------------------------------------------------------------------
 
 
+#: The acting administrator's password in these tests.
+RIGHT_PASSWORD = "right-password"
+
+
+@pytest.fixture(autouse=True)
+def mail_outbox(monkeypatch):
+    """Notification emails these tests would send: (to, subject, body)."""
+    outbox: list[tuple[list[str], str, str]] = []
+    monkeypatch.setattr(admin_module, "send_mail", lambda to, subject, body: outbox.append((to, subject, body)))
+    return outbox
+
+
 class TestAuthHttp:
     def setup_method(self):
         self.db = FakeSupabase()
@@ -173,6 +187,9 @@ class TestAuthHttp:
         app.dependency_overrides[get_token_verifier] = lambda: VERIFIER
         app.dependency_overrides[get_role_lookup] = lambda: self.roles
         app.dependency_overrides[get_supabase] = lambda: self.db
+        self.password_checks: list[tuple[str, str]] = []
+        app.dependency_overrides[get_password_check] = lambda: (
+            lambda email, password: self.password_checks.append((email, password)) or password == RIGHT_PASSWORD)
         self.client = TestClient(app)
 
     def add_user(self, role: str, email: str) -> tuple[str, str]:
@@ -190,7 +207,8 @@ class TestAuthHttp:
         uid, token = self.add_user("responder", "alice@example.com")
         resp = self.get("/auth/me", token)
         assert resp.status_code == 200
-        assert resp.json() == {"user_id": uid, "email": "alice@example.com", "role": "responder"}
+        assert resp.json() == {"user_id": uid, "email": "alice@example.com", "role": "responder",
+                               "display_name": None}
 
     def test_no_header_401(self):
         resp = self.get("/auth/me")
@@ -242,7 +260,9 @@ class TestAuthHttp:
         assert event["event_type"] == "user.role_changed"
         assert event["incident_id"] is None
         assert event["actor"] == "boss@example.com"
-        assert event["payload"] == {"user_id": carol_id, "from": "viewer", "to": "responder"}
+        assert event["payload"] == {"user_id": carol_id, "email": "carol@example.com",
+                                    "from": "viewer", "to": "responder"}
+        assert self.password_checks == []  # no admin rights involved: no password needed
 
     def test_admin_cannot_change_own_role(self):
         admin_id, admin_token = self.add_user("admin", "boss@example.com")
@@ -305,7 +325,7 @@ class TestPeopleAdmin:
         return [e for e in self.db.tables["audit_events"] if e["event_type"] == kind]
 
     def test_invite_by_email_sets_role_name_and_is_audited(self):
-        r = self.invite("New@Example.com", role="admin", display_name="  Nia New ")
+        r = self.invite("New@Example.com", role="admin", display_name="  Nia New ", password=RIGHT_PASSWORD)
         assert r.status_code == 201, r.text
         body = r.json()
         assert body["delivered_by"] == "email" and body["link"] is None
@@ -466,12 +486,12 @@ class TestPeopleAdmin:
         assert self.call("POST", f"/admin/users/{other_id}/disable").status_code == 403
         assert self.call("POST", f"/admin/users/{self.admin_id}/enable", other).status_code == 200
         # boss is back: with two active admins, demoting one is fine
-        assert self.call("PUT", f"/admin/users/{other_id}/role", json={"role": "viewer"}).status_code == 200
+        assert self.call("PUT", f"/admin/users/{other_id}/role", json={"role": "viewer", "password": RIGHT_PASSWORD}).status_code == 200
         # boss is the last active admin: a third, switched-off admin can't leave the system with none
         third_id, third = self.add_user("admin", "third@example.com")
         next(r for r in self.db.tables["user_roles"] if r["user_id"] == third_id)["disabled_at"] = "x"
         assert self.call("POST", f"/admin/users/{third_id}/enable").status_code == 200
-        assert self.call("PUT", f"/admin/users/{self.admin_id}/role", third, json={"role": "viewer"}).status_code == 200
+        assert self.call("PUT", f"/admin/users/{self.admin_id}/role", third, json={"role": "viewer", "password": RIGHT_PASSWORD}).status_code == 200
         r = self.call("POST", f"/admin/users/{third_id}/disable", third)
         assert r.status_code == 409  # yourself
         r = self.call("PUT", f"/admin/users/{third_id}/role", third, json={"role": "viewer"})
@@ -502,3 +522,136 @@ class TestPeopleAdmin:
         listed = {u["email"]: u["status"] for u in self.call("GET", "/admin/users").json()}
         assert listed == {"boss@example.com": "active", "carol@example.com": "switched_off",
                           "new@example.com": "invited"}
+
+
+# ---------------------------------------------------------------------------
+# My account, forgotten passwords, and guarding administrator rights
+# ---------------------------------------------------------------------------
+
+
+class TestAccountAndAdminSafety:
+    setup_people = TestPeopleAdmin.setup_method
+    setup_http = TestAuthHttp.setup_method
+    get = TestAuthHttp.get
+    add_user = TestPeopleAdmin.add_user
+    call = TestPeopleAdmin.call
+    invite = TestPeopleAdmin.invite
+    events = TestPeopleAdmin.events
+
+    def setup_method(self):
+        self.setup_people()
+
+    def role(self, uid, role, password=None, token=None):
+        body = {"role": role, **({"password": password} if password is not None else {})}
+        return self.call("PUT", f"/admin/users/{uid}/role", token, json=body)
+
+    def role_of(self, uid):
+        return next(r for r in self.db.tables["user_roles"] if r["user_id"] == uid)["role"]
+
+    # --- my name -----------------------------------------------------------
+    def test_anyone_sets_their_own_name(self):
+        uid, token = self.add_user("viewer", "vic@example.com")
+        r = self.client.put("/auth/me", json={"display_name": "  Vic   Viewer "},
+                            headers={"Authorization": f"Bearer {token}"})
+        assert r.status_code == 200 and r.json()["display_name"] == "Vic Viewer"
+        assert self.get("/auth/me", token).json()["display_name"] == "Vic Viewer"
+        [ev] = self.events("user.renamed")
+        assert ev["actor"] == "vic@example.com" and ev["payload"] == {"user_id": uid, "from": None, "to": "Vic Viewer"}
+        # the same name again changes nothing; a blank or too-long one is refused
+        self.client.put("/auth/me", json={"display_name": "Vic Viewer"}, headers={"Authorization": f"Bearer {token}"})
+        assert len(self.events("user.renamed")) == 1
+        for bad in ("   ", "x" * 81):
+            assert self.client.put("/auth/me", json={"display_name": bad},
+                                   headers={"Authorization": f"Bearer {token}"}).status_code == 422
+        assert self.client.put("/auth/me", json={"display_name": "Nobody"}).status_code == 401
+
+    # --- forgot password ---------------------------------------------------
+    def forgot(self, email):
+        return self.client.post("/auth/forgot-password", json={"email": email, "redirect_to": WELCOME})
+
+    def test_forgot_password_emails_a_link_and_never_says_who_exists(self):
+        self.add_user("responder", "rae@example.com")
+        known, unknown = self.forgot("RAE@example.com"), self.forgot("nobody@example.com")
+        assert known.status_code == unknown.status_code == 202
+        assert known.json() == unknown.json()  # same reply either way
+        assert self.db.sent_invites == [{"email": "rae@example.com", "kind": "recovery", "redirect_to": WELCOME}]
+        [ev] = self.events("user.password_reset_requested")
+        assert ev["payload"]["email"] == "rae@example.com"
+
+    def test_forgot_password_is_limited_and_skips_switched_off_accounts(self):
+        uid, _ = self.add_user("responder", "rae@example.com")
+        self.forgot("rae@example.com")
+        assert self.forgot("rae@example.com").status_code == 202  # within 10 minutes: nothing more sent
+        assert len(self.db.sent_invites) == 1
+        next(r for r in self.db.tables["user_roles"] if r["user_id"] == uid)["disabled_at"] = "2026-12-14T00:00:00Z"
+        for ev in self.db.tables["audit_events"]:
+            ev["occurred_at"] = "2000-01-01T00:00:00+00:00"
+        assert self.forgot("rae@example.com").status_code == 202
+        assert len(self.db.sent_invites) == 1  # switched off: nothing sent
+
+    def test_forgot_password_only_links_to_the_welcome_page(self):
+        r = self.client.post("/auth/forgot-password", json={"email": "a@example.com",
+                                                            "redirect_to": "https://evil.example/steal"})
+        assert r.status_code == 422
+
+    # --- administrator rights need the password again -----------------------
+    def test_making_someone_an_admin_needs_your_password(self, mail_outbox):
+        carol_id, _ = self.add_user("responder", "carol@example.com")
+        r = self.role(carol_id, "admin")
+        assert r.status_code == 403 and "Type your password" in r.json()["detail"]
+        r = self.role(carol_id, "admin", "wrong")
+        assert r.status_code == 403 and r.json()["detail"] == "That password isn't right."
+        assert self.role_of(carol_id) == "responder"
+        [failed] = self.events("user.reauth_failed")
+        assert failed["actor"] == "boss@example.com"
+        assert mail_outbox == []
+
+        r = self.role(carol_id, "admin", RIGHT_PASSWORD)
+        assert r.status_code == 200 and self.role_of(carol_id) == "admin"
+        assert self.password_checks[-1] == ("boss@example.com", RIGHT_PASSWORD)
+        ev = self.events("user.role_changed")[-1]
+        assert ev["payload"]["admin_access"] is True and RIGHT_PASSWORD not in str(ev)
+        # every active administrator hears about it (carol is one now)
+        [(to, subject, body)] = mail_outbox
+        assert to == ["boss@example.com", "carol@example.com"] or sorted(to) == ["boss@example.com",
+                                                                                  "carol@example.com"]
+        assert subject == "AegisFlow: carol@example.com was made an administrator"
+        assert "boss@example.com" in body and RIGHT_PASSWORD not in body
+
+    def test_taking_admin_rights_away_needs_your_password_too(self, mail_outbox):
+        other_id, _ = self.add_user("admin", "other@example.com")
+        assert self.role(other_id, "viewer").status_code == 403
+        assert self.role(other_id, "viewer", RIGHT_PASSWORD).status_code == 200
+        assert mail_outbox[-1][1] == "AegisFlow: other@example.com is no longer an administrator (now viewer)"
+
+    def test_other_role_changes_need_no_password(self, mail_outbox):
+        vic_id, _ = self.add_user("viewer", "vic@example.com")
+        assert self.role(vic_id, "responder").status_code == 200
+        assert self.password_checks == [] and mail_outbox == []
+        # choosing the role it already has changes nothing
+        assert self.role(vic_id, "responder").status_code == 200
+        assert len(self.events("user.role_changed")) == 1
+
+    def test_inviting_an_admin_needs_your_password(self, mail_outbox):
+        assert self.invite(role="admin").status_code == 403
+        assert self.db.sent_invites == []
+        assert self.invite(role="admin", password="wrong").status_code == 403
+        r = self.invite(role="admin", password=RIGHT_PASSWORD)
+        assert r.status_code == 201
+        assert mail_outbox[-1][1] == "AegisFlow: new@example.com was invited as an administrator"
+        assert self.invite("resp@example.com").status_code == 201  # a responder: no password
+
+    def test_switching_an_admin_off_is_announced_and_listed(self, mail_outbox):
+        other_id, _ = self.add_user("admin", "other@example.com")
+        vic_id, _ = self.add_user("viewer", "vic@example.com")
+        self.call("POST", f"/admin/users/{vic_id}/disable")
+        assert mail_outbox == []  # not an administrator
+        self.call("POST", f"/admin/users/{other_id}/disable")
+        assert mail_outbox[-1][1] == "AegisFlow: Administrator other@example.com was switched off"
+        self.role(vic_id, "admin", RIGHT_PASSWORD)  # switched off people can still change role
+        changes = self.call("GET", "/admin/admin-changes").json()
+        assert [(c["event_type"], c["email"]) for c in changes] == [
+            ("user.role_changed", "vic@example.com"), ("user.disabled", "other@example.com")]
+        assert changes[0]["from"] == "viewer" and changes[0]["to"] == "admin"
+        _, responder = self.add_user("responder", "r@example.com")
+        assert self.call("GET", "/admin/admin-changes", responder).status_code == 403

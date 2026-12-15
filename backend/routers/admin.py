@@ -3,7 +3,10 @@ backend/routers/admin.py
 =========================
 Accounts and roles (FR-32).
 
-GET  /auth/me                      — who am I, and what role do I have (any signed-in user)
+GET  /auth/me                      — who am I, my name and my role (any signed-in user)
+PUT  /auth/me                      — change my own name (any signed-in user, audited)
+POST /auth/forgot-password         — email a "choose a new password" link (anyone; never says
+                                     whether the address has an account; rate-limited)
 POST /auth/welcome                 — I've chosen my password: my invitation is accepted (any signed-in user)
 GET    /admin/users                  — every account with its role and status (admin)
 POST   /admin/users                  — add a person: invite them by email or link (admin, audited, FR-55)
@@ -11,6 +14,7 @@ POST   /admin/users/{user_id}/invite — send a fresh invitation (admin, audited
 POST   /admin/users/{user_id}/disable, /enable — switch an account off or back on (admin, audited)
 DELETE /admin/users/{user_id}        — remove an invitation nobody accepted (admin, audited)
 PUT    /admin/users/{user_id}/role   — change someone's role (admin, audited)
+GET    /admin/admin-changes          — who gained or lost administrator rights lately (admin)
 POST /admin/api-keys               — create a monitoring-tool key, shown once (admin, audited)
 GET  /admin/api-keys               — list keys, never the secret itself (admin)
 POST /admin/api-keys/{id}/revoke   — revoke a key immediately (admin, audited)
@@ -21,6 +25,11 @@ by Supabase when its email service accepts it; otherwise, or on request, a
 one-time link is returned to the administrator to pass on. The link is never
 stored or logged. Nobody can switch off, remove or demote themselves, or the
 last active administrator.
+
+Administrator rights are guarded more strictly: giving them (by invitation or
+role change) or taking them away needs the acting administrator's password
+again, and every active administrator is emailed about it (when SMTP is set up,
+see services/notify.py) besides the audit trail.
 """
 
 from __future__ import annotations
@@ -32,16 +41,18 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response, status
 from pydantic import BaseModel, Field
 from supabase import Client
 
 from core.api_keys import ApiKeyLookup, create_api_key, get_api_key_lookup
 from core.auth import Principal, Role, RoleLookup, get_current_user, get_role_lookup, require_role
+from core.reauth import PasswordCheck, get_password_check
 from database.alert_store import utc_iso
 from database.incident_store import IncidentStore
 from database.supabase_client import get_supabase
 from models.incident import AuditEventType
+from services.notify import send_mail
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +65,20 @@ class MeResponse(BaseModel):
     user_id: str
     email: Optional[str]
     role: Role
+    display_name: Optional[str] = None
+
+
+class AccountUpdate(BaseModel):
+    display_name: str = Field(min_length=1, max_length=80)
+
+
+_EMAIL_PATTERN = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=254, pattern=_EMAIL_PATTERN)
+    #: The dashboard's set-password page, e.g. http://localhost:3000/welcome.
+    redirect_to: str = Field(min_length=1, max_length=500)
 
 
 AccountStatus = Literal["invited", "active", "switched_off"]
@@ -80,11 +105,74 @@ class UserRoleResponse(BaseModel):
 
 class RoleChangeRequest(BaseModel):
     role: Role
+    #: The acting administrator's own password: needed when the change gives
+    #: or takes away administrator rights.
+    password: Optional[str] = Field(default=None, max_length=200)
+
+
+def _display_name(sb: Client, user_id: str) -> str | None:
+    rows = sb.table("user_roles").select("display_name").eq("user_id", user_id).execute().data
+    return rows[0].get("display_name") if rows else None
 
 
 @auth_router.get("/me", response_model=MeResponse)
-def who_am_i(user: Principal = Depends(get_current_user)) -> MeResponse:
-    return MeResponse(user_id=user.user_id, email=user.email, role=user.role)
+def who_am_i(sb: Client = Depends(get_supabase), user: Principal = Depends(get_current_user)) -> MeResponse:
+    return MeResponse(user_id=user.user_id, email=user.email, role=user.role,
+                      display_name=_display_name(sb, user.user_id))
+
+
+@auth_router.put("/me", response_model=MeResponse)
+def update_me(
+    payload: AccountUpdate,
+    sb: Client = Depends(get_supabase),
+    user: Principal = Depends(get_current_user),
+) -> MeResponse:
+    """Change your own name (shown on incidents and in the people list)."""
+    name = " ".join(payload.display_name.split())
+    if not name:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Enter your name")
+    previous = _display_name(sb, user.user_id)
+    if name != previous:
+        sb.table("user_roles").update({"display_name": name}).eq("user_id", user.user_id).execute()
+        IncidentStore(sb).append_event(None, AuditEventType.USER_RENAMED,
+                                       {"user_id": user.user_id, "from": previous, "to": name}, actor=user.actor)
+    return MeResponse(user_id=user.user_id, email=user.email, role=user.role, display_name=name)
+
+
+# "Forgot password" emails to one address: one every 10 minutes, 5 a day.
+PASSWORD_EMAIL_COOLDOWN = timedelta(minutes=10)
+PASSWORD_EMAILS_PER_DAY = 5
+FORGOT_PASSWORD_REPLY = ("If that address has an AegisFlow account, we've emailed it a link to choose a new "
+                         "password. It can take a few minutes; check your spam folder too.")
+
+
+@auth_router.post("/forgot-password", status_code=status.HTTP_202_ACCEPTED)
+def forgot_password(payload: ForgotPasswordRequest, sb: Client = Depends(get_supabase)) -> dict:
+    """Always the same reply, so it can't be used to find out who has an
+    account. Nothing is sent to an unknown or switched-off address, or past
+    the limit."""
+    email = payload.email.strip().lower()
+    redirect_to = _check_redirect(payload.redirect_to)
+    auth_user = next((u for u in _auth_users(sb).values() if (getattr(u, "email", None) or "").lower() == email),
+                     None)
+    if auth_user is None:
+        return {"detail": FORGOT_PASSWORD_REPLY}
+    rows = sb.table("user_roles").select("disabled_at").eq("user_id", str(auth_user.id)).execute().data
+    if not rows or rows[0].get("disabled_at"):
+        return {"detail": FORGOT_PASSWORD_REPLY}
+    if _limit_problem(_emails_sent(sb, email, (AuditEventType.USER_PASSWORD_RESET_REQUESTED,)),
+                      PASSWORD_EMAIL_COOLDOWN, PASSWORD_EMAILS_PER_DAY):
+        logger.info("password email limited", extra={"target_user": str(auth_user.id)})
+        return {"detail": FORGOT_PASSWORD_REPLY}
+    try:
+        sb.auth.reset_password_for_email(email, {"redirect_to": redirect_to})
+    except Exception as exc:  # noqa: BLE001 - the reply stays the same either way
+        logger.warning("password email not sent", extra={"reason": str(exc)[:200]})
+        return {"detail": FORGOT_PASSWORD_REPLY}
+    IncidentStore(sb).append_event(None, AuditEventType.USER_PASSWORD_RESET_REQUESTED,
+                                   {"user_id": str(auth_user.id), "email": email, "delivered_by": "email"},
+                                   actor=email)
+    return {"detail": FORGOT_PASSWORD_REPLY}
 
 
 @auth_router.post("/welcome", status_code=status.HTTP_204_NO_CONTENT, response_model=None)
@@ -199,8 +287,10 @@ def list_users(
 def change_user_role(
     user_id: str,
     payload: RoleChangeRequest,
+    background: BackgroundTasks,
     sb: Client = Depends(get_supabase),
     roles: RoleLookup = Depends(get_role_lookup),
+    check_password: PasswordCheck = Depends(get_password_check),
     admin: Principal = Depends(require_role(Role.ADMIN)),
 ) -> UserRoleResponse:
     try:
@@ -216,8 +306,15 @@ def change_user_role(
     if not current:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
     previous = current[0]["role"]
+    if previous == payload.role.value:
+        return _user_response(current[0], _auth_users(sb).get(user_id))
     if previous == Role.ADMIN.value and payload.role != Role.ADMIN:
         _keep_an_admin(sb, user_id, "demote")
+    admin_access = Role.ADMIN.value in (previous, payload.role.value)
+    if admin_access:
+        _require_password(sb, admin, payload.password, check_password,
+                          "give administrator rights" if payload.role == Role.ADMIN
+                          else "take away administrator rights")
 
     updated = (
         sb.table("user_roles")
@@ -227,14 +324,72 @@ def change_user_role(
         .data[0]
     )
     roles.invalidate(user_id)  # takes effect on the user's next request
+    auth_user = _auth_users(sb).get(user_id)
+    email = getattr(auth_user, "email", None)
     IncidentStore(sb).append_event(
         None,
         AuditEventType.USER_ROLE_CHANGED,
-        {"user_id": user_id, "from": previous, "to": payload.role.value},
+        {"user_id": user_id, "email": email, "from": previous, "to": payload.role.value,
+         **({"admin_access": True} if admin_access else {})},
         actor=admin.actor,
     )
     logger.info("role changed", extra={"target_user": user_id, "from": previous, "to": payload.role.value})
-    return _user_response(updated, _auth_users(sb).get(user_id))
+    if admin_access:
+        what = ("was made an administrator" if payload.role == Role.ADMIN
+                else f"is no longer an administrator (now {payload.role.value})")
+        _tell_admins(sb, background, f"{email or user_id} {what}", admin)
+    return _user_response(updated, auth_user)
+
+
+@admin_router.get("/admin-changes")
+def admin_changes(
+    sb: Client = Depends(get_supabase),
+    admin: Principal = Depends(require_role(Role.ADMIN)),
+) -> list[dict]:
+    """Who gained or lost administrator rights in the last 30 days, newest first."""
+    since = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+    out = []
+    for kind in _ADMIN_ACCESS_EVENTS:
+        rows = sb.table("audit_events").select("event_type, payload, actor, occurred_at") \
+            .eq("event_type", kind.value).gte("occurred_at", since).execute().data or []
+        for r in rows:
+            p = r.get("payload") or {}
+            if p.get("admin_access"):
+                out.append({"occurred_at": r["occurred_at"], "event_type": r["event_type"], "actor": r["actor"],
+                            "user_id": p.get("user_id"), "email": p.get("email"),
+                            "from": p.get("from"), "to": p.get("to") or p.get("role")})
+    return sorted(out, key=lambda e: e["occurred_at"], reverse=True)
+
+
+_ADMIN_ACCESS_EVENTS = (AuditEventType.USER_ROLE_CHANGED, AuditEventType.USER_INVITED,
+                        AuditEventType.USER_DISABLED, AuditEventType.USER_ENABLED, AuditEventType.USER_REMOVED)
+
+
+def _require_password(sb: Client, admin: Principal, password: str | None, check: PasswordCheck,
+                      what: str) -> None:
+    """The acting administrator must type their password again to ``what``."""
+    if not password:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail=f"Type your password to {what}.")
+    if not check(admin.email or "", password):
+        IncidentStore(sb).append_event(None, AuditEventType.USER_REAUTH_FAILED, {"for": what}, actor=admin.actor)
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="That password isn't right.")
+
+
+def _active_admin_emails(sb: Client) -> list[str]:
+    rows = sb.table("user_roles").select("user_id, disabled_at").eq("role", Role.ADMIN.value).execute().data or []
+    emails = _emails_by_id(sb)
+    return [e for r in rows if not r.get("disabled_at") and (e := emails.get(r["user_id"]))]
+
+
+def _tell_admins(sb: Client, background: BackgroundTasks | None, headline: str, admin: Principal) -> None:
+    """Email every active administrator (sent after the response; never fails the request)."""
+    if background is None:
+        return
+    when = datetime.now(timezone.utc).strftime("%d %b %Y, %H:%M UTC")
+    body = (f"{headline}.\n\nChanged by {admin.actor} on {when}.\n\n"
+            "If you didn't expect this, open AegisFlow → Admin → People and check the "
+            "\"Administrator changes\" list.\n\n— AegisFlow")
+    background.add_task(send_mail, _active_admin_emails(sb), f"AegisFlow: {headline}", body)
 
 
 # ---------------------------------------------------------------------------
@@ -247,7 +402,7 @@ _WELCOME_PATH = "/welcome"
 
 
 class InviteRequest(BaseModel):
-    email: str = Field(min_length=3, max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    email: str = Field(min_length=3, max_length=254, pattern=_EMAIL_PATTERN)
     role: Role = Role.RESPONDER
     display_name: Optional[str] = Field(default=None, max_length=80)
     #: The dashboard's set-password page, e.g. http://localhost:3000/welcome.
@@ -256,6 +411,8 @@ class InviteRequest(BaseModel):
     #: "email": let Supabase email it, and fall back to a link if that fails;
     #: "link": don't email, return the link to pass on.
     delivery: Literal["email", "link"] = "email"
+    #: The acting administrator's own password: needed to invite an administrator.
+    password: Optional[str] = Field(default=None, max_length=200)
 
 
 class ResendRequest(BaseModel):
@@ -340,8 +497,10 @@ def _send_invite(sb: Client, email: str, display_name: str | None, redirect_to: 
 @admin_router.post("/users", response_model=InviteResponse, status_code=status.HTTP_201_CREATED)
 def invite_user(
     payload: InviteRequest,
+    background: BackgroundTasks,
     sb: Client = Depends(get_supabase),
     roles: RoleLookup = Depends(get_role_lookup),
+    check_password: PasswordCheck = Depends(get_password_check),
     admin: Principal = Depends(require_role(Role.ADMIN)),
 ) -> InviteResponse:
     email = payload.email.strip().lower()
@@ -352,6 +511,9 @@ def invite_user(
                             detail="Someone with this email already has an account; find them in the list")
     if payload.delivery == "email":
         _check_invite_email_limit(sb, email)  # e.g. invited, removed and added again
+    admin_access = payload.role == Role.ADMIN
+    if admin_access:
+        _require_password(sb, admin, payload.password, check_password, "invite an administrator")
     user_id, delivered_by, link, email_error = _send_invite(sb, email, name, redirect_to, payload.delivery)
     changes = {"role": payload.role.value, "display_name": name, "invited_at": _now(),
                "invited_by": admin.actor, "updated_by": admin.actor}
@@ -363,8 +525,11 @@ def invite_user(
     roles.invalidate(user_id)
     IncidentStore(sb).append_event(None, AuditEventType.USER_INVITED,
                                    {"user_id": user_id, "email": email, "role": payload.role.value,
-                                    "display_name": name, "delivered_by": delivered_by}, actor=admin.actor)
+                                    "display_name": name, "delivered_by": delivered_by,
+                                    **({"admin_access": True} if admin_access else {})}, actor=admin.actor)
     logger.info("person invited", extra={"target_user": user_id, "delivered_by": delivered_by})
+    if admin_access:
+        _tell_admins(sb, background, f"{email} was invited as an administrator", admin)
     auth_user = _auth_users(sb).get(user_id)
     return InviteResponse(user=_user_response(row, auth_user), delivered_by=delivered_by, link=link,
                           email_error=email_error)
@@ -382,11 +547,13 @@ def _parse_time(value: str) -> datetime:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
-def _invite_emails_since(sb: Client, email: str, since: datetime) -> list[datetime]:
-    """When invitation emails went to ``email`` since ``since``, oldest first
-    (from the audit trail, so it survives restarts and re-created accounts)."""
+def _emails_sent(sb: Client, email: str, kinds: tuple[AuditEventType, ...]) -> list[datetime]:
+    """When emails of these kinds went to ``email`` in the last 24 hours,
+    oldest first (from the audit trail, so it survives restarts and
+    re-created accounts)."""
+    since = datetime.now(timezone.utc) - timedelta(hours=24)
     sent = []
-    for kind in (AuditEventType.USER_INVITED, AuditEventType.USER_INVITE_RESENT):
+    for kind in kinds:
         rows = sb.table("audit_events").select("payload, occurred_at").eq("event_type", kind.value) \
             .gte("occurred_at", since.isoformat()).execute().data or []
         sent += [_parse_time(r["occurred_at"]) for r in rows
@@ -395,16 +562,27 @@ def _invite_emails_since(sb: Client, email: str, since: datetime) -> list[dateti
     return sorted(sent)
 
 
-def _check_invite_email_limit(sb: Client, email: str) -> None:
+def _limit_problem(sent: list[datetime], cooldown: timedelta, per_day: int) -> tuple[str, int] | None:
+    """("cooldown", minutes to wait) or ("daily", 0) when another email would
+    be one too many; None when it may go."""
     now = datetime.now(timezone.utc)
-    sent = _invite_emails_since(sb, email.lower(), now - timedelta(hours=24))
-    if sent and now - sent[-1] < INVITE_EMAIL_COOLDOWN:
-        wait = math.ceil((INVITE_EMAIL_COOLDOWN - (now - sent[-1])).total_seconds() / 60)
+    if sent and now - sent[-1] < cooldown:
+        return "cooldown", math.ceil((cooldown - (now - sent[-1])).total_seconds() / 60)
+    if len(sent) >= per_day:
+        return "daily", 0
+    return None
+
+
+def _check_invite_email_limit(sb: Client, email: str) -> None:
+    sent = _emails_sent(sb, email.lower(), (AuditEventType.USER_INVITED, AuditEventType.USER_INVITE_RESENT))
+    problem = _limit_problem(sent, INVITE_EMAIL_COOLDOWN, INVITE_EMAILS_PER_DAY)
+    if problem and problem[0] == "cooldown":
+        wait = problem[1]
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS,
                             detail=f"An invitation was emailed to this address in the last "
                                    f"{int(INVITE_EMAIL_COOLDOWN.total_seconds() // 60)} minutes. "
                                    f"Try again in {wait} minute{'s' if wait != 1 else ''}, or use Get a link.")
-    if len(sent) >= INVITE_EMAILS_PER_DAY:
+    if problem:
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS,
                             detail=f"This address has had {INVITE_EMAILS_PER_DAY} invitation emails in the last "
                                    f"24 hours. Use Get a link instead, or try again tomorrow.")
@@ -472,6 +650,7 @@ def resend_invite(
 @admin_router.post("/users/{user_id}/disable", response_model=UserRoleResponse)
 def disable_user(
     user_id: str,
+    background: BackgroundTasks,
     sb: Client = Depends(get_supabase),
     roles: RoleLookup = Depends(get_role_lookup),
     admin: Principal = Depends(require_role(Role.ADMIN)),
@@ -487,15 +666,20 @@ def disable_user(
         .eq("user_id", user_id).execute().data[0]
     roles.invalidate(user_id)  # its current session is refused from the next request
     auth_user = _auth_users(sb).get(user_id)
+    is_admin = row["role"] == Role.ADMIN.value
     IncidentStore(sb).append_event(None, AuditEventType.USER_DISABLED,
-                                   {"user_id": user_id, "email": getattr(auth_user, "email", None)},
+                                   {"user_id": user_id, "email": getattr(auth_user, "email", None),
+                                    **({"admin_access": True, "role": row["role"]} if is_admin else {})},
                                    actor=admin.actor)
+    if is_admin:
+        _tell_admins(sb, background, f"Administrator {getattr(auth_user, 'email', user_id)} was switched off", admin)
     return _user_response(row, auth_user)
 
 
 @admin_router.post("/users/{user_id}/enable", response_model=UserRoleResponse)
 def enable_user(
     user_id: str,
+    background: BackgroundTasks,
     sb: Client = Depends(get_supabase),
     roles: RoleLookup = Depends(get_role_lookup),
     admin: Principal = Depends(require_role(Role.ADMIN)),
@@ -508,9 +692,14 @@ def enable_user(
         .eq("user_id", user_id).execute().data[0]
     roles.invalidate(user_id)
     auth_user = _auth_users(sb).get(user_id)
+    is_admin = row["role"] == Role.ADMIN.value
     IncidentStore(sb).append_event(None, AuditEventType.USER_ENABLED,
-                                   {"user_id": user_id, "email": getattr(auth_user, "email", None)},
+                                   {"user_id": user_id, "email": getattr(auth_user, "email", None),
+                                    **({"admin_access": True, "role": row["role"]} if is_admin else {})},
                                    actor=admin.actor)
+    if is_admin:
+        _tell_admins(sb, background, f"Administrator {getattr(auth_user, 'email', user_id)} was switched back on",
+                     admin)
     return _user_response(row, auth_user)
 
 
@@ -534,7 +723,9 @@ def remove_invitation(
     sb.table("user_roles").delete().eq("user_id", user_id).execute()  # no-op on Postgres; keeps fakes honest
     roles.invalidate(user_id)
     IncidentStore(sb).append_event(None, AuditEventType.USER_REMOVED,
-                                   {"user_id": user_id, "email": getattr(auth_user, "email", None)},
+                                   {"user_id": user_id, "email": getattr(auth_user, "email", None),
+                                    **({"admin_access": True, "role": row["role"]}
+                                       if row["role"] == Role.ADMIN.value else {})},
                                    actor=admin.actor)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 

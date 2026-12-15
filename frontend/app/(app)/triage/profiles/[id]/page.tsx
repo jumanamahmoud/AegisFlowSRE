@@ -6,6 +6,7 @@ import { useParams } from "next/navigation";
 import { useRef, useState } from "react";
 
 import { AdminOnly } from "@/components/admin-only";
+import { fingerprint } from "@/components/profile-list";
 import { ProfileFormat } from "@/components/profile-format";
 import {
   type CheckedProfile,
@@ -15,14 +16,25 @@ import {
   toProblem,
 } from "@/components/profile-review";
 import { ProblemAlert } from "@/components/question-sets";
-import { DraftOptions, ProfileVersions, TestAlertsPreview, versionsFor } from "@/components/triage-setup";
+import {
+  DraftOptions,
+  ProfileVersions,
+  TestAlertsPreview,
+  versionsFor,
+} from "@/components/triage-setup";
 import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
-import { Alert, Field, Textarea } from "@/components/ui/field";
+import { Alert, Field, Input, Textarea } from "@/components/ui/field";
+import { ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { formatDateTime } from "@/lib/format";
 import { versionLabel } from "@/lib/questions";
-import type { DraftResult, ProfileDetail, ProfileInput, ProfileUploadResult } from "@/lib/types";
+import type {
+  DraftResult,
+  ProfileDetail,
+  ProfileInput,
+  ProfileUploadResult,
+} from "@/lib/types";
 import { useQuery } from "@/lib/use-query";
 
 export default function EditProfilePage() {
@@ -41,11 +53,13 @@ function EditProfile() {
   const [drafted, setDrafted] = useState<DraftResult | null>(null);
   const data = profile.data;
   const versions = versionsFor(sets.data?.versions, id);
+  // Only the current profile makes new questions; older ones are for review.
+  const current = !sets.data?.current_profile_id || sets.data.current_profile_id === id;
 
   return (
     <div className="space-y-5">
       <Link
-        href={`/triage/profiles?profile=${encodeURIComponent(id)}`}
+        href="/triage/profiles"
         className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
       >
         <ArrowLeft className="size-4" aria-hidden />
@@ -57,18 +71,40 @@ function EditProfile() {
             {profile.error}
           </Alert>
         ) : (
-          <p className="py-10 text-center text-sm text-muted-foreground" role="status">
+          <p
+            className="py-10 text-center text-sm text-muted-foreground"
+            role="status"
+          >
             Loading profile…
           </p>
         )
       ) : (
         <>
           <div>
-            <h1 className="text-2xl font-semibold tracking-tight">{data.summary?.system ?? "System profile"}</h1>
+            <h1 className="text-2xl font-semibold tracking-tight">
+              {data.summary?.system ?? "System profile"}
+            </h1>
             <p className="max-w-3xl text-sm text-muted-foreground">
-              {data.filename} · uploaded {formatDateTime(data.uploaded_at)} by {data.uploaded_by}
+              {data.filename} · uploaded {formatDateTime(data.uploaded_at)} by{" "}
+              {data.uploaded_by} · <span className="font-mono">{fingerprint(data.sha256)}</span>
             </p>
+            <ProfileLabel profile={data} onSaved={() => void profile.refresh()} />
           </div>
+
+          {!current ? (
+            <Alert tone="warning" title="Kept for review">
+              This isn&apos;t the current profile, so new questions can&apos;t
+              be made from it. To go back to it, use{" "}
+              <Link
+                href="/triage/profiles"
+                className="underline underline-offset-4"
+              >
+                Upload this again
+              </Link>{" "}
+              in Triage setup: it becomes current and the service map is loaded
+              from it.
+            </Alert>
+          ) : null}
 
           <Card>
             <CardHeader
@@ -77,11 +113,16 @@ function EditProfile() {
             />
             <CardBody className="space-y-4">
               {versions.length ? (
-                <ProfileVersions versions={versions} highlight={drafted?.version} />
+                <ProfileVersions
+                  versions={versions}
+                  highlight={drafted?.version}
+                />
               ) : sets.data ? (
-                <p className="text-sm text-muted-foreground">No drafts yet. Make one:</p>
+                <p className="text-sm text-muted-foreground">
+                  No drafts yet.{current ? " Make one:" : ""}
+                </p>
               ) : null}
-              {sets.data ? (
+              {sets.data && current ? (
                 <DraftOptions
                   profileId={data.id}
                   activeVersion={sets.data.active_version}
@@ -92,12 +133,21 @@ function EditProfile() {
                 />
               ) : null}
               {drafted ? (
-                <Alert tone="success" title={`${versionLabel(drafted.version)} drafted`}>
-                  <Link href={`/triage/questions/${drafted.version}`} className="underline underline-offset-4">
+                <Alert
+                  tone="success"
+                  title={`${versionLabel(drafted.version)} drafted`}
+                >
+                  <Link
+                    href={`/triage/questions/${drafted.version}`}
+                    className="underline underline-offset-4"
+                  >
                     Review it
                   </Link>
                   , or{" "}
-                  <Link href={`/triage/questions/${drafted.version}/edit`} className="underline underline-offset-4">
+                  <Link
+                    href={`/triage/questions/${drafted.version}/edit`}
+                    className="underline underline-offset-4"
+                  >
                     edit its wording
                   </Link>
                   , then calibrate it.
@@ -121,12 +171,14 @@ function EditProfile() {
           <div className="pt-2">
             <h2 className="text-lg font-semibold">Edit this profile</h2>
             <p className="max-w-3xl text-sm text-muted-foreground">
-              Saving makes a new profile; this one is kept, because question sets may refer to it.
+              Saving makes a new profile; this one is kept, because question
+              sets may refer to it.
             </p>
           </div>
           {typeof data.yaml !== "string" ? (
             <Alert tone="warning">
-              This profile was saved under older rules and can&apos;t be edited. Upload a new file instead.
+              This profile was saved under older rules and can&apos;t be edited.
+              Upload a new file instead.
             </Alert>
           ) : (
             <>
@@ -172,7 +224,10 @@ function Editor({ profile, yaml }: { profile: ProfileDetail; yaml: string }) {
     const mine = attempt.current;
     setChecking(true);
     try {
-      const input: ProfileInput = { content: text, filename: yamlName(profile.filename) };
+      const input: ProfileInput = {
+        content: text,
+        filename: yamlName(profile.filename),
+      };
       if (notes.trim()) {
         input.notes = notes;
         input.notes_filename = "notes.md";
@@ -180,7 +235,8 @@ function Editor({ profile, yaml }: { profile: ProfileDetail; yaml: string }) {
       const result = await api.validateProfile(input);
       if (mine === attempt.current) setChecked({ input, result });
     } catch (err) {
-      if (mine === attempt.current) setProblem(toProblem("The profile isn't ready to save", err));
+      if (mine === attempt.current)
+        setProblem(toProblem("The profile isn't ready to save", err));
     } finally {
       if (mine === attempt.current) setChecking(false);
     }
@@ -189,7 +245,10 @@ function Editor({ profile, yaml }: { profile: ProfileDetail; yaml: string }) {
   return (
     <>
       <Card>
-        <CardHeader title="Edit" description="Nothing is saved until you check and save your changes" />
+        <CardHeader
+          title="Edit"
+          description="Nothing is saved until you check and save your changes"
+        />
         <CardBody className="space-y-4">
           <Field
             label="Profile (YAML)"
@@ -208,7 +267,11 @@ function Editor({ profile, yaml }: { profile: ProfileDetail; yaml: string }) {
               }}
             />
           </Field>
-          <Field label="Notes (Markdown, optional)" htmlFor="notes-text" hint="Empty them to save without notes.">
+          <Field
+            label="Notes (Markdown, optional)"
+            htmlFor="notes-text"
+            hint="Empty them to save without notes."
+          >
             <Textarea
               id="notes-text"
               className="min-h-32 font-mono text-xs leading-relaxed"
@@ -221,7 +284,11 @@ function Editor({ profile, yaml }: { profile: ProfileDetail; yaml: string }) {
             />
           </Field>
           <div className="flex items-center justify-end gap-3">
-            {unchanged ? <span className="text-xs text-muted-foreground">Change something first</span> : null}
+            {unchanged ? (
+              <span className="text-xs text-muted-foreground">
+                Change something first
+              </span>
+            ) : null}
             <Button
               size="lg"
               disabled={unchanged || !text.trim() || checking || saving}
@@ -254,7 +321,7 @@ function Editor({ profile, yaml }: { profile: ProfileDetail; yaml: string }) {
             <>
               Next:{" "}
               <Link
-                href={`/triage/profiles?profile=${encodeURIComponent(saved.id)}#step-2`}
+                href="/triage/profiles#step-2"
                 className="underline underline-offset-4"
               >
                 draft triage questions from the new profile
@@ -265,5 +332,71 @@ function Editor({ profile, yaml }: { profile: ProfileDetail; yaml: string }) {
         />
       ) : null}
     </>
+  );
+}
+
+/** The profile's short label, with a way to change or clear it. */
+function ProfileLabel({ profile, onSaved }: { profile: ProfileDetail; onSaved: () => void }) {
+  const { api } = useAuth();
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState(profile.label ?? "");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function save() {
+    setSaving(true);
+    setError(null);
+    try {
+      await api.setProfileLabel(profile.id, value.trim() || null);
+      setEditing(false);
+      onSaved();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.detail : "Couldn't save the label.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (!editing) {
+    return (
+      <p className="mt-1 flex items-baseline gap-2 text-sm">
+        {profile.label ? (
+          <span>Label: “{profile.label}”</span>
+        ) : (
+          <span className="text-muted-foreground italic">No label</span>
+        )}
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => {
+            setValue(profile.label ?? "");
+            setEditing(true);
+          }}
+        >
+          {profile.label ? "Change label" : "Add a label"}
+        </Button>
+      </p>
+    );
+  }
+  return (
+    <form
+      className="mt-2 flex max-w-xl flex-wrap items-end gap-2"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void save();
+      }}
+    >
+      <div className="min-w-64 flex-1">
+        <Field label="Label" htmlFor="label" error={error} hint="Leave empty to remove it">
+          <Input id="label" autoFocus maxLength={80} value={value} onChange={(e) => setValue(e.target.value)} />
+        </Field>
+      </div>
+      <Button type="submit" size="sm" disabled={saving}>
+        {saving ? "Saving…" : "Save label"}
+      </Button>
+      <Button type="button" size="sm" variant="ghost" onClick={() => setEditing(false)}>
+        Cancel
+      </Button>
+    </form>
   );
 }

@@ -1,0 +1,265 @@
+"use client";
+
+// My account: your name, email and role, changing your password, and
+// signing out on every device. Anyone signed in can use it.
+
+import { useState } from "react";
+
+import { Button } from "@/components/ui/button";
+import { Card, CardBody, CardHeader } from "@/components/ui/card";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { Alert, Field, Input } from "@/components/ui/field";
+import { ApiError } from "@/lib/api";
+import { useAuth, useMe } from "@/lib/auth";
+import { getSupabase } from "@/lib/supabase";
+import type { Role } from "@/lib/types";
+import { MAX_NAME, nameProblem, passwordProblem } from "@/lib/welcome";
+
+const ROLE_TEXT: Record<Role, string> = {
+  viewer: "Viewer: can look, can't change anything",
+  responder: "Responder: works on incidents",
+  admin: "Administrator: also manages people, keys and triage",
+};
+
+export default function AccountPage() {
+  return (
+    <div className="space-y-5">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight">My account</h1>
+        <p className="text-sm text-muted-foreground">
+          Your details, your password, and where you&apos;re signed in.
+        </p>
+      </div>
+      <Details />
+      <ChangePassword />
+      <SignOutEverywhere />
+    </div>
+  );
+}
+
+function Details() {
+  const me = useMe();
+  const { api, refreshMe } = useAuth();
+  // null until edited: the saved name is shown.
+  const [name, setName] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const shown = name ?? me.display_name ?? "";
+  const changed = shown.trim() !== (me.display_name ?? "");
+
+  async function onSubmit(event: React.FormEvent) {
+    event.preventDefault();
+    const problem = nameProblem(shown);
+    setError(problem);
+    setSaved(false);
+    if (problem) return;
+    setSaving(true);
+    try {
+      await api.updateMe(shown.trim());
+      await refreshMe();
+      setName(null);
+      setSaved(true);
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.detail : "Couldn't save your name.",
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Card>
+      <CardHeader
+        title="Your details"
+        description="Your name is shown to your team on incidents and assignments."
+      />
+      <CardBody>
+        <form
+          onSubmit={(e) => void onSubmit(e)}
+          className="max-w-md space-y-4"
+          noValidate
+          aria-label="Your details"
+        >
+          {error ? <Alert tone="danger">{error}</Alert> : null}
+          {saved ? <Alert tone="success">Name saved.</Alert> : null}
+          <Field label="Name" htmlFor="account-name">
+            <Input
+              id="account-name"
+              autoComplete="name"
+              maxLength={MAX_NAME}
+              value={shown}
+              onChange={(e) => {
+                setName(e.target.value);
+                setSaved(false);
+              }}
+            />
+          </Field>
+          <dl className="grid grid-cols-[6rem_1fr] gap-y-2 text-sm">
+            <dt className="text-muted-foreground">Email</dt>
+            <dd>{me.email ?? "—"}</dd>
+            <dt className="text-muted-foreground">Role</dt>
+            <dd>
+              {ROLE_TEXT[me.role]}
+              <span className="block text-xs text-muted-foreground">
+                Only an administrator can change it.
+              </span>
+            </dd>
+          </dl>
+          <Button type="submit" disabled={saving || !changed}>
+            {saving ? "Saving…" : "Save name"}
+          </Button>
+        </form>
+      </CardBody>
+    </Card>
+  );
+}
+
+function ChangePassword() {
+  const me = useMe();
+  const [current, setCurrent] = useState("");
+  const [password, setPassword] = useState("");
+  const [again, setAgain] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  async function onSubmit(event: React.FormEvent) {
+    event.preventDefault();
+    setSaved(false);
+    const problem = !current
+      ? "Enter your current password."
+      : (passwordProblem(password, again) ??
+        (password === current
+          ? "Choose a password different from your current one."
+          : null));
+    setError(problem);
+    if (problem) return;
+    setSaving(true);
+    const supabase = getSupabase();
+    // Check the current password first, so an unattended signed-in screen can't be used to change it.
+    const { error: wrong } = await supabase.auth.signInWithPassword({
+      email: me.email ?? "",
+      password: current,
+    });
+    if (wrong) {
+      setSaving(false);
+      setError(
+        /invalid login credentials/i.test(wrong.message)
+          ? "Your current password isn't right."
+          : wrong.message,
+      );
+      return;
+    }
+    const { error: updateError } = await supabase.auth.updateUser({ password });
+    setSaving(false);
+    if (updateError) {
+      setError(updateError.message);
+      return;
+    }
+    setCurrent("");
+    setPassword("");
+    setAgain("");
+    setSaved(true);
+  }
+
+  return (
+    <Card>
+      <CardHeader title="Change password" />
+      <CardBody>
+        <form
+          onSubmit={(e) => void onSubmit(e)}
+          className="max-w-md space-y-4"
+          noValidate
+          aria-label="Change password"
+        >
+          {error ? <Alert tone="danger">{error}</Alert> : null}
+          {saved ? <Alert tone="success">Password changed.</Alert> : null}
+          <Field label="Current password" htmlFor="current-password">
+            <Input
+              id="current-password"
+              type="password"
+              autoComplete="current-password"
+              value={current}
+              onChange={(e) => setCurrent(e.target.value)}
+            />
+          </Field>
+          <Field
+            label="New password"
+            htmlFor="new-password"
+            hint="At least 10 characters"
+          >
+            <Input
+              id="new-password"
+              type="password"
+              autoComplete="new-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+          </Field>
+          <Field label="Type it again" htmlFor="new-password-again">
+            <Input
+              id="new-password-again"
+              type="password"
+              autoComplete="new-password"
+              value={again}
+              onChange={(e) => setAgain(e.target.value)}
+            />
+          </Field>
+          <Button type="submit" disabled={saving}>
+            {saving ? "Saving…" : "Change password"}
+          </Button>
+        </form>
+      </CardBody>
+    </Card>
+  );
+}
+
+function SignOutEverywhere() {
+  const { signOut } = useAuth();
+  const [confirming, setConfirming] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function everywhere() {
+    setConfirming(false);
+    const { error: failed } = await getSupabase().auth.signOut({
+      scope: "global",
+    });
+    if (failed) {
+      setError(failed.message);
+      return;
+    }
+    await signOut();
+  }
+
+  return (
+    <Card>
+      <CardHeader
+        title="Sign out everywhere"
+        description="Ends every session of yours: other browsers, phones, and this one. Use it if you signed in on a device you no longer have."
+        action={
+          <Button variant="outline" onClick={() => setConfirming(true)}>
+            Sign out everywhere
+          </Button>
+        }
+      />
+      {error ? (
+        <CardBody>
+          <Alert tone="danger">{error}</Alert>
+        </CardBody>
+      ) : null}
+      <ConfirmDialog
+        open={confirming}
+        title="Sign out on every device?"
+        confirmLabel="Sign out everywhere"
+        destructive
+        onConfirm={() => void everywhere()}
+        onCancel={() => setConfirming(false)}
+      >
+        You&apos;ll need your password to sign in again, here and everywhere
+        else.
+      </ConfirmDialog>
+    </Card>
+  );
+}

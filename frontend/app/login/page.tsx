@@ -1,6 +1,7 @@
 "use client";
 
 import { ShieldAlert } from "lucide-react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 
@@ -65,6 +66,14 @@ function LoginForm() {
       <Button type="submit" className="h-9 w-full" disabled={submitting || state.status === "loading"}>
         {submitting ? "Signing in…" : "Sign in"}
       </Button>
+      <p className="text-center text-sm">
+        <Link
+          href="/forgot-password"
+          className="text-muted-foreground underline hover:text-foreground"
+        >
+          Forgot password?
+        </Link>
+      </p>
     </form>
   );
 }

@@ -222,6 +222,8 @@ function CalibrationSection({
   if (set.status === "draft" && passed && !running) finalActions.push("approve");
   if ((set.status === "approved" || set.status === "retired") && !running) finalActions.push("activate");
   const showFinal = finalActions.length > 0;
+  // Made from a profile that's no longer the current one (the service map has moved on).
+  const olderProfile = set.profile_is_current === false;
 
   async function run(action: Action) {
     setConfirming(null);
@@ -318,9 +320,20 @@ function CalibrationSection({
       {confirming ? (
         <ConfirmDialog
           open
-          title={CONFIRM[confirming].title}
-          confirmLabel={CONFIRM[confirming].label}
-          destructive={CONFIRM[confirming].destructive}
+          title={
+            confirming === "activate" && olderProfile
+              ? "Activate a version made from an older profile?"
+              : CONFIRM[confirming].title
+          }
+          confirmLabel={
+            confirming === "activate" && olderProfile
+              ? "Activate anyway"
+              : CONFIRM[confirming].label
+          }
+          destructive={
+            CONFIRM[confirming].destructive ||
+            (confirming === "activate" && olderProfile)
+          }
           onConfirm={() => void run(confirming)}
           onCancel={() => {
             setConfirming(null);
@@ -331,6 +344,19 @@ function CalibrationSection({
           {confirming === "calibrate" && (overrides ?? cal?.alert_overrides ?? []).length
             ? ` ${(overrides ?? cal?.alert_overrides ?? []).length} change(s) to the test alerts are included.`
             : ""}
+          {confirming === "activate" && olderProfile ? (
+            <Alert tone="warning" className="mt-3">
+              It was made from{" "}
+              {set.profile_name
+                ? `an older ${set.profile_name} profile${set.profile_label ? ` (“${set.profile_label}”)` : ""}`
+                : "an older profile"}
+              , not the current one in the service map. Its calibration used
+              that profile&apos;s services and facts, but live triage will use
+              the service map&apos;s, so it may rate alerts differently than its
+              test showed. To match them, upload that profile again (Triage
+              setup) or draft a new version from the current one.
+            </Alert>
+          ) : null}
         </ConfirmDialog>
       ) : null}
     </>

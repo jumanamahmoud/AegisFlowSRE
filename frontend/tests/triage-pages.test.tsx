@@ -336,19 +336,74 @@ describe("Version page", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Activate" }));
     await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Activate" }));
     expect(auth.api.activateQuestionSet).toHaveBeenCalledWith(1);
-    expect(await screen.findByText("Someone else activated another version")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Someone else activated another version"),
+    ).toBeInTheDocument();
   });
 
-  it.each([[viewer], [responder]])("is read-only for other roles", async (me) => {
-    auth.state.me = me;
-    auth.api.getQuestionSet.mockResolvedValue(draft(calibrated(true)));
+  it("warns before activating a version made from an older profile, and still allows it", async () => {
+    auth.api.getQuestionSet.mockResolvedValue(
+      draft({
+        status: "approved",
+        ...calibrated(true),
+        profile_id: "p0",
+        profile_name: "Shop",
+        profile_is_current: false,
+      }),
+    );
     render(<QuestionSetPage />);
-    expect(await screen.findByText("Passed the gate")).toBeInTheDocument();
-    for (const name of ["Approve", "Reject", "Run again", "Activate"]) {
-      expect(screen.queryByRole("button", { name })).toBeNull();
-    }
-    expect(screen.queryByRole("link", { name: "New version from this" })).toBeNull();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Activate" }),
+    );
+    const dialog = within(
+      screen.getByRole("alertdialog", {
+        name: "Activate a version made from an older profile?",
+      }),
+    );
+    expect(
+      dialog.getByText(/made from an older Shop profile/),
+    ).toBeInTheDocument();
+    await userEvent.click(
+      dialog.getByRole("button", { name: "Activate anyway" }),
+    );
+    expect(auth.api.activateQuestionSet).toHaveBeenCalledWith(1);
   });
+
+  it("warns on the versions page when the live version is from an older profile", async () => {
+    auth.api.listQuestionSets.mockResolvedValue({
+      ...setList(4, [
+        draft({
+          version: 4,
+          status: "active",
+          active: true,
+          profile_id: "p0",
+          profile_name: "Shop",
+        }),
+        builtin(false),
+      ]),
+      current_profile_id: "p1",
+    });
+    render(<QuestionSetsPage />);
+    expect(
+      await screen.findByText("The live questions come from an older profile"),
+    ).toBeInTheDocument();
+  });
+
+  it.each([[viewer], [responder]])(
+    "is read-only for other roles",
+    async (me) => {
+      auth.state.me = me;
+      auth.api.getQuestionSet.mockResolvedValue(draft(calibrated(true)));
+      render(<QuestionSetPage />);
+      expect(await screen.findByText("Passed the gate")).toBeInTheDocument();
+      for (const name of ["Approve", "Reject", "Run again", "Activate"]) {
+        expect(screen.queryByRole("button", { name })).toBeNull();
+      }
+      expect(
+        screen.queryByRole("link", { name: "New version from this" }),
+      ).toBeNull();
+    },
+  );
 
   // --- profile-matched calibration: process, gate, final review, failure explanation ---
 
@@ -816,26 +871,100 @@ describe("System profile upload", () => {
     expect(auth.api.listProfiles).not.toHaveBeenCalled();
   });
 
-  it("checks both files, shows what's in them and uploads without importing by default", async () => {
-    auth.api.validateProfile.mockResolvedValue(check);
-    auth.api.uploadProfile.mockResolvedValue({ id: "p1", import: null, warnings: [] });
+  const UPLOAD = "Upload and load into the map";
+  const changes = {
+    added: ["cart-service"],
+    restored: [],
+    updated: ["payment-service"],
+    unchanged: [],
+    retired: ["test-service"],
+    links_added: 1,
+    links_removed: 2,
+  };
+
+  it("checks both files, shows what's in them and what the map would change, and uploads after confirming", async () => {
+    auth.api.validateProfile.mockResolvedValue({
+      ...check,
+      map_changes: changes,
+    });
+    auth.api.uploadProfile.mockResolvedValue({
+      id: "p1",
+      import: null,
+      warnings: [],
+    });
     render(<ProfilesPage />);
     await choose(/Profile \(required\)/, yaml());
     await choose(/Notes \(optional\)/, new File(["# Hi!"], "notes.md"));
     await userEvent.click(screen.getByRole("button", { name: "Check files" }));
     expect(await screen.findByText("payment-db (external)")).toBeInTheDocument();
     expect(screen.getByText("pool exhausted")).toBeInTheDocument();
+    const preview = screen.getByRole("list", { name: "Service map changes" });
+    expect(within(preview).getByText(/1 service retired/)).toBeInTheDocument();
+    expect(within(preview).getByText("test-service")).toBeInTheDocument();
+    expect(
+      within(preview).getByText("2 dependency links closed"),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).toBeNull(); // every upload loads the map
+    await userEvent.click(screen.getByRole("button", { name: UPLOAD }));
+    const dialog = within(await screen.findByRole("alertdialog"));
     expect(auth.api.uploadProfile).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByRole("button", { name: "Upload profile" }));
+    await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    expect(auth.api.uploadProfile).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: UPLOAD }));
+    await userEvent.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Upload",
+      }),
+    );
     expect(auth.api.uploadProfile).toHaveBeenCalledWith({
-      content: "version: 1", filename: "shop.yaml", notes: "# Hi!", notes_filename: "notes.md", import_services: false,
+      content: "version: 1",
+      filename: "shop.yaml",
+      notes: "# Hi!",
+      notes_filename: "notes.md",
+      import_services: true,
     });
-    expect(await screen.findByText("The service map was not changed.")).toBeInTheDocument();
+  });
+
+  it("sends the optional label with the upload", async () => {
+    auth.api.validateProfile.mockResolvedValue({ ...check, map_changes: changes });
+    auth.api.uploadProfile.mockResolvedValue({ id: "p1", import: null, warnings: [] });
+    render(<ProfilesPage />);
+    await choose(/Profile \(required\)/, yaml());
+    await userEvent.click(screen.getByRole("button", { name: "Check files" }));
+    await userEvent.type(await screen.findByLabelText("Label (optional)"), "  Added fraud checks ");
+    await userEvent.click(screen.getByRole("button", { name: UPLOAD }));
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Upload" }));
+    expect(auth.api.uploadProfile.mock.calls[0][0]).toMatchObject({ label: "Added fraud checks" });
+  });
+
+  it("says when the map can't be previewed, and still uploads after confirming", async () => {
+    auth.api.validateProfile.mockResolvedValue({ ...check, map_changes: null });
+    auth.api.uploadProfile.mockResolvedValue({
+      id: "p1",
+      import: null,
+      warnings: [],
+    });
+    render(<ProfilesPage />);
+    await choose(/Profile \(required\)/, yaml());
+    await userEvent.click(screen.getByRole("button", { name: "Check files" }));
+    expect(
+      await screen.findByText(/can't be read right now/),
+    ).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: UPLOAD }));
+    await userEvent.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Upload",
+      }),
+    );
+    expect(auth.api.uploadProfile).toHaveBeenCalled();
   });
 
   describe("importing", () => {
     beforeEach(() => {
-      auth.api.validateProfile.mockResolvedValue(check);
+      auth.api.validateProfile.mockResolvedValue({
+        ...check,
+        map_changes: changes,
+      });
       auth.api.uploadProfile.mockResolvedValue({
         id: "p1", warnings: [],
         import: {
@@ -846,45 +975,48 @@ describe("System profile upload", () => {
       });
     });
 
-    async function startImport() {
+    it("shows what the import did", async () => {
       render(<ProfilesPage />);
       await choose(/Profile \(required\)/, yaml());
-      await userEvent.click(screen.getByRole("button", { name: "Check files" }));
-      await userEvent.click(await screen.findByRole("checkbox"));
-      await userEvent.click(screen.getByRole("button", { name: "Upload and import" }));
-    }
-
-    it("says what the map already has and replaces it only after confirming", async () => {
-      auth.api.listServices.mockResolvedValue([SERVICE, { ...SERVICE, id: "test-service" }]);
-      await startImport();
-      const dialog = within(await screen.findByRole("alertdialog"));
-      expect(dialog.getByText(/already has 2 services/)).toBeInTheDocument();
-      expect(dialog.getByText("1 service is not in this profile and will be removed:")).toBeInTheDocument();
-      expect(dialog.getAllByRole("listitem").map((li) => li.textContent)).toEqual(["test-service"]);
-      expect(auth.api.uploadProfile).not.toHaveBeenCalled();
-      await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
-      expect(auth.api.uploadProfile).not.toHaveBeenCalled();
-      await userEvent.click(screen.getByRole("button", { name: "Upload and import" }));
       await userEvent.click(
-        within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Replace" }),
+        screen.getByRole("button", { name: "Check files" }),
       );
-      expect(auth.api.uploadProfile.mock.calls[0][0]).toMatchObject({ import_services: true });
-      expect(await screen.findByText("a -> b: service not found")).toBeInTheDocument();
-      expect(screen.getByText(/1 removed\. Dependencies: .*2 removed\./)).toBeInTheDocument();
+      await userEvent.click(
+        await screen.findByRole("button", { name: UPLOAD }),
+      );
+      await userEvent.click(
+        within(await screen.findByRole("alertdialog")).getByRole("button", {
+          name: "Upload",
+        }),
+      );
+      expect(
+        await screen.findByText("a -> b: service not found"),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText(/1 removed\. Dependencies: .*2 removed\./),
+      ).toBeInTheDocument();
     });
 
-    it("doesn't ask when the map is empty", async () => {
-      auth.api.listServices.mockResolvedValue([]);
-      await startImport();
-      expect(await screen.findByText("a -> b: service not found")).toBeInTheDocument();
-      expect(screen.queryByRole("alertdialog")).toBeNull();
-    });
-
-    it("uploads nothing when the map can't be read", async () => {
-      auth.api.listServices.mockRejectedValue(new ApiError(503, "The service map can't be reached"));
-      await startImport();
-      expect(await screen.findByText("The service map can't be reached")).toBeInTheDocument();
-      expect(auth.api.uploadProfile).not.toHaveBeenCalled();
+    it("shows a failed upload", async () => {
+      auth.api.uploadProfile.mockRejectedValue(
+        new ApiError(503, "The service map can't be reached"),
+      );
+      render(<ProfilesPage />);
+      await choose(/Profile \(required\)/, yaml());
+      await userEvent.click(
+        screen.getByRole("button", { name: "Check files" }),
+      );
+      await userEvent.click(
+        await screen.findByRole("button", { name: UPLOAD }),
+      );
+      await userEvent.click(
+        within(await screen.findByRole("alertdialog")).getByRole("button", {
+          name: "Upload",
+        }),
+      );
+      expect(
+        await screen.findByText("The service map can't be reached"),
+      ).toBeInTheDocument();
     });
   });
 
@@ -926,9 +1058,11 @@ describe("System profile upload", () => {
     render(<ProfilesPage />);
     await choose(/Profile \(required\)/, yaml());
     await userEvent.click(screen.getByRole("button", { name: "Check files" }));
-    expect(await screen.findByRole("button", { name: "Upload profile" })).toBeInTheDocument();
+    expect(
+      await screen.findByRole("button", { name: UPLOAD }),
+    ).toBeInTheDocument();
     await choose(/Profile \(required\)/, new File(["{}"], "other.json"));
-    expect(screen.queryByRole("button", { name: "Upload profile" })).toBeNull();
+    expect(screen.queryByRole("button", { name: UPLOAD })).toBeNull();
   });
 });
 
@@ -970,23 +1104,75 @@ describe("Profile editing", () => {
     expect(screen.getByLabelText("Notes (Markdown, optional)")).toHaveValue("# Notes");
     expect(screen.getByRole("button", { name: "Check changes" })).toBeDisabled();
     fireEvent.change(box, { target: { value: "version: 1\n# edited" } });
-    await userEvent.click(screen.getByRole("button", { name: "Check changes" }));
-    await userEvent.click(await screen.findByRole("button", { name: "Upload profile" }));
+    await userEvent.click(
+      screen.getByRole("button", { name: "Check changes" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "Upload and load into the map",
+      }),
+    );
+    await userEvent.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Upload",
+      }),
+    );
     expect(auth.api.uploadProfile).toHaveBeenCalledWith({
-      content: "version: 1\n# edited", filename: "shop.yaml", notes: "# Notes", notes_filename: "notes.md",
-      import_services: false,
+      content: "version: 1\n# edited",
+      filename: "shop.yaml",
+      notes: "# Notes",
+      notes_filename: "notes.md",
+      import_services: true,
     });
     expect(await screen.findByText("The service map was not changed.")).toBeInTheDocument();
   });
 
   it("drops the check when the text changes again, and leaves out emptied notes", async () => {
     render(<EditProfilePage />);
-    fireEvent.change(await screen.findByLabelText("Notes (Markdown, optional)"), { target: { value: " " } });
-    await userEvent.click(screen.getByRole("button", { name: "Check changes" }));
-    expect(auth.api.validateProfile).toHaveBeenCalledWith({ content: "version: 1\n", filename: "shop.yaml" });
-    expect(await screen.findByRole("button", { name: "Upload profile" })).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("Profile (YAML)"), { target: { value: "version: 2" } });
-    expect(screen.queryByRole("button", { name: "Upload profile" })).toBeNull();
+    fireEvent.change(
+      await screen.findByLabelText("Notes (Markdown, optional)"),
+      { target: { value: " " } },
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Check changes" }),
+    );
+    expect(auth.api.validateProfile).toHaveBeenCalledWith({
+      content: "version: 1\n",
+      filename: "shop.yaml",
+    });
+    expect(
+      await screen.findByRole("button", {
+        name: "Upload and load into the map",
+      }),
+    ).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Profile (YAML)"), {
+      target: { value: "version: 2" },
+    });
+    expect(
+      screen.queryByRole("button", { name: "Upload and load into the map" }),
+    ).toBeNull();
+  });
+
+  it("adds, changes and clears a label", async () => {
+    auth.api.setProfileLabel = vi.fn(async () => row);
+    render(<EditProfilePage />);
+    expect(await screen.findByText("No label")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Add a label" }));
+    await userEvent.type(screen.getByLabelText("Label"), "Q4 map");
+    await userEvent.click(screen.getByRole("button", { name: "Save label" }));
+    expect(auth.api.setProfileLabel).toHaveBeenCalledWith("p1", "Q4 map");
+    await waitFor(() => expect(auth.api.getProfile).toHaveBeenCalledTimes(2));
+  });
+
+  it("shows the label it has, and clears it when emptied", async () => {
+    auth.api.getProfile.mockResolvedValue({ ...row, label: "Q4 map", content, yaml: "version: 1\n" });
+    auth.api.setProfileLabel = vi.fn(async () => row);
+    render(<EditProfilePage />);
+    expect(await screen.findByText("Label: “Q4 map”")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Change label" }));
+    await userEvent.clear(screen.getByLabelText("Label"));
+    await userEvent.click(screen.getByRole("button", { name: "Save label" }));
+    expect(auth.api.setProfileLabel).toHaveBeenCalledWith("p1", null);
   });
 
   it("shows every problem", async () => {
@@ -1116,12 +1302,74 @@ describe("Triage setup steps", () => {
     expect(await screen.findByText("No draft was made")).toBeInTheDocument();
   });
 
-  it("uses the profile chosen in the address", async () => {
-    const older = { ...row, id: "p0", summary: { ...row.summary, system: "Old shop" } };
-    auth.api.listProfiles.mockResolvedValue([row, older]);
-    nav.search = new URLSearchParams("profile=p0");
+  it("works with the current profile; older ones are for review and can be uploaded again", async () => {
+    const older = {
+      ...row,
+      id: "p0",
+      summary: { ...row.summary, system: "Old shop" },
+      current: true,
+      in_service_map: true,
+    };
+    auth.api.listProfiles.mockResolvedValue([
+      { ...row, current: false },
+      older,
+    ]);
+    auth.api.profileMapChanges = vi.fn(async () => ({
+      added: [],
+      restored: [],
+      updated: ["cart-service"],
+      unchanged: [],
+      retired: [],
+      links_added: 0,
+      links_removed: 0,
+    }));
+    auth.api.uploadProfileAgain = vi.fn(async () => ({
+      ...row,
+      id: "p3",
+      warnings: [],
+      import: {
+        services_created: [],
+        services_restored: [],
+        services_updated: ["cart-service"],
+        services_unchanged: [],
+        services_retired: [],
+        dependencies: {},
+        errors: [],
+      },
+    }));
+    nav.search = new URLSearchParams("profile=p1"); // the address no longer chooses
     render(<ProfilesPage />);
-    expect(await screen.findByText("Current system: Old shop")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Current system: Old shop"),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Use / })).toBeNull();
+    await userEvent.click(
+      screen.getByRole("button", { name: /^Upload Shop from .* again$/ }),
+    );
+    const dialog = within(await screen.findByRole("alertdialog"));
+    expect(await dialog.findByText(/1 service updated/)).toBeInTheDocument();
+    await userEvent.click(dialog.getByRole("button", { name: "Upload again" }));
+    await waitFor(() =>
+      expect(auth.api.uploadProfileAgain).toHaveBeenCalledWith("p1"),
+    );
+    expect(await screen.findByText(/uploaded again/)).toBeInTheDocument();
+  });
+
+  it("an older profile's page is for review only", async () => {
+    nav.params = { id: "p0" };
+    auth.api.getProfile.mockResolvedValue({
+      ...row,
+      id: "p0",
+      content: { system: { name: "Shop" }, services: [] },
+      yaml: "x",
+    });
+    auth.api.listQuestionSets.mockResolvedValue({
+      ...setList(0, [builtin()]),
+      current_profile_id: "p1",
+    });
+    render(<EditProfilePage />);
+    expect(await screen.findByText("Kept for review")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Draft with AI" })).toBeNull();
   });
 
   it("shows a profile's drafts and the test alerts made from it", async () => {

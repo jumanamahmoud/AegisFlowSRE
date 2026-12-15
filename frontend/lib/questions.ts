@@ -169,12 +169,14 @@ export function calibrationText(v: QuestionSetSummary): string {
 
 /** How a version came to be, in a few words ("AI draft from the ShopFast profile"). */
 export function originText(
-  v: Pick<QuestionSetSummary, "version" | "drafted_by_model" | "profile_id" | "profile_name" | "edited_by">,
+  v: Pick<QuestionSetSummary, "version" | "drafted_by_model" | "profile_id" | "profile_name" | "edited_by"> & {
+    profile_label?: string | null;
+  },
 ) {
   if (v.version === 0) return "shipped with AegisFlow";
   const how = v.drafted_by_model ? (v.edited_by ? "AI draft, edited by hand" : "AI draft") : "written by hand";
   if (!v.profile_id) return how;
-  return `${how} from the ${v.profile_name ?? "system"} profile`;
+  return `${how} from the ${v.profile_name ?? "system"} profile${v.profile_label ? ` “${v.profile_label}”` : ""}`;
 }
 
 /** What one question's origin badge says. */

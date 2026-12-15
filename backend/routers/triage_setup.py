@@ -7,9 +7,18 @@ Endpoints                                         who
 ---------                                         ---
 POST /triage/profiles                             admin    upload a system profile (YAML/JSON text);
                                                            optionally import its services (FR-30)
-POST /triage/profiles/validate                    admin    check a profile and show what's in it; saves nothing
-GET  /triage/profiles                             admin    uploaded profiles, newest first
+POST /triage/profiles/validate                    admin    check a profile and show what's in it, and what it
+                                                           would change in the service map; saves nothing
+GET  /triage/profiles                             admin    uploaded profiles, newest first; one is "current"
+PUT  /triage/profiles/{id}/label                  admin    set or clear a profile's short label
+GET  /triage/profiles/{id}/map-changes            admin    what loading it into the service map would change
+POST /triage/profiles/{id}/upload-again           admin    an older profile uploaded again: saved as the newest
+                                                           and loaded into the service map (it becomes current)
 GET  /triage/profiles/{id}                        admin    one profile, also as YAML to edit and upload again
+POST /triage/profiles/{id}/archive                admin    hide it from the list and from new drafts
+POST /triage/profiles/{id}/restore                admin    bring an archived profile back
+DELETE /triage/profiles/{id}                      admin    delete it, when no question version was made
+                                                           from it and the service map wasn't loaded from it
 GET  /triage/profiles/{id}/test-alerts            admin    the labelled alerts calibration would use for it
 GET  /triage/question-sets                        viewer   every version and which one is active
 GET  /triage/question-sets/{version}              viewer   one version, with what it changes vs the active one
@@ -25,6 +34,10 @@ POST /triage/question-sets/{version}/activate     admin    make it the wording t
 
 Nothing goes live without a person: a draft must pass calibration, be
 approved and then be activated. Every step is on the audit timeline.
+
+One profile is **current**: the one the service map was loaded from (or the
+newest, if the map was never loaded). Only it can be used for new questions;
+older profiles are kept for review. To go back to one, upload it again.
 """
 
 from __future__ import annotations
@@ -36,7 +49,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Literal, Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response, status
 from pydantic import BaseModel, Field, ValidationError
 from supabase import Client
 
@@ -76,7 +89,7 @@ from engine.system_profile import (
 )
 from engine.triage_policy import TriagePolicy
 from models.incident import AuditEventType
-from services.profile_import import import_profile
+from services.profile_import import import_profile, preview_import
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +142,10 @@ def get_calibration_samples() -> list[dict]:
 # ---------------------------------------------------------------------------
 
 
+#: Longest profile label, in characters.
+MAX_LABEL = 80
+
+
 class ProfileUploadRequest(BaseModel):
     content: str = Field(min_length=1, max_length=MAX_PROFILE_BYTES,
                          description="The profile file's text (YAML or JSON)")
@@ -138,6 +155,16 @@ class ProfileUploadRequest(BaseModel):
                                              "past incidents), given to the AI with the profile")
     notes_filename: Optional[str] = Field(default=None, max_length=200)
     import_services: bool = Field(default=False, description="Also add/update its services in the service map")
+    label: Optional[str] = Field(default=None, max_length=MAX_LABEL,
+                                 description="Optional short label to tell uploads apart, e.g. 'Added fraud checks'")
+
+
+class LabelRequest(BaseModel):
+    label: Optional[str] = Field(default=None, max_length=MAX_LABEL, description="Empty or null clears it")
+
+
+def _clean_label(label: str | None) -> str | None:
+    return " ".join(label.split()) or None if label else None
 
 
 class DraftRequest(BaseModel):
@@ -229,7 +256,48 @@ def _profile_summary(row: dict) -> dict:
         summary = SystemProfile.model_validate(row["content"]).summary()
     except Exception:
         summary = None
-    return {k: row.get(k) for k in ("id", "sha256", "filename", "uploaded_by", "uploaded_at")} | {"summary": summary}
+    return {k: row.get(k) for k in ("id", "sha256", "filename", "uploaded_by", "uploaded_at",
+                                    "archived_at", "archived_by", "label", "copied_from")} | {"summary": summary}
+
+
+def _usable_profile(store: QuestionSetStore, profile_id: str) -> tuple[dict, SystemProfile]:
+    """A profile new questions may be made from: the current one."""
+    row, profile = _load_profile(store, profile_id)
+    if row.get("archived_at"):
+        raise _problem(status.HTTP_409_CONFLICT, "This profile is archived. Restore it first to make questions from it.")
+    if store.current_profile_id() != profile_id:
+        raise _problem(status.HTTP_409_CONFLICT,
+                       "Only the current profile (the one in the service map) can be used for new questions. "
+                       "Older profiles are kept for review; upload this one again to make it current.")
+    return row, profile
+
+
+def _map_changes(graph, profile: SystemProfile) -> dict | None:
+    """What loading ``profile`` would change in the service map (None if the map can't be read)."""
+    if graph is None:
+        return None
+    try:
+        return preview_import(graph, profile)
+    except Exception:  # noqa: BLE001 - the preview is a help, not a requirement
+        logger.warning("service map preview failed", exc_info=True)
+        return None
+
+
+def _import_into_map(sb: Client, graph, profile: SystemProfile, profile_id: str, actor: str) -> dict:
+    if graph is None:
+        raise _problem(status.HTTP_503_SERVICE_UNAVAILABLE,
+                       "The profile was saved, but the service map can't be reached, so nothing was imported.")
+    report = import_profile(graph, profile)
+    _audit(sb, AuditEventType.TRIAGE_PROFILE_IMPORTED, {
+        "profile_id": profile_id,
+        "services_created": len(report["services_created"]),
+        "services_restored": len(report["services_restored"]),
+        "services_updated": len(report["services_updated"]),
+        "services_retired": report["services_retired"],
+        "dependencies": report["dependencies"],
+        "errors": len(report["errors"]),
+    }, actor)
+    return report
 
 
 def _gate(row: dict) -> dict | None:
@@ -293,20 +361,26 @@ def _base_spec(store: QuestionSetStore, row: dict) -> dict:
     return base["questions"] if base else BUILTIN.spec
 
 
-def _profile_names(store: QuestionSetStore, ids: set[str]) -> dict[str, str | None]:
-    """System name of each profile id (None when it can't be read)."""
+def _profile_refs(store: QuestionSetStore, ids: set[str]) -> dict[str, dict]:
+    """System name and label of each profile id (None when it can't be read)."""
     rows = {r["id"]: r for r in store.list_profiles(limit=100)} if ids else {}
-    out: dict[str, str | None] = {}
+    out: dict[str, dict] = {}
     for pid in ids:
         row = rows.get(pid) or store.get_profile(pid)
         summary = _profile_summary(row)["summary"] if row else None
-        out[pid] = summary["system"] if summary else None
+        out[pid] = {"profile_name": summary["system"] if summary else None,
+                    "profile_label": (row or {}).get("label")}
     return out
+
+
+def _profile_names(store: QuestionSetStore, ids: set[str]) -> dict[str, str | None]:
+    """System name of each profile id (None when it can't be read)."""
+    return {pid: ref["profile_name"] for pid, ref in _profile_refs(store, ids).items()}
 
 
 _BUILTIN_SUMMARY = {
     "version": BUILTIN_VERSION, "status": "built-in", "rationale": "The generic wording shipped with AegisFlow.",
-    "profile_id": None, "profile_name": None, "based_on_version": None, "drafted_by_model": None,
+    "profile_id": None, "profile_name": None, "profile_label": None, "based_on_version": None, "drafted_by_model": None,
     "created_by": "system",
     "created_at": None, "approved_by": None, "activated_at": None, "calibration": None,
 }
@@ -340,11 +414,14 @@ def _parse_upload(payload: ProfileUploadRequest) -> tuple[SystemProfile, str, st
 
 
 @router.post("/profiles/validate")
-def validate_profile(payload: ProfileUploadRequest, user: Principal = Depends(admin)) -> dict:
-    """A dry run: the same checks as an upload, with nothing saved or imported."""
+def validate_profile(payload: ProfileUploadRequest, graph=Depends(get_service_graph),
+                     user: Principal = Depends(admin)) -> dict:
+    """A dry run: the same checks as an upload, with nothing saved or imported,
+    plus what loading it would change in the service map."""
     profile, sha256, _ = _parse_upload(payload)
     return {"sha256": sha256, "summary": profile.summary(), "warnings": injection_warnings(profile),
-            "content": profile.model_dump(mode="json", exclude_none=True)}
+            "content": profile.model_dump(mode="json", exclude_none=True),
+            "map_changes": _map_changes(graph, profile)}
 
 
 @router.post("/profiles", status_code=status.HTTP_201_CREATED)
@@ -356,35 +433,139 @@ def upload_profile(
 ) -> dict:
     profile, sha256, notes_sha256 = _parse_upload(payload)
     store = QuestionSetStore(sb)
-    row = store.save_profile(profile.model_dump(mode="json", exclude_none=True), sha256, payload.filename, user.actor)
+    label = _clean_label(payload.label)
+    row = store.save_profile(profile.model_dump(mode="json", exclude_none=True), sha256, payload.filename, user.actor,
+                             label=label)
     warnings = injection_warnings(profile)
     _audit(sb, AuditEventType.TRIAGE_PROFILE_UPLOADED,
            {"profile_id": row["id"], "sha256": sha256, "filename": payload.filename, **profile.summary(),
             "notes_sha256": notes_sha256, "notes_filename": payload.notes_filename if profile.notes else None,
-            "warnings": len(warnings)}, user.actor)
+            "label": label, "warnings": len(warnings)}, user.actor)
 
-    report = None
-    if payload.import_services:
-        if graph is None:
-            raise _problem(status.HTTP_503_SERVICE_UNAVAILABLE,
-                           "The profile was saved, but the service map can't be reached, so nothing was imported.")
-        report = import_profile(graph, profile)
-        _audit(sb, AuditEventType.TRIAGE_PROFILE_IMPORTED, {
-            "profile_id": row["id"],
-            "services_created": len(report["services_created"]),
-            "services_restored": len(report["services_restored"]),
-            "services_updated": len(report["services_updated"]),
-            "services_retired": report["services_retired"],
-            "dependencies": report["dependencies"],
-            "errors": len(report["errors"]),
-        }, user.actor)
+    report = _import_into_map(sb, graph, profile, row["id"], user.actor) if payload.import_services else None
+    return {**_profile_summary(row), "warnings": warnings, "import": report}
 
+
+@router.get("/profiles/{profile_id}/map-changes")
+def profile_map_changes(profile_id: str, sb: Client = Depends(get_supabase), graph=Depends(get_service_graph),
+                        user: Principal = Depends(admin)) -> dict:
+    """What loading this profile into the service map would change."""
+    _, profile = _load_profile(QuestionSetStore(sb), profile_id)
+    changes = _map_changes(graph, profile)
+    if changes is None:
+        raise _problem(status.HTTP_503_SERVICE_UNAVAILABLE, "The service map can't be reached right now.")
+    return changes
+
+
+@router.post("/profiles/{profile_id}/upload-again", status_code=status.HTTP_201_CREATED)
+def upload_profile_again(profile_id: str, sb: Client = Depends(get_supabase), graph=Depends(get_service_graph),
+                         user: Principal = Depends(admin)) -> dict:
+    """Go back to an older profile: it's saved again as the newest upload
+    (same content and hash) and loaded into the service map, so it becomes
+    the current profile. The old upload stays as it was, for review."""
+    store = QuestionSetStore(sb)
+    old, profile = _load_profile(store, profile_id)
+    if graph is None:
+        raise _problem(status.HTTP_503_SERVICE_UNAVAILABLE,
+                       "The service map can't be reached, so the profile wasn't uploaded again.")
+    # The copy keeps the label, and remembers which upload it came from.
+    row = store.save_profile(old["content"], old["sha256"], old.get("filename"), user.actor,
+                             label=old.get("label"), copied_from=profile_id)
+    warnings = injection_warnings(profile)
+    _audit(sb, AuditEventType.TRIAGE_PROFILE_UPLOADED,
+           {"profile_id": row["id"], "sha256": old["sha256"], "filename": old.get("filename"), **profile.summary(),
+            "uploaded_again_from": profile_id, "warnings": len(warnings)}, user.actor)
+    report = _import_into_map(sb, graph, profile, row["id"], user.actor)
     return {**_profile_summary(row), "warnings": warnings, "import": report}
 
 
 @router.get("/profiles")
 def list_profiles(sb: Client = Depends(get_supabase), user: Principal = Depends(admin)) -> list[dict]:
-    return [_profile_summary(r) for r in QuestionSetStore(sb).list_profiles()]
+    """Newest first, archived ones included (marked). Each says which question
+    versions were made from it and whether the service map was loaded from it,
+    which is what decides whether it can be deleted."""
+    store = QuestionSetStore(sb)
+    in_map = store.service_map_profile_id()
+    current = store.current_profile_id()
+    by_profile: dict[str, list[int]] = {}
+    for row in store.list_sets():
+        if row.get("profile_id"):
+            by_profile.setdefault(row["profile_id"], []).append(row["version"])
+    return [_profile_summary(r) | {"used_by_versions": sorted(by_profile.get(r["id"], [])),
+                                   "in_service_map": r["id"] == in_map, "current": r["id"] == current}
+            for r in store.list_profiles()]
+
+
+def _profile_name(row: dict) -> str:
+    summary = _profile_summary(row)["summary"]
+    return (summary or {}).get("system") or row.get("filename") or "this profile"
+
+
+@router.put("/profiles/{profile_id}/label")
+def label_profile(profile_id: str, payload: LabelRequest, sb: Client = Depends(get_supabase),
+                  user: Principal = Depends(admin)) -> dict:
+    """Set or clear the short label that tells uploads of the same system apart."""
+    store = QuestionSetStore(sb)
+    row, _ = _load_profile(store, profile_id)
+    label = _clean_label(payload.label)
+    if label == row.get("label"):
+        return _profile_summary(row)
+    updated = store.set_profile_label(profile_id, label)
+    _audit(sb, AuditEventType.TRIAGE_PROFILE_LABELED,
+           {"profile_id": profile_id, "from": row.get("label"), "to": label}, user.actor)
+    return _profile_summary(updated)
+
+
+@router.post("/profiles/{profile_id}/archive")
+def archive_profile(profile_id: str, sb: Client = Depends(get_supabase), user: Principal = Depends(admin)) -> dict:
+    store = QuestionSetStore(sb)
+    row, _ = _load_profile(store, profile_id)
+    if row.get("archived_at"):
+        raise _problem(status.HTTP_409_CONFLICT, "This profile is already archived")
+    if store.service_map_profile_id() == profile_id:
+        raise _problem(status.HTTP_409_CONFLICT,
+                       "The service map was loaded from this profile, so it stays. Load another profile first.")
+    updated = store.set_profile_archived(profile_id, user.actor)
+    _audit(sb, AuditEventType.TRIAGE_PROFILE_ARCHIVED, {"profile_id": profile_id, "system": _profile_name(row)},
+           user.actor)
+    return _profile_summary(updated)
+
+
+@router.post("/profiles/{profile_id}/restore")
+def restore_profile(profile_id: str, sb: Client = Depends(get_supabase), user: Principal = Depends(admin)) -> dict:
+    store = QuestionSetStore(sb)
+    row, _ = _load_profile(store, profile_id)
+    if not row.get("archived_at"):
+        raise _problem(status.HTTP_409_CONFLICT, "This profile isn't archived")
+    updated = store.set_profile_archived(profile_id, None)
+    _audit(sb, AuditEventType.TRIAGE_PROFILE_RESTORED, {"profile_id": profile_id, "system": _profile_name(row)},
+           user.actor)
+    return _profile_summary(updated)
+
+
+@router.delete("/profiles/{profile_id}", status_code=status.HTTP_204_NO_CONTENT, response_model=None)
+def delete_profile(profile_id: str, sb: Client = Depends(get_supabase), user: Principal = Depends(admin)) -> Response:
+    """For good. Refused while anything depends on it: question versions made
+    from it (their calibration history points at it) or the service map loaded
+    from it. Deleting never changes the service map."""
+    store = QuestionSetStore(sb)
+    row, _ = _load_profile(store, profile_id)
+    versions = store.versions_using_profile(profile_id)
+    if versions:
+        listed = ", ".join(str(v) for v in versions)
+        raise _problem(status.HTTP_409_CONFLICT,
+                       f"Question version{'s' if len(versions) > 1 else ''} {listed} "
+                       f"{'were' if len(versions) > 1 else 'was'} made from this profile, so it can't be deleted. "
+                       "Archive it instead.")
+    if store.service_map_profile_id() == profile_id:
+        raise _problem(status.HTTP_409_CONFLICT,
+                       "The service map was loaded from this profile, so it can't be deleted. "
+                       "Load another profile first.")
+    store.delete_profile(profile_id)
+    _audit(sb, AuditEventType.TRIAGE_PROFILE_DELETED,
+           {"profile_id": profile_id, "system": _profile_name(row), "sha256": row.get("sha256"),
+            "filename": row.get("filename")}, user.actor)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/profiles/{profile_id}")
@@ -422,10 +603,12 @@ def list_question_sets(sb: Client = Depends(get_supabase), user: Principal = Dep
     store = QuestionSetStore(sb)
     rows = store.list_sets()
     active = next((r["version"] for r in rows if r["status"] == "active"), BUILTIN_VERSION)
-    names = _profile_names(store, {r["profile_id"] for r in rows if r.get("profile_id")})
-    versions = [{**_version_summary(r, active), "profile_name": names.get(r.get("profile_id"))} for r in rows]
+    refs = _profile_refs(store, {r["profile_id"] for r in rows if r.get("profile_id")})
+    none = {"profile_name": None, "profile_label": None}
+    versions = [{**_version_summary(r, active), **refs.get(r.get("profile_id"), none)} for r in rows]
     versions.append({**_BUILTIN_SUMMARY, "active": active == BUILTIN_VERSION})
-    return {"active_version": active, "versions": versions, "policy": asdict(TriagePolicy.from_env())}
+    return {"active_version": active, "versions": versions, "policy": asdict(TriagePolicy.from_env()),
+            "current_profile_id": store.current_profile_id()}
 
 
 @router.get("/question-sets/{version}")
@@ -449,8 +632,10 @@ def get_question_set(version: int, sb: Client = Depends(get_supabase), user: Pri
         "calibration_details": row.get("calibration"),
         # Earlier runs, newest first: each with its verdict, reasons and what replaced it (a rerun or an edit).
         "calibration_history": row.get("calibration_history") or [],
-        "profile_name": _profile_names(store, {row["profile_id"]}).get(row["profile_id"])
-        if row.get("profile_id") else None,
+        # False when it was made from a profile older than the current one (the service map has moved on).
+        "profile_is_current": (row["profile_id"] == store.current_profile_id()) if row.get("profile_id") else None,
+        **(_profile_refs(store, {row["profile_id"]})[row["profile_id"]] if row.get("profile_id")
+           else {"profile_name": None, "profile_label": None}),
         "origin": wording_origin(row["questions"], _base_spec(store, row), row.get("drafted_by_model"),
                                  row.get("ai_questions")),
     }
@@ -470,7 +655,7 @@ def save_manual_draft(
 ) -> dict:
     """A hand-written version (no AI). Same shape rules as an AI draft."""
     store = QuestionSetStore(sb)
-    profile = _load_profile(store, payload.profile_id)[1] if payload.profile_id else None
+    profile = _usable_profile(store, payload.profile_id)[1] if payload.profile_id else None
     try:
         spec = validate_spec(payload.questions, known_service_ids=_known_ids(profile, graph) or None)
     except QuestionSetValidationError as exc:
@@ -541,7 +726,7 @@ def draft_from_profile(
     user: Principal = Depends(admin),
 ) -> dict:
     store = QuestionSetStore(sb)
-    _, profile = _load_profile(store, payload.profile_id)
+    _, profile = _usable_profile(store, payload.profile_id)
     base = store.active_question_set()
     try:
         draft = drafter(profile, base, _known_ids(None, graph), payload.scope)

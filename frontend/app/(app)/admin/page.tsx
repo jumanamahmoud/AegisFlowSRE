@@ -19,6 +19,7 @@ import { formatDateTime, humanize } from "@/lib/format";
 import {
   ALERT_SOURCES,
   type AccountStatus,
+  type AdminChange,
   type AlertSourceName,
   type ApiKey,
   type ApiKeyCreated,
@@ -70,6 +71,18 @@ function personName(u: { display_name?: string | null; email: string | null; use
   return u.display_name || u.email || u.user_id;
 }
 
+const ROLE_LABEL = Object.fromEntries(
+  ROLES.map((r) => [r.value, r.label]),
+) as Record<Role, string>;
+
+/** A role change waiting for the administrator to confirm it. */
+type RoleChange = { user: UserAccount; to: Role };
+
+/** Giving or taking away administrator rights: needs the typed email and your password. */
+function involvesAdmin(change: RoleChange): boolean {
+  return change.user.role === "admin" || change.to === "admin";
+}
+
 function People() {
   const { api } = useAuth();
   const me = useMe();
@@ -79,14 +92,22 @@ function People() {
   const [invite, setInvite] = useState<InviteResult | null>(null);
   const [adding, setAdding] = useState(false);
   const [pending, setPending] = useState<PendingAction | null>(null);
-  const activeAdmins = (users.data ?? []).filter((u) => u.role === "admin" && u.status !== "switched_off").length;
+  const [roleChange, setRoleChange] = useState<RoleChange | null>(null);
+  const changes = useQuery("admin-changes", () => api.adminChanges());
+  const activeAdmins = (users.data ?? []).filter(
+    (u) => u.role === "admin" && u.status !== "switched_off",
+  ).length;
 
-  async function act(userId: string, work: () => Promise<unknown>, failure: string) {
+  async function act(
+    userId: string,
+    work: () => Promise<unknown>,
+    failure: string,
+  ) {
     setSaving(userId);
     setError(null);
     try {
       await work();
-      await users.refresh();
+      await Promise.all([users.refresh(), changes.refresh()]);
     } catch (err) {
       setError(err instanceof ApiError ? err.detail : failure);
     } finally {
@@ -94,8 +115,18 @@ function People() {
     }
   }
 
-  const change = (userId: string, role: Role) =>
-    act(userId, () => api.changeRole(userId, role), "Couldn't change the role.");
+  /** Called by the confirmation dialog; throws so the dialog can show what went wrong. */
+  async function applyRoleChange({ user, to }: RoleChange, password?: string) {
+    setSaving(user.user_id);
+    setError(null);
+    try {
+      await api.changeRole(user.user_id, to, password);
+      setRoleChange(null);
+      await Promise.all([users.refresh(), changes.refresh()]);
+    } finally {
+      setSaving(null);
+    }
+  }
 
   const resend = (u: UserAccount, delivery: InviteDelivery) =>
     act(
@@ -205,7 +236,12 @@ function People() {
                                 ? "The last active administrator can't be changed"
                                 : undefined
                           }
-                          onChange={(e) => void change(u.user_id, e.target.value as Role)}
+                          onChange={(e) =>
+                            setRoleChange({
+                              user: u,
+                              to: e.target.value as Role,
+                            })
+                          }
                         >
                           {ROLES.map((r) => (
                             <option key={r.value} value={r.value}>
@@ -292,6 +328,14 @@ function People() {
           </div>
         )}
       </CardBody>
+      {roleChange ? (
+        <RoleChangeDialog
+          change={roleChange}
+          onConfirm={(password) => applyRoleChange(roleChange, password)}
+          onCancel={() => setRoleChange(null)}
+        />
+      ) : null}
+      <AdminChanges changes={changes.data} error={changes.error} />
       {pending ? (
         <ConfirmDialog
           open
@@ -314,6 +358,164 @@ function People() {
   );
 }
 
+function RoleChangeDialog({
+  change,
+  onConfirm,
+  onCancel,
+}: {
+  change: RoleChange;
+  onConfirm: (password?: string) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const { user, to } = change;
+  const serious = involvesAdmin(change);
+  const name = personName(user);
+  // Type the email (or, without one, the name) to confirm a change to administrator rights.
+  const expected = (user.email ?? name).trim().toLowerCase();
+  const [typed, setTyped] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const ready =
+    !serious ||
+    (typed.trim().toLowerCase() === expected && password.length > 0);
+
+  async function confirm() {
+    if (!ready || saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await onConfirm(serious ? password : undefined);
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.detail : "Couldn't change the role.",
+      );
+      setPassword("");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const title = serious
+    ? to === "admin"
+      ? `Make ${name} an administrator?`
+      : `Take away ${name}'s administrator rights?`
+    : `Change ${name}'s role to ${ROLE_LABEL[to]}?`;
+
+  return (
+    <ConfirmDialog
+      open
+      destructive={serious}
+      title={title}
+      confirmLabel={
+        saving
+          ? "Changing…"
+          : serious
+            ? to === "admin"
+              ? "Make administrator"
+              : "Change role"
+            : "Change role"
+      }
+      confirmDisabled={!ready || saving}
+      onConfirm={() => void confirm()}
+      onCancel={onCancel}
+    >
+      <div className="space-y-3">
+        <p>
+          {ROLE_LABEL[user.role]} →{" "}
+          <span className="font-medium text-foreground">{ROLE_LABEL[to]}</span>:{" "}
+          {ROLES.find((r) => r.value === to)?.help}. It takes effect on their
+          next action.
+        </p>
+        {serious ? (
+          <>
+            <p>
+              {to === "admin"
+                ? "Administrators can add and switch off people, change anyone's role, create keys and change triage. "
+                : "They lose access to people, keys and triage setup. "}
+              Every administrator is told about this change.
+            </p>
+            <Field
+              label={`Type ${user.email ? "their email" : "their name"} to confirm`}
+              htmlFor="confirm-who"
+            >
+              <Input
+                id="confirm-who"
+                autoComplete="off"
+                placeholder={user.email ?? name}
+                value={typed}
+                onChange={(e) => setTyped(e.target.value)}
+              />
+            </Field>
+            <Field
+              label="Your password"
+              htmlFor="confirm-password"
+              hint="Needed for any change to administrator rights"
+            >
+              <Input
+                id="confirm-password"
+                type="password"
+                autoComplete="current-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void confirm();
+                }}
+              />
+            </Field>
+          </>
+        ) : null}
+        {error ? <Alert tone="danger">{error}</Alert> : null}
+      </div>
+    </ConfirmDialog>
+  );
+}
+
+const CHANGE_TEXT: Record<
+  AdminChange["event_type"],
+  (c: AdminChange) => string
+> = {
+  "user.role_changed": (c) =>
+    c.to === "admin"
+      ? "made an administrator"
+      : `no longer an administrator (now ${c.to ? ROLE_LABEL[c.to].toLowerCase() : "another role"})`,
+  "user.invited": () => "invited as an administrator",
+  "user.disabled": () => "administrator switched off",
+  "user.enabled": () => "administrator switched back on",
+  "user.removed": () => "administrator invitation removed",
+};
+
+function AdminChanges({
+  changes,
+  error,
+}: {
+  changes: AdminChange[] | undefined;
+  error: string | null;
+}) {
+  if (error || !changes || changes.length === 0) return null;
+  return (
+    <CardBody className="border-t">
+      <h3 className="text-sm font-medium">Administrator changes</h3>
+      <p className="text-xs text-muted-foreground">
+        Who gained or lost administrator rights in the last 30 days. Check
+        anything you didn&apos;t expect.
+      </p>
+      <ul className="mt-2 space-y-1 text-sm" aria-label="Administrator changes">
+        {changes.map((c) => (
+          <li key={`${c.occurred_at}-${c.event_type}-${c.user_id}`}>
+            <span className="font-medium">{c.email ?? c.user_id}</span>{" "}
+            {CHANGE_TEXT[c.event_type](c)}
+            <span className="text-xs text-muted-foreground">
+              {" "}
+              · {formatDateTime(c.occurred_at)} by {c.actor}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </CardBody>
+  );
+}
+
 function AddPerson({
   onCancel,
   onAdded,
@@ -326,6 +528,7 @@ function AddPerson({
   const [name, setName] = useState("");
   const [role, setRole] = useState<Role>("responder");
   const [delivery, setDelivery] = useState<InviteDelivery>("email");
+  const [password, setPassword] = useState("");
   const [emailError, setEmailError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -336,16 +539,29 @@ function AddPerson({
     const bad = !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(trimmed);
     setEmailError(bad ? "Enter an email address, e.g. name@company.com." : null);
     if (bad) return;
+    if (role === "admin" && !password) {
+      setError("Type your password to invite an administrator.");
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
       const result = await api.inviteUser(
-        { email: trimmed, role, delivery, ...(name.trim() ? { display_name: name.trim() } : {}) },
+        {
+          email: trimmed,
+          role,
+          delivery,
+          ...(name.trim() ? { display_name: name.trim() } : {}),
+          ...(role === "admin" ? { password } : {}),
+        },
         welcomeUrl(),
       );
       await onAdded(result);
     } catch (err) {
-      setError(err instanceof ApiError ? err.detail : "Couldn't add the person.");
+      setError(
+        err instanceof ApiError ? err.detail : "Couldn't add the person.",
+      );
+      setPassword("");
     } finally {
       setSaving(false);
     }
@@ -384,6 +600,29 @@ function AddPerson({
           </Select>
         </Field>
       </div>
+      {role === "admin" ? (
+        <div className="space-y-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm dark:border-amber-900 dark:bg-amber-950/40">
+          <p>
+            Administrators can add and switch off people, change roles, create
+            keys and change triage. Every administrator is told when one is
+            invited.
+          </p>
+          <Field
+            label="Your password"
+            htmlFor="invite-password"
+            hint="Needed to invite an administrator"
+          >
+            <Input
+              id="invite-password"
+              type="password"
+              autoComplete="current-password"
+              className="max-w-xs"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+          </Field>
+        </div>
+      ) : null}
       <fieldset className="space-y-1 text-sm">
         <legend className="mb-1 text-xs font-medium text-muted-foreground">Send the invitation</legend>
         <label className="flex items-center gap-2">
