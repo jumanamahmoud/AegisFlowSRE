@@ -63,9 +63,69 @@ never deleted.
 - Nobody can change their own role, switch themselves off or remove
   themselves.
 - Nobody can demote or switch off the **last active administrator**.
+- Every role change is confirmed in a dialog first.
+- **Administrator rights are guarded more strictly.** Making someone an
+  administrator, inviting one, or taking the rights away needs you to type
+  the person's email *and* your own password. The backend checks the
+  password with Supabase, so it can't be skipped by calling the API directly.
+  A wrong password is recorded as `user.reauth_failed`.
+- **Every active administrator is told** when someone gains or loses
+  administrator rights (made one, invited as one, demoted, switched off or
+  back on), by email when notification email is set up (below). The Admin
+  page also lists these changes for the last 30 days under "Administrator
+  changes".
 - Every change is on the audit timeline: `user.invited`,
   `user.invite_resent`, `user.joined` (chose a password), `user.role_changed`, `user.disabled`,
-  `user.enabled`, `user.removed`, with who did it.
+  `user.enabled`, `user.removed`, `user.renamed`, `user.password_reset_requested`,
+  `user.reauth_failed`, with who did it.
+
+Later options, not built yet: a second administrator approving every new
+administrator (with the approvals work in module 11), and a waiting period
+before a new administrator's rights take effect.
+
+## My account (click your name in the top bar)
+
+Anyone signed in can:
+
+- **Change their name.** It's shown on incidents and in the people list. The
+  welcome page asks for it when someone accepts an invitation (pre-filled if
+  the administrator typed one).
+- **Change their password.** They type the current one first.
+- **Sign out everywhere.** This ends every session on every device,
+  including the current one.
+
+Their email and role are shown but only an administrator can change the role.
+
+## Forgot password
+
+"Forgot password?" on the sign-in page asks for an email and sends a "choose a
+new password" link that opens the same /welcome page.
+
+- The reply is the same whether or not the address has an account, so it
+  can't be used to find out who has one.
+- Nothing is sent to a switched-off account.
+- At most one email per address every 10 minutes and 5 a day. Past that,
+  the reply is still the same, but nothing more is sent.
+- The email uses Supabase's **Reset password** template (Authentication →
+  Emails → Templates). Word it like the invitation, e.g. subject
+  `Choose a new AegisFlow password`, and keep `{{ .ConfirmationURL }}`.
+
+## Notification email (optional)
+
+Supabase only sends sign-in emails. For the "administrator rights changed"
+notices, the backend sends its own email through SMTP. Add these to
+`backend/.env`; the same Gmail account and App password as in Supabase work:
+
+```
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_USER=you@gmail.com
+SMTP_PASSWORD=<the 16-character App password>
+SMTP_FROM=AegisFlow <you@gmail.com>
+```
+
+Restart the backend after changing `.env`. Without `SMTP_HOST`, nothing is
+emailed: the changes are still on the Admin page and the audit trail.
 
 ## Setup (once per Supabase project)
 
@@ -130,8 +190,15 @@ POST   /admin/users/{id}/invite         {"delivery", "redirect_to"}: a fresh inv
 POST   /admin/users/{id}/disable        switch off
 POST   /admin/users/{id}/enable         switch back on
 DELETE /admin/users/{id}                remove an invitation nobody accepted
-PUT    /admin/users/{id}/role           {"role"}
+PUT    /admin/users/{id}/role           {"role", "password"?}: password needed when admin rights change
+GET    /admin/admin-changes             who gained or lost administrator rights in the last 30 days
+GET    /auth/me                         (anyone) me, with my name
+PUT    /auth/me                         (anyone) {"display_name"}: change my name
+POST   /auth/forgot-password            (no sign-in) {"email", "redirect_to"}: same reply whoever it is
 ```
+
+Inviting an administrator (`POST /admin/users` with `"role": "admin"`) also
+needs `"password"`.
 
 `redirect_to` must be an `http(s)` address ending in `/welcome`. The invite
 response has `delivered_by` (`"email"` or `"link"`), `link` (only for a link,

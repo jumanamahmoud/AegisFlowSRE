@@ -2,6 +2,7 @@
 // person's access token; the backend checks it and the person's role.
 
 import type {
+  AdminChange,
   AlertRecord,
   IntakeCounts,
   AlertOverride,
@@ -23,6 +24,7 @@ import type {
   MaintenanceWindow,
   MaintenanceWindowInput,
   ManualAlertInput,
+  MapChanges,
   Me,
   Person,
   ProfileCheck,
@@ -252,6 +254,31 @@ export class ApiClient {
     return this.request<UserAccount[]>("/admin/users");
   }
 
+  /** Change your own name. */
+  updateMe(displayName: string) {
+    return this.request<Me>("/auth/me", {
+      method: "PUT",
+      body: JSON.stringify({ display_name: displayName }),
+    });
+  }
+
+  /** Email a "choose a new password" link. The reply never says whether the address has an account. */
+  forgotPassword(email: string, redirectTo: string) {
+    return this.request<{ detail: string }>(
+      "/auth/forgot-password",
+      {
+        method: "POST",
+        body: JSON.stringify({ email: email.trim(), redirect_to: redirectTo }),
+      },
+      false,
+    );
+  }
+
+  /** Who gained or lost administrator rights in the last 30 days. */
+  adminChanges() {
+    return this.request<AdminChange[]>("/admin/admin-changes");
+  }
+
   /** The signed-in person has chosen their password from an invitation (FR-55). */
   acceptInvitation() {
     return this.request<void>("/auth/welcome", { method: "POST" });
@@ -284,11 +311,15 @@ export class ApiClient {
     return this.request<void>(`/admin/users/${encodeURIComponent(userId)}`, { method: "DELETE" });
   }
 
-  changeRole(userId: string, role: Role) {
-    return this.request<UserAccount>(`/admin/users/${encodeURIComponent(userId)}/role`, {
-      method: "PUT",
-      body: JSON.stringify({ role }),
-    });
+  /** ``password`` (your own) is needed when the change gives or takes away administrator rights. */
+  changeRole(userId: string, role: Role, password?: string) {
+    return this.request<UserAccount>(
+      `/admin/users/${encodeURIComponent(userId)}/role`,
+      {
+        method: "PUT",
+        body: JSON.stringify(password ? { role, password } : { role }),
+      },
+    );
   }
 
   listApiKeys() {
@@ -336,6 +367,51 @@ export class ApiClient {
 
   getProfile(id: string) {
     return this.request<ProfileDetail>(`/triage/profiles/${encodeURIComponent(id)}`);
+  }
+
+  /** What loading this profile into the service map would change. */
+  profileMapChanges(id: string) {
+    return this.request<MapChanges>(
+      `/triage/profiles/${encodeURIComponent(id)}/map-changes`,
+    );
+  }
+
+  /** Upload an older profile again: it becomes the newest and is loaded into the service map. */
+  uploadProfileAgain(id: string) {
+    return this.request<ProfileUploadResult>(
+      `/triage/profiles/${encodeURIComponent(id)}/upload-again`,
+      {
+        method: "POST",
+      },
+    );
+  }
+
+  /** Set or clear a profile's short label. */
+  setProfileLabel(id: string, label: string | null) {
+    return this.request<ProfileRow>(`/triage/profiles/${encodeURIComponent(id)}/label`, {
+      method: "PUT",
+      body: JSON.stringify({ label }),
+    });
+  }
+
+  archiveProfile(id: string) {
+    return this.request<ProfileRow>(
+      `/triage/profiles/${encodeURIComponent(id)}/archive`,
+      { method: "POST" },
+    );
+  }
+
+  restoreProfile(id: string) {
+    return this.request<ProfileRow>(
+      `/triage/profiles/${encodeURIComponent(id)}/restore`,
+      { method: "POST" },
+    );
+  }
+
+  deleteProfile(id: string) {
+    return this.request<void>(`/triage/profiles/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
   }
 
   /** The alerts a calibration tied to this profile would test on. */

@@ -1,11 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useRef, useState } from "react";
 
 import { AdminOnly } from "@/components/admin-only";
 import { ProfileFormat } from "@/components/profile-format";
+import { ProfileList } from "@/components/profile-list";
 import {
   type CheckedProfile,
   type ProfileProblem,
@@ -45,12 +45,8 @@ export default function ProfilesPage() {
 
 function Profiles() {
   const { api } = useAuth();
-  const router = useRouter();
-  const params = useSearchParams();
   const profiles = useQuery("profiles", () => api.listProfiles());
   const sets = useQuery("question-sets", () => api.listQuestionSets());
-  // The profile steps 2 and 3 use: the one chosen (?profile=), else the newest.
-  const chosenId = params.get("profile");
   const [drafted, setDrafted] = useState<DraftResult | null>(null);
   const [profileFile, setProfileFile] = useState<File | null>(null);
   const [notesFile, setNotesFile] = useState<File | null>(null);
@@ -94,7 +90,8 @@ function Profiles() {
   }
 
   const list = profiles.data ?? [];
-  const selected: ProfileRow | null = list.find((p) => p.id === chosenId) ?? list[0] ?? null;
+  // The current profile: the one in the service map (else the newest). Older ones are for review.
+  const selected: ProfileRow | null = list.find((p) => p.current) ?? list.find((p) => !p.archived_at) ?? null;
   const activeVersion = sets.data?.active_version ?? 0;
   const versions = versionsFor(sets.data?.versions, selected?.id ?? null);
   const live = versions.some((v) => v.active);
@@ -103,11 +100,9 @@ function Profiles() {
   const step2: StepState = !selected ? "locked" : versions.length ? "done" : "current";
   const step3: StepState = !versions.length ? "locked" : live ? "done" : "current";
 
-  function choose(id: string) {
+  async function refreshAll() {
     setDrafted(null);
-    router.replace(`/triage/profiles?profile=${encodeURIComponent(id)}`, {
-      scroll: false,
-    });
+    await Promise.all([profiles.refresh(), sets.refresh()]);
   }
 
   return (
@@ -134,17 +129,24 @@ function Profiles() {
               </p>
               <p>
                 It is used three ways: the AI reads it to draft questions (step 2), test alerts are made from it to
-                check a draft (step 3), and, if you choose, it replaces the service map that gives triage its facts
-                about each service.
+                check a draft (step 3), and it replaces the service map that gives triage its facts about each
+                service. The newest upload is the current profile; older ones are kept for review.
               </p>
             </>
           }
         >
           {selected ? (
-            <Alert tone="success" title={`Current system: ${selected.summary?.system ?? "Unreadable profile"}`}>
-              The profile steps 2 and 3 below work with. {selected.filename} · uploaded{" "}
+            <Alert
+              tone="success"
+              title={`Current system: ${selected.summary?.system ?? "Unreadable profile"}${selected.label ? ` “${selected.label}”` : ""}`}
+            >
+              The current profile: steps 2 and 3 work with it
+              {selected.in_service_map ? " and the service map was loaded from it" : ""}. {selected.filename} · uploaded{" "}
               {formatDateTime(selected.uploaded_at)} by {selected.uploaded_by} ·{" "}
-              <Link href={`/triage/profiles/${selected.id}`} className="underline underline-offset-4">
+              <Link
+                href={`/triage/profiles/${selected.id}`}
+                className="underline underline-offset-4"
+              >
                 Open profile and its test alerts
               </Link>
             </Alert>
@@ -220,7 +222,7 @@ function Profiles() {
                 setSaved(result);
                 setChecked(null);
                 void profiles.refresh();
-                choose(result.id);
+                void refreshAll();
               }}
               onFailed={() => void profiles.refresh()}
               onBusy={setSaving}
@@ -242,51 +244,8 @@ function Profiles() {
             />
           ) : null}
 
-          {list.length > 1 || (list.length === 1 && !selected) ? (
-            <Card>
-              <CardHeader
-                title="Profiles you uploaded before"
-                description="Newest first. Choose which one steps 2 and 3 use"
-              />
-              <CardBody>
-                <ul className="divide-y text-sm">
-                  {list.map((p) => (
-                    <li key={p.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2">
-                      <span className="font-medium">
-                        {p.summary?.system ?? "Unreadable profile"}
-                        <span className="ml-2 font-normal text-muted-foreground">
-                          {p.filename}
-                          {p.summary ? ` · ${plural(p.summary.services, "service", "services")}` : ""}
-                          {p.summary?.notes_chars ? " · with notes" : ""}
-                        </span>
-                      </span>
-                      <span className="flex items-baseline gap-3 text-xs text-muted-foreground">
-                        {formatDateTime(p.uploaded_at)} · {p.uploaded_by}
-                        <Link
-                          href={`/triage/profiles/${p.id}`}
-                          aria-label={`Open ${p.summary?.system ?? "profile"} from ${formatDateTime(p.uploaded_at)}`}
-                          className="text-foreground underline underline-offset-4"
-                        >
-                          Open
-                        </Link>
-                        {p.id === selected?.id ? (
-                          <span className="font-medium text-foreground">In use below</span>
-                        ) : (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            aria-label={`Use ${p.summary?.system ?? "profile"} from ${formatDateTime(p.uploaded_at)}`}
-                            onClick={() => choose(p.id)}
-                          >
-                            Use
-                          </Button>
-                        )}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              </CardBody>
-            </Card>
+          {list.length ? (
+            <ProfileList profiles={list} onChanged={refreshAll} />
           ) : null}
           {profiles.error ? <p className="text-sm text-destructive">{profiles.error}</p> : null}
 

@@ -96,6 +96,10 @@ class AuditEventType(str, Enum):
     USER_DISABLED = "user.disabled"
     USER_ENABLED = "user.enabled"
     USER_REMOVED = "user.removed"
+    # Accounts: own name, forgotten passwords, password re-checks for admin changes
+    USER_RENAMED = "user.renamed"
+    USER_PASSWORD_RESET_REQUESTED = "user.password_reset_requested"
+    USER_REAUTH_FAILED = "user.reauth_failed"
     # Week 3 — alert intake
     ALERT_RECEIVED = "alert.received"
     ALERT_DEDUPLICATED = "alert.deduplicated"
@@ -122,6 +126,10 @@ class AuditEventType(str, Enum):
     # Tailored triage questions (docs/tailored-triage-design.md)
     TRIAGE_PROFILE_UPLOADED = "triage.profile_uploaded"
     TRIAGE_PROFILE_IMPORTED = "triage.profile_imported"
+    TRIAGE_PROFILE_LABELED = "triage.profile_labeled"
+    TRIAGE_PROFILE_ARCHIVED = "triage.profile_archived"
+    TRIAGE_PROFILE_RESTORED = "triage.profile_restored"
+    TRIAGE_PROFILE_DELETED = "triage.profile_deleted"
     QUESTION_SET_DRAFTED = "triage.question_set_drafted"
     QUESTION_SET_EDITED = "triage.question_set_edited"
     QUESTION_SET_CALIBRATED = "triage.question_set_calibrated"

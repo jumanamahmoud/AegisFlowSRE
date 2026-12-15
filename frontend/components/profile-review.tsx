@@ -1,7 +1,8 @@
 "use client";
 
-// Step 2 of uploading or editing a profile: show what was parsed, then save it
-// and optionally import its services into the service map.
+// Step 2 of uploading or editing a profile: show what was parsed and what it
+// would change in the service map, then save it. Every upload becomes the
+// current profile and is loaded into the map.
 
 import { useState } from "react";
 
@@ -9,16 +10,16 @@ import { TierBadge } from "@/components/service-facts";
 import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
-import { Alert } from "@/components/ui/field";
+import { Alert, Field, Input } from "@/components/ui/field";
 import { ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import type {
   ImportReport,
+  MapChanges,
   ProfileCheck,
   ProfileContent,
   ProfileInput,
   ProfileUploadResult,
-  Service,
 } from "@/lib/types";
 
 /** The exact text that was checked, and what the backend found in it. */
@@ -55,42 +56,23 @@ export function ProfileReview({
   onBusy: (busy: boolean) => void;
 }) {
   const { api } = useAuth();
-  const [importServices, setImportServices] = useState(false);
-  // The services the map has now, read when the user asks to import; null when not asking.
-  const [current, setCurrent] = useState<Service[] | null>(null);
+  const [confirming, setConfirming] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [label, setLabel] = useState("");
+  const changes = checked.result.map_changes ?? null;
 
-  const listed = new Set(checked.result.content.services.map((s) => s.id));
-  const removed = (current ?? []).filter((s) => !listed.has(s.id));
-
-  /** Importing replaces the map, so ask first if there is anything in it. */
-  async function start() {
-    if (!importServices) return save();
-    setSaving(true);
-    onBusy(true);
-    onProblem(null);
-    let services: Service[];
-    try {
-      services = await api.listServices();
-    } catch (err) {
-      setSaving(false);
-      onBusy(false);
-      onProblem(toProblem("Couldn't read the service map, so nothing was uploaded", err));
-      return;
-    }
-    if (!services.length) return save();
-    setSaving(false);
-    onBusy(false);
-    setCurrent(services);
-  }
-
+  // Every upload becomes the current profile and is loaded into the service map.
   async function save() {
-    setCurrent(null);
+    setConfirming(false);
     setSaving(true);
     onBusy(true);
     onProblem(null);
     try {
-      const result = await api.uploadProfile({ ...checked.input, import_services: importServices });
+      const result = await api.uploadProfile({
+        ...checked.input,
+        import_services: true,
+        ...(label.trim() ? { label: label.trim() } : {}),
+      });
       setSaving(false);
       onBusy(false);
       onUploaded(result);
@@ -108,60 +90,118 @@ export function ProfileReview({
       <CardBody className="space-y-4">
         <Warnings items={checked.result.warnings} />
         <ParsedProfile content={checked.result.content} />
-        <label className="flex items-start gap-2 text-sm">
-          <input
-            type="checkbox"
-            className="mt-0.5 size-4"
-            checked={importServices}
-            disabled={saving}
-            onChange={(e) => setImportServices(e.target.checked)}
-          />
-          <span>
-            Replace the service map with these services
-            <span className="block text-xs text-muted-foreground">
-              Services, dependencies and facts that aren&apos;t in the profile are removed from the map.
-            </span>
-          </span>
-        </label>
+        <div className="space-y-2 rounded-md border p-3 text-sm">
+          <p className="font-medium">
+            Uploading makes this the current profile and loads it into the
+            service map
+          </p>
+          {changes ? (
+            <MapChangeList changes={changes} />
+          ) : (
+            <p className="text-muted-foreground">
+              The service map can&apos;t be read right now, so the changes
+              can&apos;t be shown.
+            </p>
+          )}
+        </div>
+        <div className="max-w-md">
+          <Field
+            label="Label (optional)"
+            htmlFor="profile-label"
+            hint="A few words to tell this upload apart from others of the same system, e.g. “Added fraud checks”"
+          >
+            <Input id="profile-label" maxLength={80} value={label} onChange={(e) => setLabel(e.target.value)} />
+          </Field>
+        </div>
         <div className="flex justify-end">
-          <Button size="lg" disabled={saving} onClick={() => void start()}>
-            {saving ? "Uploading…" : importServices ? "Upload and import" : "Upload profile"}
+          <Button
+            size="lg"
+            disabled={saving}
+            onClick={() => setConfirming(true)}
+          >
+            {saving ? "Uploading…" : "Upload and load into the map"}
           </Button>
         </div>
       </CardBody>
       <ConfirmDialog
-        open={current !== null}
-        title="Replace the service map?"
-        confirmLabel="Replace"
-        destructive
+        open={confirming}
+        title="Upload and load it into the service map?"
+        confirmLabel="Upload"
+        destructive={
+          !!changes && (changes.retired.length > 0 || changes.links_removed > 0)
+        }
         onConfirm={() => void save()}
-        onCancel={() => setCurrent(null)}
+        onCancel={() => setConfirming(false)}
       >
         <p>
-          The service map in Neo4j already has {plural(current?.length ?? 0, "service", "services")}. This profile
-          replaces them, their facts and their dependencies. Triage uses the new map straight away.
+          It becomes the current profile: triage setup works with it, and triage
+          uses its services and facts straight away. Earlier profiles stay for
+          review.
         </p>
-        {removed.length ? (
-          <>
-            <p className="mt-2 font-medium text-foreground">
-              {plural(removed.length, "service is", "services are")} not in this profile and will be removed:
-            </p>
-            <ul className="mt-1 max-h-40 list-disc overflow-y-auto pl-5 font-mono text-xs" tabIndex={0}>
-              {removed.map((s) => (
-                <li key={s.id} className="break-all">
-                  {s.id}
-                </li>
-              ))}
-            </ul>
-          </>
-        ) : null}
-        <p className="mt-2">Removed services are retired, so past incidents keep their history.</p>
+        {changes ? <MapChangeList changes={changes} className="mt-2" /> : null}
+        <p className="mt-2">
+          Removed services are retired, so past incidents keep their history.
+        </p>
       </ConfirmDialog>
     </Card>
   );
 }
 
-export function ProfileSaved({ result, next }: { result: ProfileUploadResult; next?: React.ReactNode }) {
+/** What loading a profile would change in the service map, in words. */
+export function MapChangeList({
+  changes,
+  className,
+}: {
+  changes: MapChanges;
+  className?: string;
+}) {
+  const rows: [string, string[]][] = [
+    ["added", changes.added],
+    ["brought back (retired before)", changes.restored],
+    ["updated", changes.updated],
+    ["retired (not in this profile)", changes.retired],
+  ];
+  const shown = rows.filter(([, ids]) => ids.length);
+  const links = [
+    changes.links_added
+      ? `${plural(changes.links_added, "dependency link", "dependency links")} added`
+      : null,
+    changes.links_removed
+      ? `${plural(changes.links_removed, "dependency link", "dependency links")} closed`
+      : null,
+  ].filter(Boolean);
+  if (!shown.length && !links.length) {
+    return (
+      <p className={className}>
+        The service map already matches it: nothing changes.
+      </p>
+    );
+  }
+  return (
+    <ul
+      className={`list-disc space-y-0.5 pl-5 ${className ?? ""}`}
+      aria-label="Service map changes"
+    >
+      {shown.map(([what, ids]) => (
+        <li key={what}>
+          {plural(ids.length, "service", "services")} {what}:{" "}
+          <span className="font-mono text-xs break-all">{ids.join(", ")}</span>
+        </li>
+      ))}
+      {links.map((l) => (
+        <li key={l}>{l}</li>
+      ))}
+    </ul>
+  );
+}
+
+export function ProfileSaved({
+  result,
+  next,
+}: {
+  result: ProfileUploadResult;
+  next?: React.ReactNode;
+}) {
   return (
     <Alert tone="success" title="Profile uploaded">
       {result.import ? <ImportSummary report={result.import} /> : "The service map was not changed."}

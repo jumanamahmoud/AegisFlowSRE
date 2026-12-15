@@ -86,6 +86,7 @@ beforeEach(() => {
       { user_id: "u2", email: "vic@example.com", role: "viewer", updated_at: "2026-12-01T09:00:00", updated_by: "ana@example.com" },
     ]),
     changeRole: vi.fn(async () => ({})),
+    adminChanges: vi.fn(async () => []),
     inviteUser: vi.fn(async () => ({
       user: { user_id: "u9", email: "new@example.com", role: "responder", status: "invited", display_name: "Nia New" },
       delivered_by: "email",
@@ -260,11 +261,38 @@ describe("Adding people (FR-55)", () => {
     const form = screen.getByRole("form", { name: "Add a person" });
     await userEvent.type(within(form).getByLabelText("Email"), "new@example.com");
     await userEvent.selectOptions(within(form).getByLabelText("Role"), "admin");
-    await userEvent.click(within(form).getByRole("button", { name: "Add and invite" }));
-    expect(await screen.findByText("Invitation link for new@example.com")).toBeInTheDocument();
-    expect(screen.getByText(/Email address not authorized/)).toBeInTheDocument();
-    expect(screen.getByText("https://x.supabase.co/auth/v1/verify?token=secret&type=invite")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "I've passed it on" }));
+    await userEvent.click(
+      within(form).getByRole("button", { name: "Add and invite" }),
+    );
+    expect(
+      within(form).getByText("Type your password to invite an administrator."),
+    ).toBeInTheDocument();
+    expect(auth.api.inviteUser).not.toHaveBeenCalled();
+    await userEvent.type(
+      within(form).getByLabelText("Your password"),
+      "my-password",
+    );
+    await userEvent.click(
+      within(form).getByRole("button", { name: "Add and invite" }),
+    );
+    expect(auth.api.inviteUser.mock.calls[0][0]).toMatchObject({
+      role: "admin",
+      password: "my-password",
+    });
+    expect(
+      await screen.findByText("Invitation link for new@example.com"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Email address not authorized/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "https://x.supabase.co/auth/v1/verify?token=secret&type=invite",
+      ),
+    ).toBeInTheDocument();
+    await userEvent.click(
+      screen.getByRole("button", { name: "I've passed it on" }),
+    );
     expect(screen.queryByText(/token=secret/)).toBeNull();
   });
 
@@ -336,15 +364,141 @@ describe("Admin page", () => {
     const other = screen.getByRole("combobox", { name: "Role for vic@example.com" });
     expect(other).toHaveValue("viewer");
     await userEvent.selectOptions(other, "responder");
-    await waitFor(() => expect(auth.api.changeRole).toHaveBeenCalledWith("u2", "responder"));
+    // nothing changes until it's confirmed
+    const dialog = await screen.findByRole("alertdialog", {
+      name: "Change vic@example.com's role to Responder?",
+    });
+    expect(auth.api.changeRole).not.toHaveBeenCalled();
+    expect(within(dialog).queryByLabelText("Your password")).toBeNull(); // not about administrator rights
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Change role" }),
+    );
+    await waitFor(() =>
+      expect(auth.api.changeRole).toHaveBeenCalledWith(
+        "u2",
+        "responder",
+        undefined,
+      ),
+    );
     await waitFor(() => expect(auth.api.listUsers).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("cancelling a role change changes nothing", async () => {
+    auth.state.me = admin;
+    render(<AdminPage />);
+    await userEvent.selectOptions(
+      await screen.findByRole("combobox", { name: "Role for vic@example.com" }),
+      "responder",
+    );
+    await userEvent.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Cancel",
+      }),
+    );
+    expect(auth.api.changeRole).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole("combobox", { name: "Role for vic@example.com" }),
+    ).toHaveValue("viewer");
+  });
+
+  it("making someone an administrator needs their email typed and your password", async () => {
+    auth.state.me = admin;
+    render(<AdminPage />);
+    await userEvent.selectOptions(
+      await screen.findByRole("combobox", { name: "Role for vic@example.com" }),
+      "admin",
+    );
+    const dialog = await screen.findByRole("alertdialog", {
+      name: "Make vic@example.com an administrator?",
+    });
+    const confirm = within(dialog).getByRole("button", {
+      name: "Make administrator",
+    });
+    expect(confirm).toBeDisabled();
+    await userEvent.type(
+      within(dialog).getByLabelText("Type their email to confirm"),
+      "VIC@example.com",
+    );
+    expect(confirm).toBeDisabled(); // still needs the password
+    await userEvent.type(
+      within(dialog).getByLabelText("Your password"),
+      "my-password",
+    );
+    expect(confirm).toBeEnabled();
+    await userEvent.click(confirm);
+    await waitFor(() =>
+      expect(auth.api.changeRole).toHaveBeenCalledWith(
+        "u2",
+        "admin",
+        "my-password",
+      ),
+    );
+  });
+
+  it("keeps the dialog open when the password is wrong", async () => {
+    auth.state.me = admin;
+    auth.api.changeRole.mockRejectedValue(
+      new ApiError(403, "That password isn't right."),
+    );
+    render(<AdminPage />);
+    await userEvent.selectOptions(
+      await screen.findByRole("combobox", { name: "Role for vic@example.com" }),
+      "admin",
+    );
+    const dialog = await screen.findByRole("alertdialog");
+    await userEvent.type(
+      within(dialog).getByLabelText("Type their email to confirm"),
+      "vic@example.com",
+    );
+    await userEvent.type(
+      within(dialog).getByLabelText("Your password"),
+      "wrong",
+    );
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Make administrator" }),
+    );
+    expect(
+      await within(dialog).findByText("That password isn't right."),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByLabelText("Your password")).toHaveValue("");
+  });
+
+  it("lists recent administrator changes", async () => {
+    auth.state.me = admin;
+    auth.api.adminChanges.mockResolvedValue([
+      {
+        occurred_at: "2026-12-14T09:00:00",
+        event_type: "user.role_changed",
+        actor: "ana@example.com",
+        user_id: "u2",
+        email: "vic@example.com",
+        from: "viewer",
+        to: "admin",
+      },
+    ]);
+    render(<AdminPage />);
+    const list = await screen.findByRole("list", {
+      name: "Administrator changes",
+    });
+    expect(within(list).getByText("vic@example.com")).toBeInTheDocument();
+    expect(within(list).getByText(/made an administrator/)).toBeInTheDocument();
+    expect(within(list).getByText(/by ana@example.com/)).toBeInTheDocument();
   });
 
   it("shows a refused role change", async () => {
     auth.state.me = admin;
     auth.api.changeRole.mockRejectedValue(new ApiError(404, "User not found"));
     render(<AdminPage />);
-    await userEvent.selectOptions(await screen.findByRole("combobox", { name: "Role for vic@example.com" }), "admin");
+    await userEvent.selectOptions(
+      await screen.findByRole("combobox", { name: "Role for vic@example.com" }),
+      "responder",
+    );
+    await userEvent.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Change role",
+      }),
+    );
     expect(await screen.findByText("User not found")).toBeInTheDocument();
   });
 

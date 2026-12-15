@@ -21,6 +21,46 @@ from engine.system_profile import SystemProfile
 logger = logging.getLogger(__name__)
 
 
+def _wanted_facts(svc) -> dict:
+    """The facts the map should hold for a profile service. A fact the
+    profile leaves out is cleared: None removes it from the node."""
+    return {
+        "name": svc.name or svc.id,
+        "tier": svc.tier,
+        "purpose": svc.purpose,
+        "known_failure_modes": list(svc.known_failure_modes),
+    }
+
+
+def preview_import(graph, profile: SystemProfile) -> dict:
+    """What ``import_profile`` would change, without changing anything:
+    service ids to be added, restored (retired, coming back), updated
+    (facts differ), left unchanged and retired, and how many dependency
+    links would be added or closed."""
+    preview = {"added": [], "restored": [], "updated": [], "unchanged": [], "retired": [],
+               "links_added": 0, "links_removed": 0}
+    listed = {svc.id for svc in profile.services}
+    for svc in profile.services:
+        existing = graph.get_service(svc.id)
+        if existing is None:
+            preview["added"].append(svc.id)
+            preview["links_added"] += len(svc.depends_on)
+            continue
+        wanted = _wanted_facts(svc)
+        if existing.get("retired_at"):
+            preview["restored"].append(svc.id)
+        elif any(existing.get(k) != v for k, v in wanted.items()):
+            preview["updated"].append(svc.id)
+        else:
+            preview["unchanged"].append(svc.id)
+        have = {(link["kind"], link["id"]) for link in graph.get_dependencies(svc.id)}
+        want = {(d.kind, d.target) for d in svc.depends_on}
+        preview["links_added"] += len(want - have)
+        preview["links_removed"] += len(have - want)
+    preview["retired"] = sorted(s["id"] for s in graph.list_services() if s["id"] not in listed)
+    return preview
+
+
 def import_profile(graph, profile: SystemProfile) -> dict:
     """Make the service map match ``profile``: create, restore or update its
     services, set their dependencies, then close every other link and retire
@@ -47,13 +87,7 @@ def import_profile(graph, profile: SystemProfile) -> dict:
     for svc in profile.services:
         try:
             existing = graph.get_service(svc.id)
-            # A fact the profile leaves out is cleared: None removes it from the node.
-            wanted = {
-                "name": svc.name or svc.id,
-                "tier": svc.tier,
-                "purpose": svc.purpose,
-                "known_failure_modes": list(svc.known_failure_modes),
-            }
+            wanted = _wanted_facts(svc)
             outcome = "unchanged"
             if existing is None:
                 existing = graph.create_service(svc.id, wanted["name"], "service", svc.tier)

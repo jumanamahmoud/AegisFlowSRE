@@ -9,8 +9,13 @@ import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { Alert } from "@/components/ui/field";
 import { hasRole, useAuth, useMe } from "@/lib/auth";
 import { formatDateTime } from "@/lib/format";
-import { calibrationRunning, calibrationText, originText, versionLabel } from "@/lib/questions";
-import type { TriagePolicy } from "@/lib/types";
+import {
+  calibrationRunning,
+  calibrationText,
+  originText,
+  versionLabel,
+} from "@/lib/questions";
+import type { QuestionSetList, TriagePolicy } from "@/lib/types";
 import { useQuery } from "@/lib/use-query";
 
 export default function QuestionSetsPage() {
@@ -66,6 +71,7 @@ export default function QuestionSetsPage() {
         )
       ) : (
         <>
+          <OlderProfileWarning data={data} admin={admin} />
           <Policy policy={data.policy} activeVersion={data.active_version} />
           <Card>
             <CardHeader title="Versions" description="Newest first" />
@@ -111,5 +117,46 @@ function Policy({ policy, activeVersion }: { policy: TriagePolicy; activeVersion
       severity {policy.severity_threshold} or higher, or an escalation score of{" "}
       <strong className="font-medium text-foreground">{policy.escalation_threshold}</strong> or higher.
     </p>
+  );
+}
+
+/** The live questions were made from a profile that's no longer the one in the service map. */
+function OlderProfileWarning({
+  data,
+  admin,
+}: {
+  data: QuestionSetList;
+  admin: boolean;
+}) {
+  const live = data.versions.find((v) => v.active);
+  if (
+    !live?.profile_id ||
+    !data.current_profile_id ||
+    live.profile_id === data.current_profile_id
+  )
+    return null;
+  return (
+    <Alert tone="warning" title="The live questions come from an older profile">
+      {versionLabel(live.version)} was made from{" "}
+      {live.profile_name
+        ? `an older ${live.profile_name} profile${live.profile_label ? ` (“${live.profile_label}”)` : ""}`
+        : "an older profile"}
+      , but the service map now holds the current one. Triage uses the
+      map&apos;s services and facts, so ratings may differ from what its
+      calibration showed.
+      {admin ? (
+        <>
+          {" "}
+          Draft and activate a version from the current profile in{" "}
+          <Link
+            href="/triage/profiles"
+            className="underline underline-offset-4"
+          >
+            Triage setup
+          </Link>
+          , or upload the older profile again.
+        </>
+      ) : null}
+    </Alert>
   );
 }

@@ -115,8 +115,12 @@ they taught you. See [`backend/samples/profiles/shopfast-notes.md`](../backend/s
 Sign in and use your access token: `Authorization: Bearer <token>` (see
 `scripts/get_token.py`).
 
-1. **Upload the profile.** Optionally import its services into the service
-   map (FR-30). The import **replaces** the service map: services and
+1. **Upload the profile.** The dashboard always imports its services into
+   the service map (FR-30), so the newest upload is the **current profile**;
+   the API still takes `import_services: false` for scripts. Check first with
+   `POST /triage/profiles/validate`: its `map_changes` lists the services that
+   would be added, brought back, updated and retired, and how many dependency
+   links would be added or closed. The import **replaces** the service map: services and
    links that aren't in the profile are retired, and facts it leaves out are
    cleared. Nothing is deleted from Neo4j, so the map as it was during a past
    incident can still be read back.
@@ -1203,8 +1207,8 @@ has no analyses yet.
 
 | Page | Who | What |
 |---|---|---|
-| Triage setup → System profile | admins | three steps, each with its own explanation, each unlocked by the one before: 1. upload a profile (or pick one uploaded before); 2. draft questions from it, **Draft with AI** (scope `"rubric"`: the AI rewrites the category question, the severity levels are the standard rubric) or **Write it yourself** (the editor, tied to that profile); 3. the drafts made from it, to edit, calibrate, approve and activate. The banner names the **Current system**, the profile steps 2 and 3 use |
-| A profile's page | admins | its drafts and both ways to make another, the test alerts made from it grouped by source with the reason for each label and what was left out, and its editor |
+| Triage setup → System profile | admins | three steps, each with its own explanation, each unlocked by the one before: 1. upload a profile (it becomes the current one and is loaded into the service map, after a preview of what changes there); 2. draft questions from it, **Draft with AI** (scope `"rubric"`: the AI rewrites the category question, the severity levels are the standard rubric) or **Write it yourself** (the editor, tied to that profile); 3. the drafts made from it, to edit, calibrate, approve and activate. The banner names the **Current system**, the profile steps 2 and 3 use. To go back to an older profile, **Upload this again** |
+| A profile's page | admins | its drafts and, for the current profile, both ways to make another (older ones are marked "Kept for review"), the test alerts made from it grouped by source with the reason for each label and what was left out, and its editor |
 | Triage setup → Questions | everyone reads, admins change | versions (each says how it was made: AI draft or by hand, and from which profile), each question's origin on a version's page (written by the AI, written by the AI and edited by hand, by hand, standard severity rubric, or unchanged), differences from the active or built-in wording, manual editor, calibration steps as they run, gate results with every alert tested, **Edit wording** on a draft or approved version (before or after calibration; a calibrated or approved one then has to be calibrated again), **Edit a copy** on a live or past one, a final review (editor, approve, activate) when the gate passes, and an alert-by-alert explanation with next steps when it fails; roll back to version 0 |
 | Services | everyone reads, admins change | tier, purpose, known failure modes and dependencies |
 
@@ -1213,6 +1217,76 @@ service's facts. The versions page shows the escalation threshold the backend
 is really using. `POST /triage/profiles/validate` is the dry run behind the
 profile check; `PATCH /services/{id}` also takes `purpose` and
 `known_failure_modes`.
+
+### One current profile
+
+Different profiles of the same system can list different services, facts and
+dependencies, but there is one service map. So one profile is **current**:
+the one the map was last loaded from (or, if it never was, the newest one not
+archived). Triage's live service facts come from the map, so they always
+match the current profile.
+
+- Every upload from the dashboard loads the map, after showing what changes
+  there.
+- Only the current profile makes new question versions (`409` for others).
+  Older profiles stay for review: their drafts, test alerts and calibration
+  history.
+- To go back to an older profile, **Upload this again** (in Your profiles)
+  saves it as the newest upload, with the same content and hash, and loads the
+  map from it after a preview. The audit event `triage.profile_uploaded`
+  carries `uploaded_again_from`.
+- Activating a version made from an older profile shows a warning, because its
+  calibration used that profile's facts and live triage will use the map's.
+  You can still go ahead. The Questions page also warns while the live
+  version comes from an older profile.
+
+API: `GET /triage/profiles/{id}/map-changes` (the preview),
+`POST /triage/profiles/{id}/upload-again`. `GET /triage/profiles` marks each
+profile's `current`; `GET /triage/question-sets` gives `current_profile_id`
+and a version's details give `profile_is_current`.
+
+### Telling uploads apart
+
+Uploads of the same system share its name, so each row in **Your profiles**
+also shows:
+
+- an optional **label** of up to 80 characters, given when uploading (e.g.
+  "Added fraud checks"). It can be added, changed or cleared on the profile's
+  page (`PUT /triage/profiles/{id}/label`, audited as
+  `triage.profile_labeled`). A copy made with **Upload this again** keeps it.
+  The label also appears next to the system name wherever a question version
+  says which profile it came from.
+- a **fingerprint**: the first 7 characters of the content hash. Uploads with
+  identical content share it, and each says "Same content as the … upload".
+- "Uploaded again from the … upload" for a copy (`copied_from`).
+- the **question versions** made from it ("Versions 1–4 made from it").
+
+Needs migration `20261215010000_profile_labels.sql` (adds `label` and
+`copied_from`). Until it's applied, uploading with a label, changing a label
+and **Upload this again** fail.
+
+### Archiving and deleting profiles
+
+The **Your profiles** list on Triage setup → System profile has, for each
+profile:
+
+- **Delete**, only when no question version was made from it and the service
+  map wasn't loaded from it. You type the system's name to confirm. It
+  can't be undone, but it is recorded on the audit trail
+  (`triage.profile_deleted`, with the file's hash). The service map and
+  question versions never change.
+- **Archive**, for an older profile question versions came from. Versions keep
+  pointing at it, so their calibration history still makes sense. It moves to
+  "Archived profiles", can't be used for new questions, and can be
+  **restored** at any time (`triage.profile_archived` / `_restored`).
+- The profile the service map was last loaded from is marked **Service map**
+  and **Current**. It can be neither deleted nor archived until another
+  profile is loaded.
+
+API: `POST /triage/profiles/{id}/archive`, `POST /triage/profiles/{id}/restore`,
+`DELETE /triage/profiles/{id}` (409 with the reason when it isn't allowed).
+`GET /triage/profiles` gives each profile's `used_by_versions`, `in_service_map`
+and `archived_at`. Needs migration `20261215000000_profile_archive.sql`.
 
 ## Not built yet
 

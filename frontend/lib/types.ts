@@ -6,6 +6,24 @@ export interface Me {
   user_id: string;
   email: string | null;
   role: Role;
+  /** The person's own name; null until they (or an admin) set one. */
+  display_name?: string | null;
+}
+
+/** Someone gaining or losing administrator rights (GET /admin/admin-changes). */
+export interface AdminChange {
+  occurred_at: string;
+  event_type:
+    | "user.role_changed"
+    | "user.invited"
+    | "user.disabled"
+    | "user.enabled"
+    | "user.removed";
+  actor: string;
+  user_id: string | null;
+  email: string | null;
+  from: Role | null;
+  to: Role | null;
 }
 
 export interface Health {
@@ -200,6 +218,19 @@ export interface ProfileInput {
   notes?: string;
   notes_filename?: string;
   import_services?: boolean;
+  /** Optional short label to tell uploads apart. */
+  label?: string;
+}
+
+/** What loading a profile into the service map would change (service ids). */
+export interface MapChanges {
+  added: string[];
+  restored: string[];
+  updated: string[];
+  unchanged: string[];
+  retired: string[];
+  links_added: number;
+  links_removed: number;
 }
 
 export interface ProfileCheck {
@@ -207,6 +238,8 @@ export interface ProfileCheck {
   summary: ProfileSummary;
   warnings: string[];
   content: ProfileContent;
+  /** Null when the service map couldn't be read. */
+  map_changes?: MapChanges | null;
 }
 
 export interface ProfileRow {
@@ -216,6 +249,19 @@ export interface ProfileRow {
   uploaded_by: string;
   uploaded_at: string;
   summary: ProfileSummary | null;
+  /** Archived profiles stay listed but can't be used for new questions. */
+  archived_at?: string | null;
+  archived_by?: string | null;
+  /** Short label to tell uploads of the same system apart. */
+  label?: string | null;
+  /** The upload it was copied from, when it was uploaded again. */
+  copied_from?: string | null;
+  /** Question versions made from it (it can't be deleted while there are any). Only in the list. */
+  used_by_versions?: number[];
+  /** The service map was last loaded from it (it can't be deleted or archived). Only in the list. */
+  in_service_map?: boolean;
+  /** The profile triage setup works with; older ones are for review. Only in the list. */
+  current?: boolean;
 }
 
 export interface ProfileDetail extends ProfileRow {
@@ -455,6 +501,8 @@ export interface QuestionSetSummary {
   profile_id: string | null;
   /** The profile's system name, when the version is tied to one. */
   profile_name?: string | null;
+  /** The profile's label, when it has one. */
+  profile_label?: string | null;
   based_on_version: number | null;
   drafted_by_model: string | null;
   created_by: string | null;
@@ -473,6 +521,8 @@ export interface QuestionSetList {
   active_version: number;
   versions: QuestionSetSummary[];
   policy: TriagePolicy;
+  /** The current system profile (the one in the service map), if any. */
+  current_profile_id?: string | null;
 }
 
 /** Where one question's wording came from, compared with the version it was based on. */
@@ -502,6 +552,8 @@ export interface QuestionSetDetail extends QuestionSetSummary {
   calibration_details?: CalibrationDetails | null;
   /** Earlier calibration runs, newest first. */
   calibration_history?: CalibrationRun[];
+  /** False when it was made from a profile older than the current one; null when not tied to a profile. */
+  profile_is_current?: boolean | null;
 }
 
 export interface QuestionSetInput {
@@ -635,6 +687,8 @@ export interface InviteInput {
   role: Role;
   display_name?: string;
   delivery: InviteDelivery;
+  /** Your own password: needed to invite an administrator. */
+  password?: string;
 }
 
 export interface InviteResult {

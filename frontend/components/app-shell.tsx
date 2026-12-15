@@ -81,11 +81,26 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <div className="ml-auto flex shrink-0 items-center gap-2 sm:gap-3">
             <IncidentSummary />
             <HealthIndicator />
-            <div className="hidden text-right text-xs leading-tight lg:block">
-              <div className="font-medium">{me.email ?? "Signed in"}</div>
-              <div className="text-muted-foreground capitalize">{me.role}</div>
-            </div>
-            <Button variant="ghost" size="sm" onClick={() => void signOut()} aria-label="Sign out">
+            <Link
+              href="/account"
+              title="My account"
+              aria-current={pathname === "/account" ? "page" : undefined}
+              className="rounded-md px-2 py-1 text-right text-xs leading-tight transition-colors hover:bg-muted"
+            >
+              <span className="hidden font-medium lg:block">
+                {me.display_name || me.email || "Signed in"}
+              </span>
+              <span className="hidden text-muted-foreground capitalize lg:block">
+                {me.role}
+              </span>
+              <span className="lg:hidden">My account</span>
+            </Link>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => void signOut()}
+              aria-label="Sign out"
+            >
               <LogOut aria-hidden />
               <span className="hidden sm:inline">Sign out</span>
             </Button>

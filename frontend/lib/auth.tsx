@@ -23,7 +23,12 @@ interface AuthContextValue {
   signIn: (email: string, password: string) => Promise<string | null>;
   signOut: () => Promise<void>;
   /** Sign in with a session from an invitation link (the /welcome page, FR-55). */
-  adoptSession: (accessToken: string, refreshToken: string) => Promise<string | null>;
+  adoptSession: (
+    accessToken: string,
+    refreshToken: string,
+  ) => Promise<string | null>;
+  /** Read the signed-in person again (after they change their own name). */
+  refreshMe: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -131,9 +136,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [loadMe],
   );
 
+  const refreshMe = useCallback(async () => {
+    const me = await api.me();
+    setState((prev) => (prev.status === "signed_in" ? { ...prev, me } : prev));
+  }, [api]);
+
   const value = useMemo(
-    () => ({ state, api, signIn, signOut, adoptSession }),
-    [state, api, signIn, signOut, adoptSession],
+    () => ({ state, api, signIn, signOut, adoptSession, refreshMe }),
+    [state, api, signIn, signOut, adoptSession, refreshMe],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

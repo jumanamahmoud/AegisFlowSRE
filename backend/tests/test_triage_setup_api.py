@@ -681,3 +681,149 @@ class TestCalibrationHistory:
             raise RuntimeError("column calibration_history does not exist")
         monkeypatch.setattr(QuestionSetStore, "archive_calibration", broken)
         assert env.client.post(f"/triage/question-sets/{version}/calibrate").status_code == 202
+
+
+class TestArchivingAndDeletingProfiles:
+    def row(self, env, profile_id):
+        return next(p for p in env.client.get("/triage/profiles").json() if p["id"] == profile_id)
+
+    def test_an_unused_profile_can_be_deleted(self, env):
+        profile = env.upload()
+        listed = self.row(env, profile["id"])
+        assert listed["used_by_versions"] == [] and listed["in_service_map"] is False
+        assert env.client.delete(f"/triage/profiles/{profile['id']}").status_code == 204
+        assert env.client.get(f"/triage/profiles/{profile['id']}").status_code == 404
+        [ev] = [e for e in env.sb.tables["audit_events"] if e["event_type"] == "triage.profile_deleted"]
+        assert ev["payload"]["system"] == "ShopFast" and ev["payload"]["sha256"] == profile["sha256"]
+
+    def test_a_profile_with_question_versions_can_only_be_archived(self, env):
+        profile = env.upload()
+        version = env.draft(profile["id"])["version"]
+        assert self.row(env, profile["id"])["used_by_versions"] == [version]
+        r = env.client.delete(f"/triage/profiles/{profile['id']}")
+        assert r.status_code == 409 and f"version {version} was made from this profile" in r.json()["detail"]
+        assert "Archive it instead" in r.json()["detail"]
+
+        r = env.client.post(f"/triage/profiles/{profile['id']}/archive")
+        assert r.status_code == 200 and r.json()["archived_by"] == ADMIN.actor
+        assert self.row(env, profile["id"])["archived_at"]  # still listed, marked archived
+        # no new questions from an archived profile
+        r = env.client.post("/triage/question-sets/draft", json={"profile_id": profile["id"]})
+        assert r.status_code == 409 and "archived" in r.json()["detail"]
+        assert env.client.post(f"/triage/profiles/{profile['id']}/archive").status_code == 409
+
+        assert env.client.post(f"/triage/profiles/{profile['id']}/restore").status_code == 200
+        assert self.row(env, profile["id"])["archived_at"] is None
+        env.draft(profile["id"])
+        assert [e for e in env.events() if e.startswith("triage.profile_")][-2:] == [
+            "triage.profile_archived", "triage.profile_restored"]
+
+    def test_the_service_map_profile_is_kept(self, env):
+        loaded = env.upload(import_services=True)
+        other = env.upload()
+        assert self.row(env, loaded["id"])["in_service_map"] is True
+        for action in ("delete", "archive"):
+            r = (env.client.delete(f"/triage/profiles/{loaded['id']}") if action == "delete"
+                 else env.client.post(f"/triage/profiles/{loaded['id']}/archive"))
+            assert r.status_code == 409 and "service map was loaded from this profile" in r.json()["detail"]
+        # deleting another profile never touches the service map
+        services = [s["id"] for s in env.graph.list_services(include_retired=True)]
+        assert env.client.delete(f"/triage/profiles/{other['id']}").status_code == 204
+        assert [s["id"] for s in env.graph.list_services(include_retired=True)] == services
+
+    def test_only_admins(self, env):
+        profile = env.upload()
+        env.login(VIEWER)
+        assert env.client.delete(f"/triage/profiles/{profile['id']}").status_code == 403
+        assert env.client.post(f"/triage/profiles/{profile['id']}/archive").status_code == 403
+
+
+#: The same system with one change: the gateway is "standard", not "critical".
+PROFILE_V2 = PROFILE.replace("tier: critical\n    purpose: Entry point", "tier: standard\n    purpose: Entry point", 1)
+
+
+class TestCurrentProfile:
+    def current(self, env):
+        return [p["id"] for p in env.client.get("/triage/profiles").json() if p["current"]]
+
+    def test_the_check_previews_what_the_map_would_change(self, env):
+        assert PROFILE_V2 != PROFILE
+        r = env.client.post("/triage/profiles/validate", json={"content": PROFILE})
+        first = r.json()["map_changes"]
+        assert first["added"] and not first["updated"] and not first["retired"]
+        assert first["links_added"] > 0
+        assert env.graph.list_services() == []  # nothing changed
+        env.upload(import_services=True)
+        again = env.client.post("/triage/profiles/validate", json={"content": PROFILE_V2}).json()["map_changes"]
+        assert again["added"] == [] and again["updated"] == ["api-gateway"] and again["links_added"] == 0
+
+    def test_the_map_profile_is_current_and_only_it_makes_questions(self, env):
+        first = env.upload(import_services=True)
+        second = env.upload(content=PROFILE_V2, import_services=True)
+        assert self.current(env) == [second["id"]]
+        env.draft(second["id"])
+        r = env.client.post("/triage/question-sets/draft", json={"profile_id": first["id"]})
+        assert r.status_code == 409 and "Only the current profile" in r.json()["detail"]
+
+    def test_without_a_loaded_map_the_newest_is_current(self, env):
+        env.upload()
+        newest = env.upload(content=PROFILE_V2)
+        assert self.current(env) == [newest["id"]]
+
+    def test_upload_again_makes_an_old_profile_current(self, env):
+        first = env.upload(import_services=True)
+        env.upload(content=PROFILE_V2, import_services=True)
+        assert env.graph.get_service("api-gateway")["tier"] == "standard"
+        preview = env.client.get(f"/triage/profiles/{first['id']}/map-changes").json()
+        assert preview["updated"] == ["api-gateway"]
+
+        r = env.client.post(f"/triage/profiles/{first['id']}/upload-again")
+        assert r.status_code == 201, r.text
+        again = r.json()
+        assert again["id"] != first["id"] and again["sha256"] == first["sha256"]
+        assert again["import"]["services_updated"] == ["api-gateway"]
+        assert env.graph.get_service("api-gateway")["tier"] == "critical"
+        assert self.current(env) == [again["id"]]
+        uploaded = [e for e in env.sb.tables["audit_events"] if e["event_type"] == "triage.profile_uploaded"]
+        assert uploaded[-1]["payload"]["uploaded_again_from"] == first["id"]
+        env.draft(again["id"])  # the copy is current, so it can make questions
+
+    def test_a_version_says_whether_its_profile_is_still_current(self, env):
+        first = env.upload(import_services=True)
+        version = env.draft(first["id"])["version"]
+        assert env.client.get(f"/triage/question-sets/{version}").json()["profile_is_current"] is True
+        second = env.upload(content=PROFILE_V2, import_services=True)
+        assert env.client.get(f"/triage/question-sets/{version}").json()["profile_is_current"] is False
+        assert env.client.get("/triage/question-sets").json()["current_profile_id"] == second["id"]
+
+
+class TestProfileLabels:
+    def test_a_label_is_saved_on_upload_and_can_be_changed_or_cleared(self, env):
+        r = env.client.post("/triage/profiles", json={"content": PROFILE, "label": "  First   map "})
+        assert r.status_code == 201, r.text
+        pid = r.json()["id"]
+        assert r.json()["label"] == "First map"
+        assert env.client.get("/triage/profiles").json()[0]["label"] == "First map"
+
+        r = env.client.put(f"/triage/profiles/{pid}/label", json={"label": "Before the fraud service"})
+        assert r.status_code == 200 and r.json()["label"] == "Before the fraud service"
+        labeled = [e for e in env.sb.tables["audit_events"] if e["event_type"] == "triage.profile_labeled"]
+        assert labeled[-1]["payload"] == {"profile_id": pid, "from": "First map", "to": "Before the fraud service"}
+
+        assert env.client.put(f"/triage/profiles/{pid}/label", json={"label": " "}).json()["label"] is None
+        assert env.client.put(f"/triage/profiles/{pid}/label", json={"label": "x" * 81}).status_code == 422
+
+    def test_upload_again_keeps_the_label_and_says_where_it_came_from(self, env):
+        first = env.client.post("/triage/profiles", json={"content": PROFILE, "label": "Original",
+                                                         "import_services": True}).json()
+        env.upload(content=PROFILE_V2, import_services=True)
+        again = env.client.post(f"/triage/profiles/{first['id']}/upload-again").json()
+        assert again["label"] == "Original" and again["copied_from"] == first["id"]
+
+    def test_versions_name_their_profile_label(self, env):
+        pid = env.client.post("/triage/profiles", json={"content": PROFILE, "label": "Q4 map",
+                                                       "import_services": True}).json()["id"]
+        version = env.draft(pid)["version"]
+        listed = next(v for v in env.client.get("/triage/question-sets").json()["versions"] if v["version"] == version)
+        assert listed["profile_label"] == "Q4 map"
+        assert env.client.get(f"/triage/question-sets/{version}").json()["profile_label"] == "Q4 map"

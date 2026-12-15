@@ -72,9 +72,18 @@ class QuestionSetStore:
         self._sb = sb
 
     # --- profiles -----------------------------------------------------------
-    def save_profile(self, content: dict, sha256: str, filename: str | None, actor: str) -> dict:
+    def save_profile(self, content: dict, sha256: str, filename: str | None, actor: str,
+                     label: str | None = None, copied_from: str | None = None) -> dict:
         row = {"content": content, "sha256": sha256, "filename": filename, "uploaded_by": actor}
+        # Only sent when set, so uploads keep working before the label migration is applied.
+        if label:
+            row["label"] = label
+        if copied_from:
+            row["copied_from"] = copied_from
         return self._sb.table("system_profiles").insert(row).execute().data[0]
+
+    def set_profile_label(self, profile_id: str, label: str | None) -> dict:
+        return self._sb.table("system_profiles").update({"label": label}).eq("id", profile_id).execute().data[0]
 
     def get_profile(self, profile_id: str) -> dict | None:
         if not _is_uuid(profile_id):
@@ -85,6 +94,35 @@ class QuestionSetStore:
     def list_profiles(self, limit: int = 20) -> list[dict]:
         return (self._sb.table("system_profiles").select("*")
                 .order("uploaded_at", desc=True).limit(limit).execute().data)
+
+    def set_profile_archived(self, profile_id: str, actor: str | None) -> dict:
+        """Archive (actor given) or bring back (actor None) a profile."""
+        changes = {"archived_at": _now() if actor else None, "archived_by": actor}
+        return self._sb.table("system_profiles").update(changes).eq("id", profile_id).execute().data[0]
+
+    def delete_profile(self, profile_id: str) -> None:
+        self._sb.table("system_profiles").delete().eq("id", profile_id).execute()
+
+    def versions_using_profile(self, profile_id: str) -> list[int]:
+        rows = self._sb.table("triage_question_sets").select("version").eq("profile_id", profile_id).execute().data
+        return sorted(r["version"] for r in rows or [])
+
+    def current_profile_id(self) -> str | None:
+        """The profile triage setup works with: the one the service map was
+        loaded from, else (the map was never loaded) the newest one not
+        archived. Older profiles are kept for review."""
+        in_map = self.service_map_profile_id()
+        if in_map and self.get_profile(in_map):
+            return in_map
+        rows = (self._sb.table("system_profiles").select("id, archived_at")
+                .order("uploaded_at", desc=True).limit(50).execute().data)
+        return next((r["id"] for r in rows or [] if not r.get("archived_at")), None)
+
+    def service_map_profile_id(self) -> str | None:
+        """The profile the service map was last loaded from (its latest import)."""
+        rows = (self._sb.table("audit_events").select("payload").eq("event_type", "triage.profile_imported")
+                .order("occurred_at", desc=True).limit(1).execute().data)
+        return (rows[0].get("payload") or {}).get("profile_id") if rows else None
 
     # --- versions -------------------------------------------------------------
     def list_sets(self) -> list[dict]:
