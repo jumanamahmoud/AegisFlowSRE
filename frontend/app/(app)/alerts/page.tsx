@@ -12,6 +12,7 @@ import { Fragment, Suspense, useMemo, useState } from "react";
 
 import { AssigneeControl } from "@/components/assignee-control";
 import { ReviewBadge, SeverityBadge } from "@/components/incident-badges";
+import { MyOncallCard } from "@/components/oncall";
 import { IntakeItem, TypeBadge, intakeSummary, isTicketSource } from "@/components/intake-item";
 import { StatusControl } from "@/components/status-control";
 import { buttonVariants } from "@/components/ui/button";
@@ -66,6 +67,15 @@ function AlertsAndTickets() {
   const params = useSearchParams();
   const type = params.get("type");
   const origin: IncidentOrigin | undefined = type === "alert" || type === "ticket" ? type : undefined;
+  // Shortcuts from "Your on-call": ?assigned=me|none, ?review=1, ?status=open.
+  const assigned = params.get("assigned");
+  const reviewOnly = params.get("review") === "1";
+  const statusParam = params.get("status");
+  const shortcut = [
+    assigned === "me" ? "assigned to me" : assigned === "none" ? "unassigned" : null,
+    reviewOnly ? "waiting for review" : null,
+    statusParam ? `status ${statusParam}` : null,
+  ].filter(Boolean);
 
   const canEdit = hasRole(me, "responder");
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
@@ -82,7 +92,9 @@ function AlertsAndTickets() {
   // Everything except the name search is filtered by the backend.
   const query = {
     origin,
-    status: filters.status || undefined,
+    status: filters.status || (statusParam as IncidentStatus | null) || undefined,
+    assigned_to: assigned === "me" ? me.user_id : assigned === "none" ? "none" : undefined,
+    needs_review: reviewOnly ? true : undefined,
     service_id: filters.service || undefined,
     severity: filters.severity || undefined,
     opened_from: localInputToIso(filters.from),
@@ -149,6 +161,17 @@ function AlertsAndTickets() {
           </span>
         </div>
       </div>
+
+      <MyOncallCard />
+
+      {shortcut.length ? (
+        <p className="flex items-center gap-2 text-sm">
+          Showing only: <span className="font-medium">{shortcut.join(", ")}</span>
+          <Link href={origin ? `${pathname}?type=${origin}` : pathname} className="underline underline-offset-4">
+            Show all
+          </Link>
+        </p>
+      ) : null}
 
       <div role="tablist" aria-label="Show" className="flex flex-wrap gap-1 border-b">
         {tabs.map((t) => {

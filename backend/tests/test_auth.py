@@ -208,7 +208,16 @@ class TestAuthHttp:
         resp = self.get("/auth/me", token)
         assert resp.status_code == 200
         assert resp.json() == {"user_id": uid, "email": "alice@example.com", "role": "responder",
-                               "display_name": None}
+                               "display_name": None, "time_zone": None}
+
+    def test_me_saves_a_valid_time_zone(self):
+        uid, token = self.add_user("responder", "alice@example.com")
+        r = self.client.put("/auth/me", json={"time_zone": "Asia/Kolkata"}, headers={"Authorization": f"Bearer {token}"})
+        assert r.status_code == 200 and r.json()["time_zone"] == "Asia/Kolkata"
+        assert self.get("/auth/me", token).json()["time_zone"] == "Asia/Kolkata"
+        r = self.client.put("/auth/me", json={"time_zone": "Mars/Base"}, headers={"Authorization": f"Bearer {token}"})
+        assert r.status_code == 422
+        assert not [e for e in self.db.tables.get("audit_events", []) if e["event_type"] == "user.renamed"]
 
     def test_no_header_401(self):
         resp = self.get("/auth/me")

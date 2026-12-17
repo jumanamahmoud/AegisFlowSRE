@@ -16,6 +16,8 @@ interface QueryOptions<T> {
   /** Reload on this interval (ms) while the tab is visible. May depend on the current data. */
   intervalMs?: number | null | ((data: T | undefined) => number | null);
   enabled?: boolean;
+  /** Keep reloading while the tab is hidden too (e.g. notifications). */
+  background?: boolean;
 }
 
 interface State<T> {
@@ -33,7 +35,7 @@ function message(err: unknown): string {
 
 /** Loads data for `key`; a new key starts a fresh load. */
 export function useQuery<T>(key: string, load: () => Promise<T>, options: QueryOptions<T> = {}): QueryResult<T> {
-  const { intervalMs = null, enabled = true } = options;
+  const { intervalMs = null, enabled = true, background = false } = options;
   const [state, setState] = useState<State<T>>({ key, data: undefined, error: null, loading: enabled });
   const loadRef = useRef(load);
 
@@ -65,10 +67,10 @@ export function useQuery<T>(key: string, load: () => Promise<T>, options: QueryO
   useEffect(() => {
     if (!enabled || !interval) return;
     const timer = setInterval(() => {
-      if (typeof document === "undefined" || document.visibilityState === "visible") void run();
+      if (background || typeof document === "undefined" || document.visibilityState === "visible") void run();
     }, interval);
     return () => clearInterval(timer);
-  }, [enabled, interval, run]);
+  }, [enabled, interval, run, background]);
 
   return { data: current.data, error: current.error, loading: current.loading, refresh: run };
 }

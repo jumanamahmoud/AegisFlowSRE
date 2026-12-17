@@ -16,6 +16,7 @@ typesafe-sdk==0.7.5
 PyJWT==2.15.1
 cryptography==50.0.2
 tenacity==9.2.1
+tzdata==2025.2  # time zones for on-call schedules (Windows has no system copy)
 
 # Dev / diagnostics
 pytest==8.4.2

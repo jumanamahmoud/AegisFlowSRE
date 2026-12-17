@@ -59,6 +59,7 @@ from database.incident_store import (
 from database.supabase_client import get_supabase
 from models.incident import IncidentStatus, InvalidTransitionError
 from routers.admin import assignable_people
+from services.escalation import PAGEABLE_SEVERITIES, wake as wake_escalation
 from services.analysis_queue import AnalysisQueue, get_analysis_queue
 
 logger = logging.getLogger(__name__)
@@ -427,9 +428,13 @@ def correct_triage(
         raise HTTPException(status_code=422, detail="Choose a category or a severity to change")
     note = payload.note.strip() if payload.note and payload.note.strip() else None
     try:
-        return _incident(store.correct_triage(
+        corrected = store.correct_triage(
             incident_id, user.actor, category=payload.incident_category, severity=payload.severity, note=note,
-        ))
+        )
+        # Rated High or Critical by a person: page on-call now, not at the next pass (FR-21).
+        if payload.severity in PAGEABLE_SEVERITIES:
+            wake_escalation()
+        return _incident(corrected)
     except IncidentNotFoundError:
         raise _not_found()
     except IncidentClosedError:

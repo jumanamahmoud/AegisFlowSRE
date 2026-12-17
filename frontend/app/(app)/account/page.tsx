@@ -11,6 +11,7 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Alert, Field, Input } from "@/components/ui/field";
 import { ApiError } from "@/lib/api";
 import { useAuth, useMe } from "@/lib/auth";
+import { askDesktopPermission, browserTimeZone, desktopPermission } from "@/components/notifications";
 import { getSupabase } from "@/lib/supabase";
 import type { Role } from "@/lib/types";
 import { MAX_NAME, nameProblem, passwordProblem } from "@/lib/welcome";
@@ -31,6 +32,7 @@ export default function AccountPage() {
         </p>
       </div>
       <Details />
+      <Notifications />
       <ChangePassword />
       <SignOutEverywhere />
     </div>
@@ -263,3 +265,41 @@ function SignOutEverywhere() {
     </Card>
   );
 }
+
+/** Your time zone (from the browser) and desktop notifications for pages. */
+function Notifications() {
+  const me = useMe();
+  const [permission, setPermission] = useState(() => desktopPermission());
+  const zone = browserTimeZone();
+  return (
+    <Card>
+      <CardHeader title="Time zone and notifications" description="How on-call pages reach you" />
+      <CardBody className="space-y-3 text-sm">
+        <p>
+          Time zone: <span className="font-medium">{me.time_zone ?? zone ?? "not known yet"}</span>
+          <span className="text-muted-foreground">
+            {" "}
+            · taken from your browser each time you open AegisFlow; on-call emails show times in it.
+          </span>
+        </p>
+        <p>
+          When you&apos;re paged you get an email, and the bell at the top of every page shows it.
+        </p>
+        {permission === "granted" ? (
+          <p>Desktop notifications are on: a pop-up appears while AegisFlow is open in any tab.</p>
+        ) : permission === "denied" ? (
+          <p className="text-muted-foreground">
+            Desktop notifications are blocked for this site. Allow them in your browser&apos;s site settings.
+          </p>
+        ) : permission === "unsupported" ? (
+          <p className="text-muted-foreground">This browser can&apos;t show desktop notifications.</p>
+        ) : (
+          <Button size="sm" variant="outline" onClick={() => void askDesktopPermission().then(setPermission)}>
+            Turn on desktop notifications
+          </Button>
+        )}
+      </CardBody>
+    </Card>
+  );
+}
+

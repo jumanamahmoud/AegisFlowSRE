@@ -23,6 +23,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -42,11 +43,13 @@ from routers.alerts import get_alert_intake as _alert_intake_dependency
 from routers.alerts import get_service_map as _service_map_dependency
 from routers.alerts import router as alerts_router
 from routers.maintenance import router as maintenance_router
+from routers.oncall import notifications_router, router as oncall_router
 from routers.services import router as services_router
 from routers.triage_setup import router as triage_setup_router
 from routers.topology import router as topology_router
 from routers.incidents import router as incidents_router
 from services.analysis_queue import get_analysis_queue
+from services.escalation import Escalator, run_forever as run_escalation, wake as wake_escalation
 
 configure_logging()
 logger = logging.getLogger("aegisflow")
@@ -136,8 +139,18 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     #    if it can't be read, the built-in wording is used.
     configure_active_source(lambda: QuestionSetStore(get_supabase()).active_question_set())
 
+    # 8. Escalation (FR-21): page on-call people for serious incidents, in the
+    #    background. ESCALATION_LOOP=off turns it off (e.g. a second backend).
+    stop_escalation = threading.Event()
+    if os.environ.get("ESCALATION_LOOP", "on").lower() != "off":
+        threading.Thread(target=run_escalation, args=(lambda: Escalator(get_supabase()), stop_escalation),
+                         name="escalation", daemon=True).start()
+        logger.info("Escalation loop started.")
+
     # --- yield: application serves traffic ---
     yield
+    stop_escalation.set()
+    wake_escalation()
 
     # 7. Shutdown: stop the queue (unstarted jobs stay 'queued' in the DB),
     #    then close the Neo4j driver pool
@@ -238,6 +251,8 @@ app.include_router(maintenance_router, prefix="/maintenance-windows")
 app.include_router(services_router, prefix="/services")
 app.include_router(people_router, prefix="/people")
 app.include_router(triage_setup_router, prefix="/triage")
+app.include_router(oncall_router)
+app.include_router(notifications_router, prefix="/notifications")
 
 # ---------------------------------------------------------------------------
 # Health endpoint

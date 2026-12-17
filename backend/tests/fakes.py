@@ -79,6 +79,18 @@ _DEFAULTS = {
         "incident_id": None, "maintenance_window_id": None, "api_key_id": None, "grouped_via": None,
         "received_at": _now(), "processed_at": None,
     },
+    "oncall_schedules": lambda: {"id": str(uuid.uuid4()), "time_zone": "UTC", "starts_on": _now()[:10],
+                                 "handover_time": "09:00:00", "members": [], "created_at": _now(),
+                                 "updated_at": _now(), "updated_by": None},
+    "oncall_overrides": lambda: {"id": str(uuid.uuid4()), "note": None, "created_at": _now(), "created_by": None},
+    "escalation_policies": lambda: {"id": str(uuid.uuid4()), "is_default": False, "enabled": False,
+                                    "enabled_at": None, "steps": [], "repeat_last": 2, "service_ids": [],
+                                    "created_at": _now(), "updated_at": _now(), "updated_by": None},
+    "incident_pages": lambda: {"policy_id": None, "step": 0, "round": 0, "status": "active", "started_at": _now(),
+                               "last_paged_at": None, "next_due_at": None, "paged_user_ids": [],
+                               "stopped_at": None, "stopped_reason": None},
+    "notifications": lambda: {"id": str(uuid.uuid4()), "incident_id": None, "kind": "page", "body": None,
+                              "created_at": _now(), "read_at": None},
     "system_profiles": lambda: {"id": str(uuid.uuid4()), "filename": None, "uploaded_at": _now()},
     "triage_question_sets": lambda: {
         "id": str(uuid.uuid4()), "status": "draft", "rationale": None, "warnings": [], "profile_id": None,
@@ -122,10 +134,15 @@ def _check_active_fingerprint(incidents: list[dict], candidate: dict) -> None:
             )
 
 
+# One row per value (primary keys and unique columns the code relies on).
+_UNIQUE_COLUMNS = {"incident_pages": "incident_id", "oncall_schedules": "name", "escalation_policies": "name"}
+
+
 # timestamptz columns: Postgres rejects values it can't read as a date/time.
 _TIMESTAMP_COLUMNS = {
     "alerts": ("starts_at", "received_at", "processed_at"),
     "maintenance_windows": ("starts_at", "ends_at", "cancelled_at"),
+    "oncall_overrides": ("starts_at", "ends_at"),
     "api_keys": ("last_used_at", "revoked_at"),
 }
 
@@ -304,6 +321,9 @@ class _Query:
                     _check_question_sets(rows, row)
                 if self._table == "api_keys" and any(r["key_hash"] == row["key_hash"] for r in rows):
                     raise UniqueViolationError("duplicate key value violates unique constraint (23505)")
+                unique = _UNIQUE_COLUMNS.get(self._table)
+                if unique and any(r.get(unique) == row.get(unique) for r in rows):
+                    raise UniqueViolationError(f"duplicate key value violates unique constraint on {unique} (23505)")
                 rows.append(row)
                 out.append(copy.deepcopy(row))
             return SimpleNamespace(data=out)

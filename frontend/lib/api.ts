@@ -24,8 +24,17 @@ import type {
   MaintenanceWindow,
   MaintenanceWindowInput,
   ManualAlertInput,
+  Cover,
+  EscalationPolicy,
+  IncidentPaging,
   MapChanges,
   Me,
+  MyOncall,
+  NotificationList,
+  OncallPerson,
+  PolicyInput,
+  Schedule,
+  ScheduleInput,
   Person,
   ProfileCheck,
   ProfileDetail,
@@ -255,10 +264,83 @@ export class ApiClient {
   }
 
   /** Change your own name. */
-  updateMe(displayName: string) {
-    return this.request<Me>("/auth/me", {
+  updateMe(changes: string | { display_name?: string; time_zone?: string }) {
+    const body = typeof changes === "string" ? { display_name: changes } : changes;
+    return this.request<Me>("/auth/me", { method: "PUT", body: JSON.stringify(body) });
+  }
+
+  // --- on-call (FR-20, FR-21) ---
+
+  oncallPeople() {
+    return this.request<OncallPerson[]>("/oncall/people");
+  }
+
+  schedules(days = 28) {
+    return this.request<Schedule[]>(`/oncall/schedules?days=${days}`);
+  }
+
+  createSchedule(input: ScheduleInput) {
+    return this.request<Schedule>("/oncall/schedules", { method: "POST", body: JSON.stringify(input) });
+  }
+
+  updateSchedule(id: string, input: ScheduleInput) {
+    return this.request<Schedule>(`/oncall/schedules/${encodeURIComponent(id)}`, {
       method: "PUT",
-      body: JSON.stringify({ display_name: displayName }),
+      body: JSON.stringify(input),
+    });
+  }
+
+  deleteSchedule(id: string) {
+    return this.request<void>(`/oncall/schedules/${encodeURIComponent(id)}`, { method: "DELETE" });
+  }
+
+  addCover(scheduleId: string, input: { user_id: string; starts_at: string; ends_at: string; note?: string }) {
+    return this.request<Cover>(`/oncall/schedules/${encodeURIComponent(scheduleId)}/overrides`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  removeCover(id: string) {
+    return this.request<void>(`/oncall/overrides/${encodeURIComponent(id)}`, { method: "DELETE" });
+  }
+
+  policies() {
+    return this.request<EscalationPolicy[]>("/oncall/policies");
+  }
+
+  createPolicy(input: PolicyInput) {
+    return this.request<EscalationPolicy>("/oncall/policies", { method: "POST", body: JSON.stringify(input) });
+  }
+
+  updatePolicy(id: string, input: PolicyInput) {
+    return this.request<EscalationPolicy>(`/oncall/policies/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(input),
+    });
+  }
+
+  deletePolicy(id: string) {
+    return this.request<void>(`/oncall/policies/${encodeURIComponent(id)}`, { method: "DELETE" });
+  }
+
+  incidentPaging(incidentId: string) {
+    return this.request<IncidentPaging>(`/oncall/incidents/${encodeURIComponent(incidentId)}`);
+  }
+
+  myOncall() {
+    return this.request<MyOncall>("/oncall/me");
+  }
+
+  notifications() {
+    return this.request<NotificationList>("/notifications");
+  }
+
+  /** Mark some notifications (or all, without ids) as read. */
+  markNotificationsRead(ids?: string[]) {
+    return this.request<{ marked: number }>("/notifications/read", {
+      method: "POST",
+      body: JSON.stringify(ids ? { ids } : {}),
     });
   }
 

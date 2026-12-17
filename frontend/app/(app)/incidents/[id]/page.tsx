@@ -8,6 +8,7 @@ import { Suspense, useState } from "react";
 import { type ImpactContext, ImpactMap, alertingByService, impactLayers } from "@/components/impact-map";
 import { AnalysisBadge, ReviewBadge, SeverityBadge } from "@/components/incident-badges";
 import { Markdown } from "@/components/markdown";
+import { IncidentPagingCard } from "@/components/oncall";
 import { ServiceFactsCard } from "@/components/service-facts";
 import { StatusControl } from "@/components/status-control";
 import { TriageCheck } from "@/components/triage-check";
@@ -179,6 +180,7 @@ function IncidentDetail() {
               void timeline.refresh();
             }}
           />
+          <IncidentPagingCard key={`${incident.status}:${incident.severity}`} incidentId={incident.id} />
           <FactsCard incident={incident} analysis={latest} onChanged={refreshAll} />
           <ServiceFactsCard serviceId={incident.service_id} service={service.data} error={service.error} />
           <TimelineCard events={timeline.data} error={timeline.error} />
