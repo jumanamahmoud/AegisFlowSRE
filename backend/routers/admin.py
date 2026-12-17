@@ -47,6 +47,7 @@ from supabase import Client
 
 from core.api_keys import ApiKeyLookup, create_api_key, get_api_key_lookup
 from core.auth import Principal, Role, RoleLookup, get_current_user, get_role_lookup, require_role
+from engine.oncall import valid_zone
 from core.reauth import PasswordCheck, get_password_check
 from database.alert_store import utc_iso
 from database.incident_store import IncidentStore
@@ -66,10 +67,14 @@ class MeResponse(BaseModel):
     email: Optional[str]
     role: Role
     display_name: Optional[str] = None
+    #: IANA time zone (e.g. "Europe/London"), detected by the browser; None until first seen.
+    time_zone: Optional[str] = None
 
 
 class AccountUpdate(BaseModel):
-    display_name: str = Field(min_length=1, max_length=80)
+    """Either or both; a field left out stays as it is."""
+    display_name: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    time_zone: Optional[str] = Field(default=None, min_length=1, max_length=64)
 
 
 _EMAIL_PATTERN = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
@@ -110,15 +115,20 @@ class RoleChangeRequest(BaseModel):
     password: Optional[str] = Field(default=None, max_length=200)
 
 
+def _account(sb: Client, user_id: str) -> dict:
+    rows = sb.table("user_roles").select("*").eq("user_id", user_id).execute().data
+    return rows[0] if rows else {}
+
+
 def _display_name(sb: Client, user_id: str) -> str | None:
-    rows = sb.table("user_roles").select("display_name").eq("user_id", user_id).execute().data
-    return rows[0].get("display_name") if rows else None
+    return _account(sb, user_id).get("display_name")
 
 
 @auth_router.get("/me", response_model=MeResponse)
 def who_am_i(sb: Client = Depends(get_supabase), user: Principal = Depends(get_current_user)) -> MeResponse:
+    account = _account(sb, user.user_id)
     return MeResponse(user_id=user.user_id, email=user.email, role=user.role,
-                      display_name=_display_name(sb, user.user_id))
+                      display_name=account.get("display_name"), time_zone=account.get("time_zone"))
 
 
 @auth_router.put("/me", response_model=MeResponse)
@@ -127,16 +137,28 @@ def update_me(
     sb: Client = Depends(get_supabase),
     user: Principal = Depends(get_current_user),
 ) -> MeResponse:
-    """Change your own name (shown on incidents and in the people list)."""
-    name = " ".join(payload.display_name.split())
-    if not name:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Enter your name")
-    previous = _display_name(sb, user.user_id)
-    if name != previous:
-        sb.table("user_roles").update({"display_name": name}).eq("user_id", user.user_id).execute()
+    """Change your own name (shown on incidents and in the people list) and/or
+    time zone (the dashboard sends the one your browser uses; on-call emails
+    show times in it)."""
+    account = _account(sb, user.user_id)
+    previous = account.get("display_name")
+    name, zone_name = previous, account.get("time_zone")
+    if payload.display_name is not None:
+        name = " ".join(payload.display_name.split())
+        if not name:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Enter your name")
+    if payload.time_zone is not None:
+        if not valid_zone(payload.time_zone):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="That isn't a time zone AegisFlow knows")
+        zone_name = payload.time_zone
+    changes = {k: v for k, v in (("display_name", name), ("time_zone", zone_name)) if v != account.get(k)}
+    if changes:
+        sb.table("user_roles").update(changes).eq("user_id", user.user_id).execute()
+    if "display_name" in changes:
         IncidentStore(sb).append_event(None, AuditEventType.USER_RENAMED,
                                        {"user_id": user.user_id, "from": previous, "to": name}, actor=user.actor)
-    return MeResponse(user_id=user.user_id, email=user.email, role=user.role, display_name=name)
+    return MeResponse(user_id=user.user_id, email=user.email, role=user.role, display_name=name,
+                      time_zone=zone_name)
 
 
 # "Forgot password" emails to one address: one every 10 minutes, 5 a day.

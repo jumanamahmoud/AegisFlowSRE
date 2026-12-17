@@ -1,0 +1,316 @@
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { eventDetail, eventLabel } from "@/lib/format";
+import type { EscalationPolicy, Me, Schedule } from "@/lib/types";
+
+const push = vi.fn();
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push, replace: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(),
+  usePathname: () => "/oncall",
+}));
+
+const auth = vi.hoisted(() => ({
+  state: { status: "signed_in" } as Record<string, unknown>,
+  api: {} as Record<string, ReturnType<typeof vi.fn>>,
+  refreshMe: vi.fn(async () => undefined),
+}));
+vi.mock("@/lib/auth", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/auth")>();
+  return { ...real, useAuth: () => auth, useMe: () => auth.state.me as Me };
+});
+
+import OncallPage from "@/app/(app)/oncall/page";
+import { IncidentPagingCard, MyOncallCard, untilText } from "@/components/oncall";
+import { NotificationBell, TimeZoneSync } from "@/components/notifications";
+
+const ADMIN: Me = { user_id: "u-ada", email: "ada@example.com", role: "admin", display_name: "Ada" };
+const VIEWER: Me = { user_id: "u-vic", email: "vic@example.com", role: "viewer" };
+const RESPONDER: Me = { user_id: "u-ana", email: "ana@example.com", role: "responder", time_zone: "Europe/London" };
+const ana = { user_id: "u-ana", name: "Ana", email: "ana@example.com", active: true };
+const ben = { user_id: "u-ben", name: "Ben", email: "ben@example.com", active: true };
+
+const SCHEDULE: Schedule = {
+  id: "s1", name: "Primary", time_zone: "Europe/London", starts_on: "2026-12-07", handover_time: "09:00",
+  members: [ana, ben],
+  on_call_now: { person: ana, until: "2026-12-21T09:00:00+00:00", cover: false },
+  next: { person: ben, starts_at: "2026-12-21T09:00:00+00:00" },
+  shifts: [{ user_id: "u-ana", person: ana, starts_at: "2026-12-16T10:00:00+00:00", ends_at: "2026-12-21T09:00:00+00:00", cover: false }],
+  overrides: [],
+};
+const POLICY: EscalationPolicy = {
+  id: "p1", name: "Default", is_default: true, enabled: false, enabled_at: null, repeat_last: 2, service_ids: [],
+  steps: [
+    { target: { kind: "schedule", schedule_id: "s1" }, wait_minutes: 5, label: "Primary on-call", pages_after_minutes: 0 },
+    { target: { kind: "admins" }, wait_minutes: 10, label: "all administrators", pages_after_minutes: 5 },
+  ],
+};
+
+beforeEach(() => {
+  push.mockReset();
+  auth.state.me = ADMIN;
+  auth.api = {
+    schedules: vi.fn(async () => [SCHEDULE]),
+    policies: vi.fn(async () => [POLICY]),
+    oncallPeople: vi.fn(async () => [
+      { user_id: "u-ana", email: "ana@example.com", role: "responder", display_name: "Ana", time_zone: null },
+      { user_id: "u-ben", email: "ben@example.com", role: "responder", display_name: "Ben", time_zone: null },
+    ]),
+    listServices: vi.fn(async () => [{ id: "payment-service", retired_at: null }]),
+    myOncall: vi.fn(async () => ({ on_call_now: [], shifts: [], paged: [] })),
+    updatePolicy: vi.fn(async () => POLICY),
+    createPolicy: vi.fn(async () => POLICY),
+    createSchedule: vi.fn(async () => SCHEDULE),
+    updateSchedule: vi.fn(async () => SCHEDULE),
+    addCover: vi.fn(async () => ({})),
+    removeCover: vi.fn(async () => undefined),
+    deleteSchedule: vi.fn(async () => undefined),
+  };
+});
+
+describe("On-call page", () => {
+  it("shows who is on call now and next, and what the policy pages", async () => {
+    render(<OncallPage />);
+    const card = (await screen.findByRole("heading", { name: "Primary" })).closest("section")!;
+    expect(card).toHaveTextContent("On call now: Ana");
+    expect(card).toHaveTextContent("Next: Ben");
+    expect(card).toHaveTextContent("Hands over Mondays at 09:00 (Europe/London)");
+    expect(card).toHaveTextContent("Rotation: 1. Ana · 2. Ben");
+    expect(await screen.findByText("Primary on-call")).toBeInTheDocument();
+    expect(screen.getByText(/After 5 min/)).toBeInTheDocument();
+    expect(screen.getByText(/all administrators again, 2 more times, every 10 min/)).toBeInTheDocument();
+    expect(screen.getByText("Paging is off")).toBeInTheDocument();
+  });
+
+  it("turns paging on only after confirming", async () => {
+    render(<OncallPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Turn paging on" }));
+    const dialog = within(screen.getByRole("alertdialog"));
+    expect(dialog.getByText(/Older incidents aren't paged/)).toBeInTheDocument();
+    expect(auth.api.updatePolicy).not.toHaveBeenCalled();
+    await userEvent.click(dialog.getByRole("button", { name: "Turn on" }));
+    expect(auth.api.updatePolicy).toHaveBeenCalledWith("p1", expect.objectContaining({ enabled: true, repeat_last: 2 }));
+    expect(auth.api.updatePolicy.mock.calls[0][1].steps).toEqual([
+      { target: { kind: "schedule", schedule_id: "s1" }, wait_minutes: 5 },
+      { target: { kind: "admins" }, wait_minutes: 10 },
+    ]);
+  });
+
+  it("is read-only for viewers", async () => {
+    auth.state.me = VIEWER;
+    render(<OncallPage />);
+    expect(await screen.findByText("On call now:")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Turn paging/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Add a schedule/ })).toBeNull();
+  });
+
+  it("adds a schedule with a rotation in order", async () => {
+    render(<OncallPage />);
+    await userEvent.click(await screen.findByRole("button", { name: /Add a schedule/ }));
+    await userEvent.type(screen.getByLabelText("Name"), "Secondary");
+    await userEvent.selectOptions(screen.getByLabelText("Add a person"), "u-ben");
+    await userEvent.click(screen.getByRole("button", { name: "Add" }));
+    await userEvent.selectOptions(screen.getByLabelText("Add a person"), "u-ana");
+    await userEvent.click(screen.getByRole("button", { name: "Add" }));
+    await userEvent.click(screen.getByRole("button", { name: "Move Ana up" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save schedule" }));
+    expect(auth.api.createSchedule).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "Secondary", handover_time: "09:00", members: ["u-ana", "u-ben"] }),
+    );
+  });
+
+  it("adds cover from and until a time", async () => {
+    render(<OncallPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Add cover" }));
+    const form = within(screen.getByRole("form", { name: "Add cover" }));
+    await userEvent.selectOptions(form.getByLabelText("Who covers"), "u-ben");
+    await userEvent.type(form.getByLabelText("From (your time)"), "2026-12-20T08:00");
+    await userEvent.type(form.getByLabelText("Until (your time)"), "2026-12-21T08:00");
+    await userEvent.click(form.getByRole("button", { name: "Add cover" }));
+    expect(auth.api.addCover).toHaveBeenCalledWith("s1", expect.objectContaining({ user_id: "u-ben" }));
+    const input = auth.api.addCover.mock.calls[0][1];
+    expect(new Date(input.ends_at).getTime() - new Date(input.starts_at).getTime()).toBe(24 * 3600_000);
+  });
+
+  it("shows why a change was refused", async () => {
+    auth.api.deleteSchedule.mockRejectedValue(
+      new (await import("@/lib/api")).ApiError(409, "The Default escalation policy pages this schedule. Change it first."),
+    );
+    render(<OncallPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Delete" }));
+    expect(await screen.findByText(/pages this schedule/)).toBeInTheDocument();
+  });
+
+  it("edits a policy's steps", async () => {
+    render(<OncallPage />);
+    await screen.findByText("Primary on-call");
+    await userEvent.click(screen.getAllByRole("button", { name: "Edit" })[1]);
+    await userEvent.click(screen.getByRole("button", { name: /Add a step/ }));
+    await userEvent.selectOptions(screen.getByLabelText("Page", { selector: "#step-2-target" }), "user:u-ben");
+    await userEvent.clear(screen.getByLabelText("Then wait (minutes)", { selector: "#step-0-wait" }));
+    await userEvent.type(screen.getByLabelText("Then wait (minutes)", { selector: "#step-0-wait" }), "3");
+    await userEvent.click(screen.getByRole("button", { name: "Save policy" }));
+    const input = auth.api.updatePolicy.mock.calls[0][1];
+    expect(input.steps).toEqual([
+      { target: { kind: "schedule", schedule_id: "s1" }, wait_minutes: 3 },
+      { target: { kind: "admins" }, wait_minutes: 10 },
+      { target: { kind: "user", user_id: "u-ben" }, wait_minutes: 10 },
+    ]);
+    expect(input.service_ids).toEqual([]);
+  });
+});
+
+describe("Your on-call and an incident's paging", () => {
+  it("lists what is paging you, with links to your work", async () => {
+    auth.state.me = RESPONDER;
+    auth.api.myOncall.mockResolvedValue({
+      on_call_now: ["Primary"],
+      shifts: [{ schedule_id: "s1", schedule: "Primary", starts_at: "2026-12-14T09:00:00Z", ends_at: "2026-12-21T09:00:00Z", cover: false }],
+      paged: [{ incident_id: "i1", severity: "Critical", service_id: "payment-service", alert: "Payments failing",
+                paged_at: "2026-12-16T10:00:00Z", next_at: null }],
+    });
+    render(<MyOncallCard />);
+    expect(await screen.findByText("On call now")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Critical on payment-service" })).toHaveAttribute("href", "/incidents/i1");
+    expect(screen.getByRole("link", { name: "Assigned to me" })).toHaveAttribute("href", "/alerts?assigned=me");
+    expect(screen.getByRole("link", { name: "Review queue" })).toHaveAttribute("href", "/alerts?review=1");
+  });
+
+  it("doesn't call the end of the four-week window a handover", async () => {
+    const day = 24 * 3_600_000;
+    auth.api.myOncall.mockResolvedValue({
+      on_call_now: ["Primary"],
+      shifts: [{ schedule_id: "s1", schedule: "Primary", starts_at: new Date(Date.now() - day).toISOString(),
+                 ends_at: new Date(Date.now() + 28 * day).toISOString(), cover: false }],
+      paged: [],
+    });
+    render(<MyOncallCard />);
+    expect(await screen.findByText(/for at least the next four weeks/)).toBeInTheDocument();
+  });
+
+  it("isn't shown to viewers", () => {
+    auth.state.me = VIEWER;
+    const { container } = render(<MyOncallCard />);
+    expect(container).toBeEmptyDOMElement();
+    expect(auth.api.myOncall).not.toHaveBeenCalled();
+  });
+
+  it("says who was paged and what happens next", async () => {
+    auth.api.incidentPaging = vi.fn(async () => ({
+      pageable: true,
+      paging: { status: "active", policy: "Default", step: 1, steps: 3, round: 0, target: "Primary on-call",
+                paged: [ana], started_at: "2026-12-16T10:00:00Z", last_paged_at: "2026-12-16T10:00:00Z",
+                next_at: new Date(Date.now() + 4 * 60_000).toISOString(), next_target: "Secondary on-call",
+                stopped_at: null, stopped_reason: null },
+    }));
+    render(<IncidentPagingCard incidentId="i1" />);
+    expect(await screen.findByText("Paging")).toBeInTheDocument();
+    expect(screen.getByText(/Secondary on-call is paged in 4 min/)).toBeInTheDocument();
+    expect(screen.getByText("Ana")).toBeInTheDocument();
+  });
+
+  it("says when a step was skipped and when the next one is due", async () => {
+    auth.api.incidentPaging = vi.fn(async () => ({
+      pageable: true,
+      paging: { status: "active", policy: "Default", step: 2, steps: 3, round: 0, target: "Secondary on-call",
+                paged: [], started_at: "2026-12-16T10:00:00Z", last_paged_at: "2026-12-16T10:00:00Z",
+                next_at: new Date(Date.now() + 10 * 60_000).toISOString(), next_target: "all administrators",
+                stopped_at: null, stopped_reason: null },
+    }));
+    render(<IncidentPagingCard incidentId="i1" />);
+    expect(await screen.findByText(/Nobody to page for Secondary on-call \(step 2 of 3\), so this step was skipped/))
+      .toBeInTheDocument();
+    expect(screen.getByText(/all administrators is paged in 10 min/)).toBeInTheDocument();
+  });
+
+  it("is hidden for incidents that never page", async () => {
+    auth.api.incidentPaging = vi.fn(async () => ({ pageable: false, paging: null }));
+    const { container } = render(<IncidentPagingCard incidentId="i1" />);
+    await waitFor(() => expect(auth.api.incidentPaging).toHaveBeenCalled());
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it("words times until escalation", () => {
+    const now = new Date("2026-12-16T10:00:00Z");
+    expect(untilText("2026-12-16T10:05:00Z", now)).toBe("in 5 min");
+    expect(untilText("2026-12-16T13:00:00Z", now)).toBe("in 3 h");
+    expect(untilText("2026-12-16T09:00:00Z", now)).toBe("now");
+  });
+
+  it("describes paging on the timeline", () => {
+    expect(eventLabel("incident.paged")).toBe("On-call paged");
+    expect(eventDetail({ event_type: "incident.paged",
+      payload: { people: ["Ana"], target: "Primary on-call", step: 1, steps: 3, round: 1 } })).toBe(
+      "Ana (Primary on-call) · step 1 of 3 · reminder 1");
+    expect(eventDetail({ event_type: "incident.paging_stopped", payload: { reason: "Picked up by ana@example.com" } }))
+      .toBe("Picked up by ana@example.com");
+  });
+});
+
+describe("Notifications", () => {
+  const page = (id: string, read = false) => ({
+    id, incident_id: "i1", kind: "page", title: `Critical incident on payment-service ${id}`, body: "Paged as Primary on-call.",
+    created_at: "2026-12-16T10:00:00Z", read_at: read ? "2026-12-16T10:01:00Z" : null,
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it("counts unread pages and marks them read", async () => {
+    auth.api.notifications = vi.fn(async () => ({ unread: 1, items: [page("n1"), page("n0", true)] }));
+    auth.api.markNotificationsRead = vi.fn(async () => ({ marked: 1 }));
+    render(<NotificationBell />);
+    await userEvent.click(await screen.findByRole("button", { name: "Notifications: 1 unread" }));
+    const panel = within(screen.getByRole("dialog", { name: "Notifications" }));
+    expect(panel.getByRole("link", { name: /payment-service n1/ })).toHaveAttribute("href", "/incidents/i1");
+    await userEvent.click(panel.getByRole("button", { name: "Mark all read" }));
+    expect(auth.api.markNotificationsRead).toHaveBeenCalledWith();
+  });
+
+  it("pops up a desktop notification for new pages only", async () => {
+    const shown: string[] = [];
+    class FakeNotification {
+      static permission = "granted";
+      static requestPermission = vi.fn();
+      onclick: (() => void) | null = null;
+      constructor(title: string) {
+        shown.push(title);
+      }
+      close() {}
+    }
+    vi.stubGlobal("Notification", FakeNotification);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let items = [page("n0")];
+    auth.api.notifications = vi.fn(async () => ({ unread: items.length, items }));
+    render(<NotificationBell />);
+    await screen.findByRole("button", { name: "Notifications: 1 unread" });
+    expect(shown).toEqual([]); // what was already there doesn't pop up
+    items = [page("n1"), page("n0")];
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    await waitFor(() => expect(shown).toEqual(["Critical incident on payment-service n1"]));
+  });
+
+  it("saves the browser's time zone when it differs", async () => {
+    auth.state.me = { ...RESPONDER, time_zone: "Mars/Base" };
+    auth.api.updateMe = vi.fn(async () => ({}));
+    render(<TimeZoneSync />);
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    await waitFor(() => expect(auth.api.updateMe).toHaveBeenCalledWith({ time_zone: zone }));
+    expect(auth.refreshMe).toHaveBeenCalled();
+  });
+
+  it("leaves a matching time zone alone", () => {
+    auth.state.me = { ...RESPONDER, time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone };
+    auth.api.updateMe = vi.fn(async () => ({}));
+    render(<TimeZoneSync />);
+    expect(auth.api.updateMe).not.toHaveBeenCalled();
+  });
+});

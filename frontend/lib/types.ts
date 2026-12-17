@@ -8,6 +8,8 @@ export interface Me {
   role: Role;
   /** The person's own name; null until they (or an admin) set one. */
   display_name?: string | null;
+  /** IANA time zone the browser last reported (e.g. "Europe/London"). */
+  time_zone?: string | null;
 }
 
 /** Someone gaining or losing administrator rights (GET /admin/admin-changes). */
@@ -720,3 +722,151 @@ export interface ApiKey {
 export interface ApiKeyCreated extends ApiKey {
   key: string;
 }
+
+// --- on-call and paging (Phase 7, FR-20 / FR-21) ---------------------------
+
+/** Someone who can be on call: an active responder or administrator. */
+export interface OncallPerson {
+  user_id: string;
+  email: string | null;
+  role: Role;
+  display_name: string | null;
+  time_zone: string | null;
+}
+
+/** A person as on-call views show them. */
+export interface PersonBrief {
+  user_id: string;
+  name: string;
+  email: string | null;
+  active: boolean;
+}
+
+export interface Shift {
+  user_id: string | null;
+  person: PersonBrief | null;
+  starts_at: string;
+  ends_at: string;
+  /** Someone covering instead of the rotation. */
+  cover: boolean;
+}
+
+export interface Cover {
+  id: string;
+  schedule_id: string;
+  user_id: string;
+  person: PersonBrief | null;
+  starts_at: string;
+  ends_at: string;
+  note: string | null;
+  created_by: string | null;
+}
+
+export interface Schedule {
+  id: string;
+  name: string;
+  time_zone: string;
+  /** The first handover's date; it repeats every 7 days at handover_time. */
+  starts_on: string;
+  handover_time: string;
+  members: PersonBrief[];
+  on_call_now: { person: PersonBrief | null; until: string | null; cover: boolean };
+  next: { person: PersonBrief | null; starts_at: string } | null;
+  shifts: Shift[];
+  overrides: Cover[];
+  updated_at?: string;
+  updated_by?: string | null;
+}
+
+export interface ScheduleInput {
+  name: string;
+  time_zone: string;
+  starts_on: string;
+  handover_time: string;
+  members: string[];
+}
+
+export type StepTarget =
+  | { kind: "schedule"; schedule_id: string }
+  | { kind: "admins" }
+  | { kind: "user"; user_id: string };
+
+export interface PolicyStep {
+  target: StepTarget;
+  wait_minutes: number;
+  /** What it pages, in words (read only). */
+  label?: string;
+  /** Minutes after the first page that this step is paged (read only). */
+  pages_after_minutes?: number;
+}
+
+export interface EscalationPolicy {
+  id: string;
+  name: string;
+  is_default: boolean;
+  enabled: boolean;
+  enabled_at: string | null;
+  steps: PolicyStep[];
+  repeat_last: number;
+  service_ids: string[];
+  updated_at?: string;
+  updated_by?: string | null;
+}
+
+export interface PolicyInput {
+  name: string;
+  enabled: boolean;
+  steps: { target: StepTarget; wait_minutes: number }[];
+  repeat_last: number;
+  service_ids: string[];
+}
+
+export interface IncidentPaging {
+  paging: {
+    status: "active" | "acknowledged" | "stopped" | "exhausted";
+    policy: string | null;
+    step: number;
+    steps: number;
+    round: number;
+    target: string | null;
+    paged: PersonBrief[];
+    started_at: string;
+    last_paged_at: string | null;
+    next_at: string | null;
+    next_target: string | null;
+    stopped_at: string | null;
+    stopped_reason: string | null;
+  } | null;
+  /** High or Critical and still open: it pages someone when paging is on. */
+  pageable: boolean;
+}
+
+export interface MyOncall {
+  /** Schedules you're on call for right now. */
+  on_call_now: string[];
+  shifts: { schedule_id: string; schedule: string; starts_at: string; ends_at: string; cover: boolean }[];
+  paged: {
+    incident_id: string;
+    severity: string | null;
+    service_id: string | null;
+    alert: string | null;
+    paged_at: string | null;
+    next_at: string | null;
+  }[];
+}
+
+export interface AppNotification {
+  id: string;
+  incident_id: string | null;
+  kind: string;
+  title: string;
+  body: string | null;
+  created_at: string;
+  read_at: string | null;
+}
+
+export interface NotificationList {
+  unread: number;
+  items: AppNotification[];
+}
+

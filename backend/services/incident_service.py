@@ -19,6 +19,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Callable
 
+from services.escalation import PAGEABLE_SEVERITIES, wake as wake_escalation
 from database.incident_store import IncidentStore
 from models.incident import AuditEventType
 
@@ -120,6 +121,10 @@ def analyze_and_record(
             "total_tokens": analysis.get("total_tokens"),
         },
     )
+
+    # A High or Critical rating may need someone paged: don't wait for the next pass.
+    if analysis.get("severity") in PAGEABLE_SEVERITIES:
+        wake_escalation()
 
     return {
         "incident": store.get_incident(incident_id),

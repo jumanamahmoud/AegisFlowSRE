@@ -266,6 +266,10 @@ const EVENT_LABELS: Record<string, string> = {
   "triage.reviewed": "Reviewed by a person",
   "triage.corrected": "Triage corrected by a person",
   "incident.assigned": "Assignee changed",
+  "incident.paged": "On-call paged",
+  "incident.page_skipped": "Escalation step skipped",
+  "incident.paging_stopped": "Paging stopped",
+  "incident.paging_exhausted": "Paging ended",
 };
 
 export function eventLabel(eventType: string): string {
@@ -322,6 +326,20 @@ export function eventDetail(event: Pick<AuditEvent, "event_type" | "payload">): 
       return str(p.model_name) ?? str(p.model);
     case "analysis.failed":
       return str(p.error);
+    case "incident.paged": {
+      const people = Array.isArray(p.people) ? p.people.map(String).join(", ") : null;
+      const step = str(p.step) && str(p.steps) ? `step ${p.step} of ${p.steps}` : null;
+      const again = typeof p.round === "number" && p.round > 0 ? `reminder ${p.round}` : null;
+      return [people && `${people} (${str(p.target)})`, step, again].filter(Boolean).join(" · ") || null;
+    }
+    case "incident.page_skipped": {
+      const next = str(p.next_target) && str(p.next_at) ? `${p.next_target} next, at ${formatDateTime(String(p.next_at))}` : null;
+      return [str(p.reason), next].filter(Boolean).join(" · ") || null;
+    }
+    case "incident.paging_stopped":
+      return str(p.reason);
+    case "incident.paging_exhausted":
+      return str(p.reason) ?? "Nobody picked it up; every step of the escalation policy was tried";
     default:
       return null;
   }

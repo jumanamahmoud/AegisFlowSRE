@@ -7,6 +7,7 @@ import { usePathname } from "next/navigation";
 import { Fragment } from "react";
 
 import { HealthIndicator, IncidentSummary } from "@/components/health-indicator";
+import { NotificationBell, TimeZoneSync } from "@/components/notifications";
 import { Button } from "@/components/ui/button";
 import { hasRole, useAuth, useMe } from "@/lib/auth";
 import type { Role } from "@/lib/types";
@@ -26,6 +27,7 @@ const NAV: NavItem[] = [
   { href: "/alerts", label: "Alerts & tickets", minimum: "viewer", also: ["/incidents", "/tickets"] },
   { href: "/services", label: "Services", minimum: "viewer" },
   { href: "/maintenance", label: "Maintenance", minimum: "viewer" },
+  { href: "/oncall", label: "On-call", minimum: "viewer" },
   // Triage setup, in the order it is done: the system profile, then the questions made from it.
   { href: "/triage/profiles", label: "System profile", minimum: "admin", group: "Triage setup" },
   { href: "/triage/questions", label: "Questions", minimum: "viewer", group: "Triage setup" },
@@ -81,6 +83,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <div className="ml-auto flex shrink-0 items-center gap-2 sm:gap-3">
             <IncidentSummary />
             <HealthIndicator />
+            <NotificationBell />
+            <TimeZoneSync />
             <Link
               href="/account"
               title="My account"

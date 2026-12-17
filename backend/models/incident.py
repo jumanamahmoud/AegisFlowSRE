@@ -124,6 +124,20 @@ class AuditEventType(str, Enum):
     DEPENDENCY_SET = "dependency.set"
     DEPENDENCY_REMOVED = "dependency.removed"
     # Tailored triage questions (docs/tailored-triage-design.md)
+    # Phase 7: paging (FR-21). On the incident's timeline.
+    INCIDENT_PAGED = "incident.paged"
+    INCIDENT_PAGE_SKIPPED = "incident.page_skipped"  # nobody to page at a step
+    INCIDENT_PAGING_STOPPED = "incident.paging_stopped"  # picked up, closed, or no longer serious
+    INCIDENT_PAGING_EXHAUSTED = "incident.paging_exhausted"  # every step tried, nobody picked it up
+    # Phase 7: on-call setup (FR-20, FR-21). Not tied to an incident.
+    ONCALL_SCHEDULE_CREATED = "oncall.schedule_created"
+    ONCALL_SCHEDULE_UPDATED = "oncall.schedule_updated"
+    ONCALL_SCHEDULE_DELETED = "oncall.schedule_deleted"
+    ONCALL_OVERRIDE_ADDED = "oncall.override_added"
+    ONCALL_OVERRIDE_REMOVED = "oncall.override_removed"
+    ESCALATION_POLICY_CREATED = "escalation.policy_created"
+    ESCALATION_POLICY_UPDATED = "escalation.policy_updated"
+    ESCALATION_POLICY_DELETED = "escalation.policy_deleted"
     TRIAGE_PROFILE_UPLOADED = "triage.profile_uploaded"
     TRIAGE_PROFILE_IMPORTED = "triage.profile_imported"
     TRIAGE_PROFILE_LABELED = "triage.profile_labeled"
