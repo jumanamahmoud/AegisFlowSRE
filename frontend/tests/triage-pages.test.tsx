@@ -244,14 +244,40 @@ describe("question wording", () => {
 
 describe("navigation", () => {
   it.each([
-    [admin, ["Alerts & tickets", "Services", "Maintenance", "System profile", "Questions", "Admin"], []],
-    [viewer, ["Alerts & tickets", "Services", "Maintenance", "Questions"], ["System profile", "Admin", "Incidents"]],
-  ])("shows what the role may open", async (me, shown, hidden) => {
+    [admin, ["Alerts & tickets", "Services", "Maintenance", "Admin"], ["System profile", "Questions"], []],
+    [viewer, ["Alerts & tickets", "Services", "Maintenance"], ["Questions"], ["System profile", "Admin", "Incidents"]],
+  ])("shows what the role may open", async (me, shown, inMenu, hidden) => {
     auth.state.me = me;
     render(<AppShell>content</AppShell>);
-    const menu = screen.getByRole("navigation", { name: "Main" });
-    for (const name of shown) expect(within(menu).getByRole("link", { name })).toBeInTheDocument();
-    for (const name of hidden) expect(within(menu).queryByRole("link", { name })).toBeNull();
+    const nav = screen.getByRole("navigation", { name: "Main" });
+    for (const name of shown) expect(within(nav).getByRole("link", { name })).toBeInTheDocument();
+    // Triage setup is a menu: its pages appear once it is opened.
+    expect(within(nav).queryByRole("link", { name: "Questions" })).toBeNull();
+    await userEvent.click(within(nav).getByRole("button", { name: "Triage setup" }));
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(inMenu);
+    for (const name of hidden) expect(screen.queryByRole("menuitem", { name })).toBeNull();
+    for (const name of hidden) expect(within(nav).queryByRole("link", { name })).toBeNull();
+    await waitFor(() => expect(auth.api.summary).toHaveBeenCalled());
+  });
+
+  it("links the menu's pages", async () => {
+    auth.state.me = admin;
+    render(<AppShell>content</AppShell>);
+    await userEvent.click(screen.getByRole("button", { name: "Triage setup" }));
+    expect(await screen.findByRole("menuitem", { name: "System profile" })).toHaveAttribute("href", "/triage/profiles");
+    expect(screen.getByRole("menuitem", { name: "Questions" })).toHaveAttribute("href", "/triage/questions");
+    await waitFor(() => expect(auth.api.summary).toHaveBeenCalled());
+  });
+
+  it("shows who is signed in, a settings button for later, and sign out in red", async () => {
+    auth.state.me = admin;
+    render(<AppShell>content</AppShell>);
+    const account = screen.getByRole("link", { name: /My account/ });
+    expect(account.querySelector("svg")).not.toBeNull();
+    const settings = screen.getByRole("button", { name: "Settings (coming soon)" });
+    expect(settings).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("button", { name: "Sign out" })).toHaveClass("text-destructive");
     await waitFor(() => expect(auth.api.summary).toHaveBeenCalled());
   });
 });

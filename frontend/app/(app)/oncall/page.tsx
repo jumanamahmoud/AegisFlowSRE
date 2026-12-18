@@ -69,7 +69,7 @@ export default function OncallPage() {
   return (
     <div className="space-y-5">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight">On-call</h1>
+        <h1 className="text-2xl font-semibold tracking-tight">Schedule</h1>
         <p className="max-w-3xl text-sm text-muted-foreground">
           Who answers when a High or Critical incident comes in. Each schedule hands over once a week to the next person
           in its rotation; cover lets someone else take a shift. If nobody picks an incident up (moves it to
