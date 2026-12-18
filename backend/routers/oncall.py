@@ -17,6 +17,8 @@ PUT    /oncall/policies/{id}              admin    change one; turning paging on
 DELETE /oncall/policies/{id}              admin    remove one (not the default)
 GET    /oncall/incidents/{id}             viewer   an incident's paging: who was paged, what happens next
 GET    /oncall/me                         viewer   your shifts and the incidents paged to you
+GET    /oncall/channels                   viewer   which of email, Slack and SMS are set up
+POST   /oncall/channels/slack-test        admin    post a test message to the Slack incidents channel
 GET    /notifications                     viewer   your notifications, newest first, with how many are unread
 POST   /notifications/read                viewer   mark some (ids) or all as read
 
@@ -41,6 +43,9 @@ from engine.oncall import parse_time, shifts, valid_zone, who_is_on_call
 from models.incident import AuditEventType
 from routers.admin import _emails_by_id
 from services.escalation import PAGEABLE_SEVERITIES, _missing_tables
+from services.notify import mail_configured
+from services.slack import SlackError, active as active_slack, socket_configured
+from services.sms import sms_configured
 
 router = APIRouter(tags=["on-call"])
 notifications_router = APIRouter(tags=["notifications"])
@@ -462,6 +467,38 @@ def _my_oncall(sb: Client, user: Principal, days: int) -> dict:
              for p in paging if p["incident_id"] in by_id]
     return {"on_call_now": on_call_now, "shifts": sorted(mine, key=lambda s: s["starts_at"]),
             "paged": sorted(paged, key=lambda p: p["paged_at"] or "", reverse=True)}
+
+
+# --- channels ------------------------------------------------------------------
+
+
+@router.get("/oncall/channels")
+def channels(user: Principal = Depends(viewer)) -> dict:
+    """Which ways of paging are set up (never the settings themselves)."""
+    notifier = active_slack()
+    return {
+        "email": mail_configured(),
+        "slack": {"configured": notifier is not None, "buttons": notifier is not None and socket_configured(),
+                  "channel": bool(notifier and notifier.channel)},
+        "sms": sms_configured(),
+    }
+
+
+@router.post("/oncall/channels/slack-test")
+def slack_test(user: Principal = Depends(admin)) -> dict:
+    """Post a test message to the incidents channel. 409 with Slack's reason when it can't."""
+    notifier = active_slack()
+    if notifier is None:
+        raise _problem(409, "Slack isn't set up: add SLACK_BOT_TOKEN to backend/.env and restart the backend")
+    try:
+        notifier.post_test()
+    except SlackError as exc:
+        hints = {"no_channel_set": "Set SLACK_CHANNEL in backend/.env to the incidents channel's id",
+                 "channel_not_found": "Slack can't find SLACK_CHANNEL: use the channel's id (e.g. C0123ABCD)",
+                 "not_in_channel": "Invite the AegisFlow app to the channel (/invite @AegisFlow)",
+                 "invalid_auth": "Slack rejected SLACK_BOT_TOKEN"}
+        raise _problem(409, hints.get(exc.code, f"Slack said: {exc.code}"))
+    return {"detail": "Sent. Check the incidents channel in Slack."}
 
 
 # --- notifications -----------------------------------------------------------

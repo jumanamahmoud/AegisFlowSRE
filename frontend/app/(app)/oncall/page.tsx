@@ -86,6 +86,8 @@ export default function OncallPage() {
 
       <MyOncallCard />
 
+      <ChannelsCard admin={admin} />
+
       <section className="space-y-3">
         <div className="flex items-center justify-between">
           <h2 className="text-lg font-semibold">Schedules</h2>
@@ -156,6 +158,71 @@ export default function OncallPage() {
         ))}
       </section>
     </div>
+  );
+}
+
+// --- how pages reach people (FR-22) -------------------------------------------
+
+function ChannelsCard({ admin }: { admin: boolean }) {
+  const { api } = useAuth();
+  const channels = useQuery("oncall-channels", () => api.channels());
+  const [result, setResult] = useState<{ tone: "success" | "danger"; text: string } | null>(null);
+  const [testing, setTesting] = useState(false);
+  const c = channels.data;
+
+  async function test() {
+    setTesting(true);
+    setResult(null);
+    try {
+      setResult({ tone: "success", text: (await api.slackTest()).detail });
+    } catch (err) {
+      setResult({ tone: "danger", text: problem(err, "Couldn't reach Slack.") });
+    } finally {
+      setTesting(false);
+    }
+  }
+
+  const slackText = !c
+    ? ""
+    : !c.slack.configured
+      ? "Not set up. Add the Slack tokens to backend/.env (docs/notifications.md)."
+      : [
+          "Direct messages to the person paged",
+          c.slack.channel ? "a message in the incidents channel" : "no incidents channel set (SLACK_CHANNEL)",
+          c.slack.buttons ? "Pick up and Move to Review buttons work" : "buttons need SLACK_APP_TOKEN",
+        ].join("; ") + ".";
+
+  return (
+    <Card>
+      <CardHeader title="How pages reach people" description="Besides the bell in the dashboard" />
+      <CardBody className="space-y-2 text-sm">
+        {channels.error ? <Alert tone="danger">{channels.error}</Alert> : null}
+        {!c ? (
+          <p className="text-muted-foreground" role="status">
+            Checking…
+          </p>
+        ) : (
+          <dl className="grid grid-cols-[5rem_1fr] gap-y-2">
+            <dt className="font-medium">Email</dt>
+            <dd>{c.email ? "On." : "Not set up: pages show in the dashboard only (SMTP settings in backend/.env)."}</dd>
+            <dt className="font-medium">Slack</dt>
+            <dd>{slackText}</dd>
+            <dt className="font-medium">Texts</dt>
+            <dd>
+              {c.sms
+                ? "On for Critical incidents, to people who added a mobile number and asked for texts on My account."
+                : "Not set up (Twilio settings in backend/.env). People can still add their number on My account."}
+            </dd>
+          </dl>
+        )}
+        {admin && c?.slack.configured ? (
+          <Button size="sm" variant="outline" disabled={testing} onClick={() => void test()}>
+            {testing ? "Sending…" : "Send a test to Slack"}
+          </Button>
+        ) : null}
+        {result ? <Alert tone={result.tone}>{result.text}</Alert> : null}
+      </CardBody>
+    </Card>
   );
 }
 

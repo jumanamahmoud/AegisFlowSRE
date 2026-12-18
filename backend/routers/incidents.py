@@ -60,6 +60,8 @@ from database.supabase_client import get_supabase
 from models.incident import IncidentStatus, InvalidTransitionError
 from routers.admin import assignable_people
 from services.escalation import PAGEABLE_SEVERITIES, wake as wake_escalation
+from services.incident_actions import change_status
+from services.slack import refresh_later as refresh_slack_later
 from services.analysis_queue import AnalysisQueue, get_analysis_queue
 
 logger = logging.getLogger(__name__)
@@ -487,17 +489,15 @@ def change_incident_status(
     who did it: they are the one working on it (FR-16).
     """
     try:
-        updated = store.change_status(incident_id, payload.status, user.actor, payload.note)
+        updated = change_status(store, incident_id, payload.status, user_id=user.user_id, email=user.email,
+                                actor=user.actor, note=payload.note)
     except IncidentNotFoundError:
         raise _not_found()
     except (InvalidTransitionError, ConcurrentUpdateError, DuplicateActiveIncidentError) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
-    if payload.status == IncidentStatus.MITIGATING and not updated.get("assigned_to"):
-        try:
-            updated = store.assign(incident_id, user.user_id, user.email, user.actor, only_if_unassigned=True)
-        except Exception:
-            # The status change is saved; failing to record the owner must not undo it.
-            logger.exception("could not auto-assign incident", extra={"incident_id": incident_id})
+    if payload.status == IncidentStatus.MITIGATING:
+        wake_escalation()  # picked up: stop paging now, not at the next pass
+    refresh_slack_later(incident_id)  # the Slack messages show the new status
     return _incident(updated)
 
 

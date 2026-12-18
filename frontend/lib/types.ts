@@ -10,6 +10,19 @@ export interface Me {
   display_name?: string | null;
   /** IANA time zone the browser last reported (e.g. "Europe/London"). */
   time_zone?: string | null;
+  /** Mobile number in international form, for texts about Critical pages. */
+  phone?: string | null;
+  /** Text me when a Critical incident pages me. */
+  sms_pages?: boolean;
+  /** AegisFlow found this person's Slack account (by email). */
+  slack_linked?: boolean;
+}
+
+/** Which ways of paging are set up (GET /oncall/channels). */
+export interface Channels {
+  email: boolean;
+  slack: { configured: boolean; buttons: boolean; channel: boolean };
+  sms: boolean;
 }
 
 /** Someone gaining or losing administrator rights (GET /admin/admin-changes). */

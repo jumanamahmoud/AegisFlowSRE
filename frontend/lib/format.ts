@@ -330,7 +330,12 @@ export function eventDetail(event: Pick<AuditEvent, "event_type" | "payload">): 
       const people = Array.isArray(p.people) ? p.people.map(String).join(", ") : null;
       const step = str(p.step) && str(p.steps) ? `step ${p.step} of ${p.steps}` : null;
       const again = typeof p.round === "number" && p.round > 0 ? `reminder ${p.round}` : null;
-      return [people && `${people} (${str(p.target)})`, step, again].filter(Boolean).join(" · ") || null;
+      const count = (n: unknown, one: string, many: string) =>
+        typeof n === "number" && n > 0 ? `${n} ${n === 1 ? one : many}` : null;
+      const sent = [count(p.emailed, "email", "emails"), count(p.slacked, "Slack message", "Slack messages"),
+        count(p.texted, "text", "texts")].filter(Boolean).join(", ");
+      return [people && `${people} (${str(p.target)})`, step, again, sent ? `sent ${sent}` : null]
+        .filter(Boolean).join(" · ") || null;
     }
     case "incident.page_skipped": {
       const next = str(p.next_target) && str(p.next_at) ? `${p.next_target} next, at ${formatDateTime(String(p.next_at))}` : null;
