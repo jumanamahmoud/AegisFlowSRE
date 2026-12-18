@@ -56,6 +56,7 @@ beforeEach(() => {
     archiveProfile: vi.fn(async () => ({})),
     restoreProfile: vi.fn(async () => ({})),
     deleteProfile: vi.fn(async () => undefined),
+    findMeInSlack: vi.fn(async () => ({ ...me, slack_linked: true, messaged: true })),
   };
   sb.signInWithPassword.mockResolvedValue({ error: null });
   sb.updateUser.mockResolvedValue({ error: null });
@@ -156,6 +157,55 @@ describe("My account", () => {
       expect(sb.signOut).toHaveBeenCalledWith({ scope: "global" }),
     );
     expect(auth.signOut).toHaveBeenCalled();
+  });
+});
+
+describe("Slack and texts", () => {
+  it("saves a mobile number, then turns texts on", async () => {
+    const { rerender } = render(<AccountPage />);
+    const form = screen.getByRole("form", { name: "Texts" });
+    const box = within(form).getByRole("checkbox", { name: /Text me when a Critical incident pages me/ });
+    expect(box).toBeDisabled();
+    expect(within(form).getByText("Save a number first to turn texts on.")).toBeInTheDocument();
+    await userEvent.type(within(form).getByLabelText("Mobile number"), "+44 7700 900123");
+    await userEvent.click(within(form).getByRole("button", { name: "Save number" }));
+    expect(auth.api.updateMe).toHaveBeenCalledWith({ phone: "+44 7700 900123" });
+    expect(await within(form).findByText("Number saved.")).toBeInTheDocument();
+    expect(auth.refreshMe).toHaveBeenCalled();
+
+    auth.state.me = { ...me, phone: "+447700900123", sms_pages: false };
+    rerender(<AccountPage />);
+    await userEvent.click(within(form).getByRole("checkbox", { name: /Text me/ }));
+    expect(auth.api.updateMe).toHaveBeenLastCalledWith({ sms_pages: true });
+    expect(await within(form).findByText("Texts turned on.")).toBeInTheDocument();
+  });
+
+  it("shows why a number was refused", async () => {
+    auth.api.updateMe.mockRejectedValueOnce(
+      new ApiError(422, "Enter the number in international form, starting with + and the country code"),
+    );
+    render(<AccountPage />);
+    const form = screen.getByRole("form", { name: "Texts" });
+    await userEvent.type(within(form).getByLabelText("Mobile number"), "07700 900123");
+    await userEvent.click(within(form).getByRole("button", { name: "Save number" }));
+    expect(await within(form).findByText(/international form/)).toBeInTheDocument();
+  });
+
+  it("finds you in Slack, or says why it couldn't", async () => {
+    auth.api.findMeInSlack.mockRejectedValueOnce(new ApiError(409, "No Slack member has your email."));
+    const { rerender } = render(<AccountPage />);
+    await userEvent.click(screen.getByRole("button", { name: "Find me in Slack" }));
+    expect(await screen.findByText("No Slack member has your email.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Find me in Slack" }));
+    expect(await screen.findByText(/Found you in Slack\. AegisFlow has sent you a direct message/)).toBeInTheDocument();
+    expect(auth.refreshMe).toHaveBeenCalled();
+    auth.state.me = { ...me, slack_linked: true };
+    rerender(<AccountPage />);
+    expect(screen.getByText(/Slack:/).textContent).toMatch(/linked\. Pages come as a direct message/);
+    expect(screen.queryByRole("button", { name: "Find me in Slack" })).not.toBeInTheDocument();
+    auth.api.findMeInSlack.mockResolvedValueOnce({ ...me, slack_linked: true, messaged: false });
+    await userEvent.click(screen.getByRole("button", { name: "Send me a test in Slack" }));
+    expect(await screen.findByText(/the direct message didn't go through/)).toBeInTheDocument();
   });
 });
 

@@ -29,6 +29,7 @@ import type {
   IncidentPaging,
   MapChanges,
   Me,
+  Channels,
   MyOncall,
   NotificationList,
   OncallPerson,
@@ -264,9 +265,24 @@ export class ApiClient {
   }
 
   /** Change your own name. */
-  updateMe(changes: string | { display_name?: string; time_zone?: string }) {
+  updateMe(
+    changes: string | { display_name?: string; time_zone?: string; phone?: string; sms_pages?: boolean },
+  ) {
     const body = typeof changes === "string" ? { display_name: changes } : changes;
     return this.request<Me>("/auth/me", { method: "PUT", body: JSON.stringify(body) });
+  }
+
+  /** Look for a Slack member with my email (409 when Slack isn't set up or none has it). */
+  findMeInSlack() {
+    return this.request<Me & { messaged: boolean }>("/auth/me/slack", { method: "POST" });
+  }
+
+  channels() {
+    return this.request<Channels>("/oncall/channels");
+  }
+
+  slackTest() {
+    return this.request<{ detail: string }>("/oncall/channels/slack-test", { method: "POST" });
   }
 
   // --- on-call (FR-20, FR-21) ---

@@ -67,6 +67,8 @@ beforeEach(() => {
     addCover: vi.fn(async () => ({})),
     removeCover: vi.fn(async () => undefined),
     deleteSchedule: vi.fn(async () => undefined),
+    channels: vi.fn(async () => ({ email: true, sms: false, slack: { configured: false, buttons: false, channel: false } })),
+    slackTest: vi.fn(async () => ({ detail: "Sent. Check the incidents channel in Slack." })),
   };
 });
 
@@ -164,6 +166,36 @@ describe("On-call page", () => {
   });
 });
 
+describe("How pages reach people", () => {
+  it("says which channels are set up", async () => {
+    render(<OncallPage />);
+    expect(await screen.findByText(/Not set up\. Add the Slack tokens/)).toBeInTheDocument();
+    expect(screen.getByText(/Not set up \(Twilio settings/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Send a test to Slack" })).not.toBeInTheDocument();
+  });
+
+  it("lets administrators send a test to Slack and shows why it failed", async () => {
+    auth.api.channels.mockResolvedValue({ email: true, sms: true, slack: { configured: true, buttons: false, channel: true } });
+    render(<OncallPage />);
+    expect(await screen.findByText(/buttons need SLACK_APP_TOKEN/)).toBeInTheDocument();
+    expect(screen.getByText(/On for Critical incidents/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Send a test to Slack" }));
+    expect(await screen.findByText("Sent. Check the incidents channel in Slack.")).toBeInTheDocument();
+    const { ApiError } = await import("@/lib/api");
+    auth.api.slackTest.mockRejectedValueOnce(new ApiError(409, "Invite the AegisFlow app to the channel (/invite @AegisFlow)"));
+    await userEvent.click(screen.getByRole("button", { name: "Send a test to Slack" }));
+    expect(await screen.findByText(/Invite the AegisFlow app/)).toBeInTheDocument();
+  });
+
+  it("hides the Slack test from everyone else", async () => {
+    auth.state.me = RESPONDER;
+    auth.api.channels.mockResolvedValue({ email: true, sms: true, slack: { configured: true, buttons: true, channel: true } });
+    render(<OncallPage />);
+    expect(await screen.findByText(/Pick up and Move to Review buttons work/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Send a test to Slack" })).not.toBeInTheDocument();
+  });
+});
+
 describe("Your on-call and an incident's paging", () => {
   it("lists what is paging you, with links to your work", async () => {
     auth.state.me = RESPONDER;
@@ -246,6 +278,9 @@ describe("Your on-call and an incident's paging", () => {
     expect(eventDetail({ event_type: "incident.paged",
       payload: { people: ["Ana"], target: "Primary on-call", step: 1, steps: 3, round: 1 } })).toBe(
       "Ana (Primary on-call) · step 1 of 3 · reminder 1");
+    expect(eventDetail({ event_type: "incident.paged",
+      payload: { people: ["Ana"], target: "Primary on-call", step: 1, steps: 2, emailed: 1, slacked: 1, texted: 2 } })).toBe(
+      "Ana (Primary on-call) · step 1 of 2 · sent 1 email, 1 Slack message, 2 texts");
     expect(eventDetail({ event_type: "incident.paging_stopped", payload: { reason: "Picked up by ana@example.com" } }))
       .toBe("Picked up by ana@example.com");
   });

@@ -91,6 +91,7 @@ _DEFAULTS = {
                                "stopped_at": None, "stopped_reason": None},
     "notifications": lambda: {"id": str(uuid.uuid4()), "incident_id": None, "kind": "page", "body": None,
                               "created_at": _now(), "read_at": None},
+    "slack_messages": lambda: {"id": str(uuid.uuid4()), "user_id": None, "created_at": _now()},
     "system_profiles": lambda: {"id": str(uuid.uuid4()), "filename": None, "uploaded_at": _now()},
     "triage_question_sets": lambda: {
         "id": str(uuid.uuid4()), "status": "draft", "rationale": None, "warnings": [], "profile_id": None,

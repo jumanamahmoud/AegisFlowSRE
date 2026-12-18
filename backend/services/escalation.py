@@ -20,7 +20,10 @@ paged, so a restart or two passes at once never page the same step twice.
 * Picking the incident up (Open → Mitigating) acknowledges it and stops
   paging; so does closing it, rating it below High, or turning paging off.
 * Paging a person = a dashboard notification plus an email, with times in
-  their own time zone. Every page, skip and stop is on the incident's timeline.
+  their own time zone, a Slack direct message (and the incidents channel's
+  message) when Slack is set up, and, for Critical incidents, a text to people
+  who asked for one on My account. Every page, skip and stop is on the
+  incident's timeline, with how many emails, Slack messages and texts went out.
 """
 
 from __future__ import annotations
@@ -38,11 +41,15 @@ from database.oncall_store import OncallStore
 from engine.oncall import parse_time, who_is_on_call, zone
 from models.incident import AuditEventType, IncidentStatus
 from services.notify import send_mail
+from services.slack import SlackNotifier
+from services.sms import Texter
 
 logger = logging.getLogger("aegisflow")
 
 #: Severities that page someone (severity 1-2).
 PAGEABLE_SEVERITIES = ("Critical", "High")
+#: Severities that also send a text to people who asked for one.
+TEXTED_SEVERITIES = ("Critical",)
 TICK_SECONDS = float(os.environ.get("ESCALATION_TICK_SECONDS", "15"))
 
 _wake = threading.Event()
@@ -64,11 +71,14 @@ def _iso(moment: datetime) -> str:
 class Escalator:
     def __init__(self, sb: Client, mailer: Callable[[list[str], str, str], bool] = send_mail,
                  now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
-                 emails: Callable[[Client], dict[str, str | None]] | None = None) -> None:
+                 emails: Callable[[Client], dict[str, str | None]] | None = None,
+                 slack: SlackNotifier | None = None, texter: Texter | None = None) -> None:
         self._sb = sb
         self.store = OncallStore(sb)
         self.incidents = IncidentStore(sb)
         self._mail = mailer
+        self.slack = slack
+        self._text = texter
         self._now = now
         if emails is None:
             from routers.admin import _emails_by_id  # the auth users' addresses
@@ -182,6 +192,11 @@ class Escalator:
         if timeline:
             self.incidents.append_event(page["incident_id"], AuditEventType.INCIDENT_PAGING_STOPPED,
                                         {"reason": reason, "acknowledged_by": by, "status": status})
+        if self.slack is not None and timeline:
+            try:
+                self.slack.refresh(page["incident_id"], note=f"Paging stopped: {reason}.")
+            except Exception:
+                logger.exception("escalation: couldn't update Slack")
 
     # --- paging ------------------------------------------------------------
 
@@ -208,13 +223,13 @@ class Escalator:
                 "next_at": _iso(due), "next_target": next_label,
             })
             return 0
-        emailed = self._notify(incident, users, label, step, len(steps), round_, due, next_label)
+        sent = self._notify(incident, users, label, step, len(steps), round_, due, next_label)
         self.store.update_page(incident["id"], {"step": step, "round": round_, "last_paged_at": _iso(now),
                                                 "next_due_at": _iso(due), "paged_user_ids": users})
         self.incidents.append_event(incident["id"], AuditEventType.INCIDENT_PAGED, {
             "step": step + 1, "steps": len(steps), "round": round_, "target": label,
             "user_ids": users, "people": [self._person(u)["name"] for u in users],
-            "emailed": emailed, "next_at": _iso(due), "next_target": next_label,
+            **sent, "next_at": _iso(due), "next_target": next_label,
         })
         return len(users)
 
@@ -225,7 +240,9 @@ class Escalator:
             self._people_cache = {
                 r["user_id"]: {"user_id": r["user_id"], "role": r.get("role"), "active": not r.get("disabled_at"),
                                "email": emails.get(r["user_id"]), "time_zone": r.get("time_zone"),
-                               "name": r.get("display_name") or emails.get(r["user_id"]) or "Someone"}
+                               "name": r.get("display_name") or emails.get(r["user_id"]) or "Someone",
+                               "phone": r.get("phone"), "sms_pages": bool(r.get("sms_pages")),
+                               "slack_user_id": r.get("slack_user_id")}
                 for r in rows
             }
         return self._people_cache
@@ -260,8 +277,10 @@ class Escalator:
         return self._person(user)["name"], [user] if self._person(user)["active"] else []
 
     def _notify(self, incident: dict, users: list[str], label: str, step: int, steps: int, round_: int,
-                due: datetime, next_label: str | None) -> int:
-        """A dashboard notification and an email for each person. Returns how many emails went out."""
+                due: datetime, next_label: str | None) -> dict:
+        """A dashboard notification, an email, a Slack message and (Critical
+        only, if they asked) a text for each person. Returns how many emails,
+        Slack direct messages and texts went out."""
         severity = incident.get("severity") or "Serious"
         service = incident.get("service_id") or "a service"
         summary = " ".join(str(incident.get("alert") or "").split())[:300]
@@ -290,7 +309,23 @@ class Escalator:
                     f"Pick it up (moves it to Mitigating and stops the escalation):\n{link}\n\n— AegisFlow")
             if self._mail([person["email"]], f"[AegisFlow] {severity}: {service} needs someone", body):
                 emailed += 1
-        return emailed
+        slacked = 0
+        if self.slack is not None:
+            names = ", ".join(self._person(u)["name"] for u in users)
+            try:
+                slacked = self.slack.page(incident, [self._person(u) for u in users],
+                                          f"Paged {names} as {label} (step {step + 1} of {steps}){again}.")
+            except Exception:
+                logger.exception("escalation: couldn't send to Slack")
+        texted = 0
+        if self._text is not None and severity in TEXTED_SEVERITIES:
+            sms = (f"AegisFlow: {severity} incident on {service} needs someone{again}. "
+                   f"You were paged as {label}. Pick it up: {link}")
+            for u in users:
+                person = self._person(u)
+                if person.get("sms_pages") and person.get("phone") and self._text(person["phone"], sms):
+                    texted += 1
+        return {"emailed": emailed, "slacked": slacked, "texted": texted}
 
 
 def _missing_tables(exc: Exception) -> bool:

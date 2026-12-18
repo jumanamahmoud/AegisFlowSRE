@@ -50,6 +50,17 @@ from routers.topology import router as topology_router
 from routers.incidents import router as incidents_router
 from services.analysis_queue import get_analysis_queue
 from services.escalation import Escalator, run_forever as run_escalation, wake as wake_escalation
+from services.slack import (
+    SlackActions,
+    SlackNotifier,
+    activate as activate_slack,
+    default_api as default_slack_api,
+    interaction_handler as slack_interaction_handler,
+    run_socket_mode,
+    slack_channel,
+    socket_configured,
+)
+from services.sms import send_sms, sms_configured
 
 configure_logging()
 logger = logging.getLogger("aegisflow")
@@ -142,8 +153,26 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # 8. Escalation (FR-21): page on-call people for serious incidents, in the
     #    background. ESCALATION_LOOP=off turns it off (e.g. a second backend).
     stop_escalation = threading.Event()
+
+    # 9. Slack and SMS (FR-22, FR-23): pages also go to Slack and, for Critical
+    #    incidents, by text. Slack's buttons arrive over Socket Mode; SLACK_LOOP=off
+    #    stops this copy listening for them. docs/notifications.md
+    slack_api = default_slack_api()
+    slack_notifier = SlackNotifier(get_supabase(), slack_api, slack_channel()) if slack_api else None
+    activate_slack(slack_notifier)
+    if slack_notifier and socket_configured() and os.environ.get("SLACK_LOOP", "on").lower() != "off":
+        actions = SlackActions(get_supabase(), slack_notifier, wake=wake_escalation)
+        threading.Thread(target=run_socket_mode,
+                         args=(os.environ["SLACK_APP_TOKEN"].strip(), slack_interaction_handler(actions),
+                               stop_escalation),
+                         name="slack", daemon=True).start()
+    texter = send_sms if sms_configured() else None
+    logger.info("Notification channels.", extra={"slack": bool(slack_notifier), "sms": bool(texter)})
+
     if os.environ.get("ESCALATION_LOOP", "on").lower() != "off":
-        threading.Thread(target=run_escalation, args=(lambda: Escalator(get_supabase()), stop_escalation),
+        threading.Thread(target=run_escalation,
+                         args=(lambda: Escalator(get_supabase(), slack=slack_notifier, texter=texter),
+                               stop_escalation),
                          name="escalation", daemon=True).start()
         logger.info("Escalation loop started.")
 
@@ -151,6 +180,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     yield
     stop_escalation.set()
     wake_escalation()
+    activate_slack(None)
 
     # 7. Shutdown: stop the queue (unstarted jobs stay 'queued' in the DB),
     #    then close the Neo4j driver pool

@@ -4,7 +4,8 @@ backend/routers/admin.py
 Accounts and roles (FR-32).
 
 GET  /auth/me                      — who am I, my name and my role (any signed-in user)
-PUT  /auth/me                      — change my own name (any signed-in user, audited)
+PUT  /auth/me                      — change my own name (audited), time zone, mobile number and texts
+POST /auth/me/slack                — find my Slack account by my email (any signed-in user)
 POST /auth/forgot-password         — email a "choose a new password" link (anyone; never says
                                      whether the address has an account; rate-limited)
 POST /auth/welcome                 — I've chosen my password: my invitation is accepted (any signed-in user)
@@ -54,6 +55,8 @@ from database.incident_store import IncidentStore
 from database.supabase_client import get_supabase
 from models.incident import AuditEventType
 from services.notify import send_mail
+from services.slack import active as active_slack
+from services.sms import normalise_phone
 
 logger = logging.getLogger(__name__)
 
@@ -69,12 +72,21 @@ class MeResponse(BaseModel):
     display_name: Optional[str] = None
     #: IANA time zone (e.g. "Europe/London"), detected by the browser; None until first seen.
     time_zone: Optional[str] = None
+    #: Mobile number in international form (+447700900123), for texts about Critical pages.
+    phone: Optional[str] = None
+    #: Text me when a Critical incident pages me.
+    sms_pages: bool = False
+    #: AegisFlow has found this person's Slack account (by their email).
+    slack_linked: bool = False
 
 
 class AccountUpdate(BaseModel):
-    """Either or both; a field left out stays as it is."""
+    """Any of these; a field left out stays as it is."""
     display_name: Optional[str] = Field(default=None, min_length=1, max_length=80)
     time_zone: Optional[str] = Field(default=None, min_length=1, max_length=64)
+    #: "" removes the number (and turns texts off).
+    phone: Optional[str] = Field(default=None, max_length=32)
+    sms_pages: Optional[bool] = None
 
 
 _EMAIL_PATTERN = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
@@ -124,11 +136,16 @@ def _display_name(sb: Client, user_id: str) -> str | None:
     return _account(sb, user_id).get("display_name")
 
 
+def _me(user: Principal, account: dict) -> MeResponse:
+    return MeResponse(user_id=user.user_id, email=user.email, role=user.role,
+                      display_name=account.get("display_name"), time_zone=account.get("time_zone"),
+                      phone=account.get("phone"), sms_pages=bool(account.get("sms_pages")),
+                      slack_linked=bool(account.get("slack_user_id")))
+
+
 @auth_router.get("/me", response_model=MeResponse)
 def who_am_i(sb: Client = Depends(get_supabase), user: Principal = Depends(get_current_user)) -> MeResponse:
-    account = _account(sb, user.user_id)
-    return MeResponse(user_id=user.user_id, email=user.email, role=user.role,
-                      display_name=account.get("display_name"), time_zone=account.get("time_zone"))
+    return _me(user, _account(sb, user.user_id))
 
 
 @auth_router.put("/me", response_model=MeResponse)
@@ -137,12 +154,13 @@ def update_me(
     sb: Client = Depends(get_supabase),
     user: Principal = Depends(get_current_user),
 ) -> MeResponse:
-    """Change your own name (shown on incidents and in the people list) and/or
-    time zone (the dashboard sends the one your browser uses; on-call emails
-    show times in it)."""
+    """Change your own name (shown on incidents and in the people list), time
+    zone (the dashboard sends the one your browser uses; on-call emails show
+    times in it), mobile number, and whether Critical pages text you."""
     account = _account(sb, user.user_id)
     previous = account.get("display_name")
     name, zone_name = previous, account.get("time_zone")
+    phone, sms_pages = account.get("phone"), bool(account.get("sms_pages"))
     if payload.display_name is not None:
         name = " ".join(payload.display_name.split())
         if not name:
@@ -151,14 +169,51 @@ def update_me(
         if not valid_zone(payload.time_zone):
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="That isn't a time zone AegisFlow knows")
         zone_name = payload.time_zone
-    changes = {k: v for k, v in (("display_name", name), ("time_zone", zone_name)) if v != account.get(k)}
+    if payload.phone is not None:
+        if not payload.phone.strip():
+            phone, sms_pages = None, False
+        else:
+            phone = normalise_phone(payload.phone)
+            if not phone:
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                    detail="Enter the number in international form, starting with + and the "
+                                           "country code, e.g. +44 7700 900123")
+    if payload.sms_pages is not None:
+        if payload.sms_pages and not phone:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Add your mobile number first")
+        sms_pages = payload.sms_pages
+    wanted = {"display_name": name, "time_zone": zone_name, "phone": phone, "sms_pages": sms_pages}
+    changes = {k: v for k, v in wanted.items() if v != (bool(account.get(k)) if k == "sms_pages" else account.get(k))}
     if changes:
         sb.table("user_roles").update(changes).eq("user_id", user.user_id).execute()
     if "display_name" in changes:
         IncidentStore(sb).append_event(None, AuditEventType.USER_RENAMED,
                                        {"user_id": user.user_id, "from": previous, "to": name}, actor=user.actor)
-    return MeResponse(user_id=user.user_id, email=user.email, role=user.role, display_name=name,
-                      time_zone=zone_name)
+    return _me(user, {**account, **wanted})
+
+
+class SlackLinkResponse(MeResponse):
+    #: AegisFlow sent you a direct message in Slack to show it can reach you.
+    messaged: bool = False
+
+
+@auth_router.post("/me/slack", response_model=SlackLinkResponse)
+def find_me_in_slack(sb: Client = Depends(get_supabase),
+                     user: Principal = Depends(get_current_user)) -> SlackLinkResponse:
+    """Look for a Slack member with your email, so Slack messages and buttons
+    know who you are, and send them a short direct message to confirm. 409
+    when Slack isn't set up or no member has your email."""
+    notifier = active_slack()
+    if notifier is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="Slack isn't set up on this AegisFlow")
+    account = _account(sb, user.user_id)
+    found = notifier.slack_id({"user_id": user.user_id, "email": user.email, "slack_user_id": None})
+    if not found:
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            detail="No Slack member has your email. Use the same email in Slack as here, "
+                                   "then try again.")
+    messaged = notifier.confirm_link(found)
+    return SlackLinkResponse(**_me(user, {**account, "slack_user_id": found}).model_dump(), messaged=messaged)
 
 
 # "Forgot password" emails to one address: one every 10 minutes, 5 a day.
