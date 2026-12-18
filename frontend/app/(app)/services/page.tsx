@@ -16,7 +16,7 @@ export default function ServicesPage() {
   return (
     <div className="space-y-5">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Services</h1>
+        <h1 className="text-3xl font-bold tracking-tight">Services</h1>
         <p className="text-sm text-muted-foreground">What triage is told about each service when an alert comes in.</p>
       </div>
 
@@ -45,7 +45,7 @@ export default function ServicesPage() {
         <Card>
           <CardBody className="overflow-x-auto">
             <table className="w-full min-w-2xl text-left text-sm">
-              <thead className="text-xs text-muted-foreground">
+              <thead className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
                 <tr className="border-b">
                   <th className="py-2 pr-4 font-medium">Service</th>
                   <th className="py-2 pr-4 font-medium">Tier</th>

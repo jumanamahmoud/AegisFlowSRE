@@ -412,7 +412,19 @@ def _paging_view(page: dict | None, sb: Client, store: OncallStore, people: dict
         "started_at": page.get("started_at"), "last_paged_at": page.get("last_paged_at"),
         "next_at": page.get("next_due_at") if page["status"] == "active" else None, "next_target": nxt,
         "stopped_at": page.get("stopped_at"), "stopped_reason": page.get("stopped_reason"),
+        **_sent_totals(sb, page["incident_id"]),
     }
+
+
+def _sent_totals(sb: Client, incident_id: str) -> dict[str, int]:
+    """How many emails, Slack messages and texts the pages for an incident sent, all steps together."""
+    events = (sb.table("audit_events").select("payload").eq("incident_id", incident_id)
+              .eq("event_type", AuditEventType.INCIDENT_PAGED.value).execute().data or [])
+    totals = {"emailed": 0, "slacked": 0, "texted": 0}
+    for e in events:
+        for key in totals:
+            totals[key] += int((e.get("payload") or {}).get(key) or 0)
+    return totals
 
 
 @router.get("/oncall/incidents/{incident_id}")
@@ -460,11 +472,27 @@ def _my_oncall(sb: Client, user: Principal, days: int) -> dict:
     paging = [p for p in store.active_pages() if user.user_id in (p.get("paged_user_ids") or [])]
     incidents = IncidentStore(sb).get_many([p["incident_id"] for p in paging]) if paging else []
     by_id = {i["id"]: i for i in incidents}
-    paged = [{"incident_id": p["incident_id"], "severity": by_id.get(p["incident_id"], {}).get("severity"),
-              "service_id": by_id.get(p["incident_id"], {}).get("service_id"),
-              "alert": by_id.get(p["incident_id"], {}).get("alert"),
-              "paged_at": p.get("last_paged_at"), "next_at": p.get("next_due_at")}
-             for p in paging if p["incident_id"] in by_id]
+    # The latest "paged" event of each: who it was paged as and how it reached people.
+    latest: dict[str, dict] = {}
+    if paging:
+        events = (sb.table("audit_events").select("incident_id,payload,occurred_at")
+                  .eq("event_type", AuditEventType.INCIDENT_PAGED.value)
+                  .in_("incident_id", [p["incident_id"] for p in paging])
+                  .order("occurred_at", desc=True).execute().data or [])
+        for e in events:
+            latest.setdefault(e["incident_id"], e.get("payload") or {})
+    paged = []
+    for p in paging:
+        inc = by_id.get(p["incident_id"])
+        if not inc:
+            continue
+        ev = latest.get(p["incident_id"], {})
+        paged.append({"incident_id": p["incident_id"], "number": inc.get("number"), "severity": inc.get("severity"),
+                      "service_id": inc.get("service_id"), "alert": inc.get("alert"),
+                      "paged_at": p.get("last_paged_at"), "next_at": p.get("next_due_at"),
+                      "target": ev.get("target"), "step": ev.get("step"), "steps": ev.get("steps"),
+                      "next_target": ev.get("next_target"),
+                      "emailed": ev.get("emailed", 0), "slacked": ev.get("slacked", 0), "texted": ev.get("texted", 0)})
     return {"on_call_now": on_call_now, "shifts": sorted(mine, key=lambda s: s["starts_at"]),
             "paged": sorted(paged, key=lambda p: p["paged_at"] or "", reverse=True)}
 

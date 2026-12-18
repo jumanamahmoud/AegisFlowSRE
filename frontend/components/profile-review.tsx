@@ -245,7 +245,7 @@ function ParsedProfile({ content }: { content: ProfileContent }) {
   return (
     <div className="overflow-x-auto">
       <table className="w-full min-w-2xl text-left text-sm">
-        <thead className="text-xs text-muted-foreground">
+        <thead className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
           <tr className="border-b">
             <th className="py-2 pr-4 font-medium">Service</th>
             <th className="py-2 pr-4 font-medium">Tier</th>

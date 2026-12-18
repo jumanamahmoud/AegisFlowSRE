@@ -69,7 +69,7 @@ export default function OncallPage() {
   return (
     <div className="space-y-5">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Schedule</h1>
+        <h1 className="text-3xl font-bold tracking-tight">Schedule</h1>
         <p className="max-w-3xl text-sm text-muted-foreground">
           Who answers when a High or Critical incident comes in. Each schedule hands over once a week to the next person
           in its rotation; cover lets someone else take a shift. If nobody picks an incident up (moves it to
@@ -426,7 +426,7 @@ function ScheduleCard({
         <details>
           <summary className="cursor-pointer text-muted-foreground">Next four weeks</summary>
           <table className="mt-2 w-full text-left text-sm">
-            <thead className="text-xs text-muted-foreground">
+            <thead className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
               <tr>
                 <th className="py-1 font-normal">From</th>
                 <th className="py-1 font-normal">Until</th>

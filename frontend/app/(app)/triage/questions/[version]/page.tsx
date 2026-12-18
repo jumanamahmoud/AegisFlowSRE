@@ -86,7 +86,7 @@ function QuestionSetView({ version }: { version: number }) {
         <>
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <h1 className="flex flex-wrap items-center gap-2 text-2xl font-semibold tracking-tight">
+              <h1 className="flex flex-wrap items-center gap-2 text-3xl font-bold tracking-tight">
                 {versionLabel(version)}
                 <QuestionSetBadge status={data.status} active={data.active} />
               </h1>

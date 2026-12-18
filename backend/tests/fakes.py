@@ -318,6 +318,7 @@ class _Query:
                 _check_timestamps(self._table, row)
                 if self._table == "incidents":
                     _check_active_fingerprint(rows, row)
+                    row.setdefault("number", max((r.get("number") or 0 for r in rows), default=0) + 1)
                 if self._table == "triage_question_sets":
                     _check_question_sets(rows, row)
                 if self._table == "api_keys" and any(r["key_hash"] == row["key_hash"] for r in rows):

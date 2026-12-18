@@ -21,10 +21,13 @@ export function AssigneeControl({
   incident,
   people,
   onChanged,
+  large = false,
 }: {
   incident: Pick<Incident, "id" | "status" | "assigned_to" | "assigned_to_email">;
   people: Person[] | undefined;
   onChanged?: (updated: Incident) => void;
+  /** The incident page's header size (h-9, normal text) instead of the compact one. */
+  large?: boolean;
 }) {
   const { api } = useAuth();
   const me = useMe();
@@ -67,7 +70,11 @@ export function AssigneeControl({
         disabled={saving}
         title={incident.assigned_to_email ?? "Nobody is working on this yet"}
         onChange={(e) => void assign(e.target.value || null)}
-        className="h-7 max-w-40 cursor-pointer rounded-md border border-input bg-background px-2 pr-7 text-xs outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-wait disabled:opacity-60"
+        className={
+          large
+            ? "h-9 max-w-56 cursor-pointer rounded-lg border border-input bg-card px-3 pr-8 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-wait disabled:opacity-60"
+            : "h-7 max-w-40 cursor-pointer rounded-md border border-input bg-background px-2 pr-7 text-xs outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-wait disabled:opacity-60"
+        }
       >
         <option value="">Unassigned</option>
         {incident.assigned_to && !listed ? (

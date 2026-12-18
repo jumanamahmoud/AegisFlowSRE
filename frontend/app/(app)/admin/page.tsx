@@ -42,7 +42,7 @@ export default function AdminPage() {
     <AdminOnly>
       <div className="space-y-5">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Admin</h1>
+          <h1 className="text-3xl font-bold tracking-tight">Admin</h1>
           <p className="text-sm text-muted-foreground">People and their roles, and the keys monitoring tools use.</p>
         </div>
         <People />
@@ -197,7 +197,7 @@ function People() {
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full min-w-3xl text-left text-sm">
-              <thead className="text-xs text-muted-foreground">
+              <thead className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
                 <tr className="border-b">
                   <th className="py-2 pr-4 font-medium">Person</th>
                   <th className="py-2 pr-4 font-medium">Role</th>
@@ -792,7 +792,7 @@ function ApiKeys() {
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full min-w-2xl text-left text-sm">
-              <thead className="text-xs text-muted-foreground">
+              <thead className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
                 <tr className="border-b">
                   <th className="py-2 pr-4 font-medium">Name</th>
                   <th className="py-2 pr-4 font-medium">Tool</th>

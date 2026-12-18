@@ -108,7 +108,7 @@ function Profiles() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Set up triage for your system</h1>
+        <h1 className="text-3xl font-bold tracking-tight">Set up triage for your system</h1>
         <p className="max-w-3xl text-sm text-muted-foreground">
           Three steps turn a description of your system into the questions every alert is rated with. Each step unlocks
           the next, and nothing changes in live triage until you activate a version in step 3.

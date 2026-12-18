@@ -116,15 +116,18 @@ export function NotificationBell() {
   return (
     <div className="relative" ref={box}>
       <Button
-        variant="ghost"
-        size="sm"
+        variant="outline"
+        size="icon"
+        className="relative rounded-lg"
         aria-label={unread ? `Notifications: ${unread} unread` : "Notifications"}
         aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
       >
-        {unread ? <BellRing className="text-destructive" aria-hidden /> : <Bell aria-hidden />}
+        {unread ? <BellRing aria-hidden /> : <Bell aria-hidden />}
         {unread ? (
-          <span className="rounded-full bg-destructive px-1.5 text-xs font-medium text-white">{unread}</span>
+          <span className="absolute -top-1.5 -right-1.5 flex min-w-5 items-center justify-center rounded-full bg-destructive px-1 text-[0.65rem] leading-5 font-semibold text-white ring-2 ring-background">
+            {unread > 99 ? "99+" : unread}
+          </span>
         ) : null}
       </Button>
       {open ? (

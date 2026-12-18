@@ -158,3 +158,9 @@ class AuditEventType(str, Enum):
 ACTIVE_STATUSES: frozenset[IncidentStatus] = frozenset(
     {IncidentStatus.OPEN, IncidentStatus.ACKNOWLEDGED, IncidentStatus.MITIGATING}
 )
+
+
+def incident_ref(incident: dict) -> str:
+    """The incident's short name, e.g. "INC-418", or "" before it has a number."""
+    number = incident.get("number")
+    return f"INC-{number}" if number else ""

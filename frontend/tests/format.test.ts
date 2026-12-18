@@ -70,8 +70,10 @@ describe("labels", () => {
   });
 
   it("colours severities", () => {
-    expect(severityTone("High")).toBe("danger");
-    expect(severityTone("Moderate")).toBe("warning");
+    expect(severityTone("Critical")).toBe("danger");
+    expect(severityTone("High")).toBe("warning");
+    expect(severityTone("Moderate")).toBe("info");
+    expect(severityTone("Low")).toBe("neutral");
     expect(severityTone(null)).toBe("neutral");
   });
 

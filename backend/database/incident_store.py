@@ -291,6 +291,10 @@ class IncidentStore:
             return []
         return self._sb.table(INCIDENTS).select("*").in_("id", ids).execute().data
 
+    def review_count(self) -> int:
+        """How many incidents wait for a person to check their triage (the review queue)."""
+        return len(self._sb.table(INCIDENTS).select("id").eq("needs_review", True).execute().data or [])
+
     def status_counts(self) -> dict[str, int]:
         """How many incidents are in each status (for the dashboard header)."""
         counts = {s.value: 0 for s in IncidentStatus}

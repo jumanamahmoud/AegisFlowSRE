@@ -80,11 +80,13 @@ function LoginForm() {
 
 export default function LoginPage() {
   return (
-    <main className="flex flex-1 items-center justify-center bg-muted/40 px-4 py-16">
+    <main className="flex flex-1 items-center justify-center bg-background px-4 py-16">
       <div className="w-full max-w-sm rounded-xl border bg-card p-8 shadow-sm">
         <div className="mb-6 flex flex-col items-center gap-2 text-center">
-          <ShieldAlert className="size-8" aria-hidden />
-          <h1 className="text-xl font-semibold">Sign in to AegisFlow</h1>
+          <span className="flex size-11 items-center justify-center rounded-xl bg-primary text-primary-foreground">
+            <ShieldAlert className="size-6" aria-hidden />
+          </span>
+          <h1 className="text-xl font-bold tracking-tight">Sign in to AegisFlow</h1>
           <p className="text-sm text-muted-foreground">Incident response dashboard</p>
         </div>
         <Suspense>

@@ -31,7 +31,7 @@ export default function QuestionSetsPage() {
     <div className="space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Triage questions</h1>
+          <h1 className="text-3xl font-bold tracking-tight">Triage questions</h1>
           <p className="max-w-2xl text-sm text-muted-foreground">
             The wording used to rate every alert. A new version must pass calibration and be approved before it can be
             activated.

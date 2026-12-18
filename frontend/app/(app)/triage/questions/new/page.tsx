@@ -43,7 +43,7 @@ function NewQuestionSet() {
         All versions
       </Link>
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight">New version</h1>
+        <h1 className="text-3xl font-bold tracking-tight">New version</h1>
         <p className="max-w-2xl text-sm text-muted-foreground">
           Starts from {versionLabel(from)}. Saving makes a draft; triage doesn&apos;t change until a draft has passed
           calibration, been approved and been activated.

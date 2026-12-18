@@ -2,13 +2,13 @@
 
 import { Menu } from "@base-ui/react/menu";
 import { cn } from "cn";
-import { ChevronDown, LogOut, Settings, ShieldAlert, UserRound } from "lucide-react";
+import { ChevronDown, LogOut, Settings, ShieldAlert, Siren, UserRound } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-import { HealthIndicator, IncidentSummary } from "@/components/health-indicator";
+import { HealthIndicator } from "@/components/health-indicator";
 import { NotificationBell, TimeZoneSync } from "@/components/notifications";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { hasRole, useAuth, useMe } from "@/lib/auth";
 import type { Role } from "@/lib/types";
 
@@ -47,8 +47,8 @@ const NAV: NavEntry[] = [
 
 const linkClass = (active: boolean) =>
   cn(
-    "flex items-center gap-1 rounded-md px-2.5 py-1.5 whitespace-nowrap transition-colors hover:bg-muted",
-    active ? "bg-muted font-medium text-foreground" : "text-muted-foreground",
+    "flex items-center gap-1 rounded-lg px-3 py-1.5 font-medium whitespace-nowrap transition-colors",
+    active ? "bg-accent text-accent-foreground" : "text-muted-foreground hover:bg-muted hover:text-foreground",
   );
 
 function isActive(item: NavLink, pathname: string): boolean {
@@ -59,7 +59,7 @@ function NavDropdown({ menu, items, pathname }: { menu: NavMenu; items: NavLink[
   const active = items.some((item) => isActive(item, pathname));
   return (
     <Menu.Root>
-      <Menu.Trigger className={cn(linkClass(active), "group data-[popup-open]:bg-muted")}>
+      <Menu.Trigger className={cn(linkClass(active), "group data-[popup-open]:bg-muted data-[popup-open]:text-foreground")}>
         {menu.label}
         <ChevronDown className="size-3.5 transition-transform group-data-[popup-open]:rotate-180" aria-hidden />
       </Menu.Trigger>
@@ -97,14 +97,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="flex min-h-full flex-1 flex-col">
-      <header className="sticky top-0 z-10 border-b bg-background/90 backdrop-blur">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 gap-y-1.5 px-4 pt-2.5 sm:gap-x-6">
-          <Link href="/alerts" className="flex shrink-0 items-center gap-2 font-semibold">
-            <ShieldAlert className="size-5" aria-hidden />
+      <header className="sticky top-0 z-10 border-b bg-card/95 backdrop-blur">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5 sm:px-6 2xl:flex-nowrap 2xl:gap-x-6">
+          <Link href="/alerts" className="flex shrink-0 items-center gap-2 text-lg font-bold tracking-tight">
+            <span className="flex size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
+              <ShieldAlert className="size-4.5" aria-hidden />
+            </span>
             AegisFlow
           </Link>
           <nav
-            className="order-last -mx-2.5 flex w-full min-w-0 items-center gap-1 overflow-x-auto pb-2 text-sm"
+            className="order-last -mx-1 flex w-full min-w-0 items-center gap-1 overflow-x-auto text-sm 2xl:order-none 2xl:mx-0 2xl:w-auto"
             aria-label="Main"
           >
             {NAV.map((entry) => {
@@ -129,10 +131,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             })}
           </nav>
           <div className="ml-auto flex shrink-0 items-center gap-2 sm:gap-3">
-            <IncidentSummary />
             <HealthIndicator />
             <NotificationBell />
             <TimeZoneSync />
+            {hasRole(me, "responder") ? (
+              <Link href="/tickets/new" className={buttonVariants({ size: "lg", className: "rounded-lg px-3.5" })}>
+                <Siren aria-hidden />
+                <span className="hidden sm:inline">File a ticket</span>
+              </Link>
+            ) : null}
             <Link
               href="/account"
               title="My account"
@@ -142,11 +149,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted">
                 <UserRound className="size-4" aria-hidden />
               </span>
-              <span className="hidden lg:block">
+              <span className="hidden md:block">
                 <span className="block font-medium">{me.display_name || me.email || "Signed in"}</span>
                 <span className="block text-muted-foreground capitalize">{me.role}</span>
               </span>
-              <span className="lg:hidden">My account</span>
+              <span className="sr-only md:hidden">My account</span>
             </Link>
             {/* The settings page isn't built yet. */}
             <Button
@@ -168,12 +175,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               className="text-destructive hover:bg-destructive/10 hover:text-destructive"
             >
               <LogOut aria-hidden />
-              <span className="hidden sm:inline">Sign out</span>
+              <span className="hidden lg:inline">Sign out</span>
             </Button>
           </div>
         </div>
       </header>
-      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6">{children}</main>
+      <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-8 sm:px-6">{children}</main>
     </div>
   );
 }

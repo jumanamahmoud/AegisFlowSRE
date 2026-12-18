@@ -26,7 +26,7 @@ export function TriageCheck({
   const me = useMe();
   const review = incident.needs_review;
   const [opened, setOpened] = useState(false);
-  const open = review || opened; // always open while a review is waiting
+  const open = opened;
   const [category, setCategory] = useState(incident.incident_category ?? "");
   const [severity, setSeverity] = useState(incident.severity ?? "");
   const [note, setNote] = useState("");
@@ -57,11 +57,11 @@ export function TriageCheck({
   const changedSeverity = severity && severity !== incident.severity;
   const changed = Boolean(changedCategory || changedSeverity);
 
-  async function save() {
+  async function save(confirmOnly = false) {
     setSaving(true);
     setError(null);
     try {
-      const updated = changed
+      const updated = changed && !confirmOnly
         ? await api.correctTriage(incident.id, {
             incident_category: changedCategory ? (category as Category) : undefined,
             severity: changedSeverity ? (severity as Severity) : undefined,
@@ -80,11 +80,23 @@ export function TriageCheck({
 
   if (!open) {
     return (
-      <div className="space-y-1 pt-2">
+      <div className="space-y-2">
         {corrected}
-        <Button variant="link" size="sm" className="h-auto px-0" onClick={() => setOpened(true)}>
-          Correct the category or severity
-        </Button>
+        {error && review ? (
+          <p role="alert" className="text-xs text-destructive">
+            {error}
+          </p>
+        ) : null}
+        <div className="flex flex-wrap items-center gap-2">
+          {review ? (
+            <Button variant="outline" size="lg" disabled={saving} onClick={() => void save(true)}>
+              {saving ? "Saving…" : "Confirm triage"}
+            </Button>
+          ) : null}
+          <Button variant="ghost" size="lg" className="text-muted-foreground" disabled={saving} onClick={() => setOpened(true)}>
+            Correct category or severity
+          </Button>
+        </div>
       </div>
     );
   }
@@ -134,24 +146,22 @@ export function TriageCheck({
         </p>
       ) : null}
       <div className="flex flex-wrap items-center gap-2">
-        <Button type="submit" disabled={saving || (!changed && !review)}>
+        <Button type="submit" size="lg" disabled={saving || (!changed && !review)}>
           {saving ? "Saving…" : changed ? "Save correction" : "Confirm it's right"}
         </Button>
-        {!review ? (
-          <Button
-            type="button"
-            variant="ghost"
-            disabled={saving}
-            onClick={() => {
-              setOpened(false);
-              setError(null);
-              setCategory(incident.incident_category ?? "");
-              setSeverity(incident.severity ?? "");
-            }}
-          >
-            Cancel
-          </Button>
-        ) : null}
+        <Button
+          type="button"
+          variant="ghost"
+          disabled={saving}
+          onClick={() => {
+            setOpened(false);
+            setError(null);
+            setCategory(incident.incident_category ?? "");
+            setSeverity(incident.severity ?? "");
+          }}
+        >
+          Cancel
+        </Button>
       </div>
     </form>
   );

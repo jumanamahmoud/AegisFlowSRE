@@ -39,7 +39,7 @@ from database.incident_store import (
     IncidentNotFoundError,
     IncidentStore,
 )
-from models.incident import IncidentStatus, InvalidTransitionError
+from models.incident import IncidentStatus, InvalidTransitionError, incident_ref
 
 logger = logging.getLogger("aegisflow")
 
@@ -137,10 +137,13 @@ def incident_message(incident: dict, note: str | None = None) -> tuple[str, list
     service = incident.get("service_id") or "a service"
     summary = _escape(" ".join(str(incident.get("alert") or "").split())[:300])
     link = f"{dashboard_url()}/incidents/{incident['id']}"
-    text = f"{severity} incident on {service}: {_status_line(incident).replace('*', '')}"
+    ref = incident_ref(incident)
+    lead = f"{ref}: " if ref else ""
+    text = f"{lead}{severity} incident on {service}: {_status_line(incident).replace('*', '')}"
     blocks: list[dict] = [
         {"type": "section", "text": {"type": "mrkdwn",
-                                     "text": f"*{_escape(severity)}* incident on `{_escape(service)}`\n{summary}"}},
+                                     "text": f"{('*' + ref + '* · ') if ref else ''}*{_escape(severity)}* incident on "
+                                             f"`{_escape(service)}`\n{summary}"}},
         {"type": "context", "elements": [{"type": "mrkdwn", "text": f"{_status_line(incident)} · opened "
                                                                     f"{_when(incident.get('created_at'))}"}]},
     ]

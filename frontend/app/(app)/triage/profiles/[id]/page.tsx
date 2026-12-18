@@ -81,7 +81,7 @@ function EditProfile() {
       ) : (
         <>
           <div>
-            <h1 className="text-2xl font-semibold tracking-tight">
+            <h1 className="text-3xl font-bold tracking-tight">
               {data.summary?.system ?? "System profile"}
             </h1>
             <p className="max-w-3xl text-sm text-muted-foreground">

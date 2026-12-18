@@ -87,7 +87,7 @@ function NewTicketForm() {
         Alerts &amp; tickets
       </Link>
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight">File a ticket</h1>
+        <h1 className="text-3xl font-bold tracking-tight">File a ticket</h1>
         <p className="text-sm text-muted-foreground">
           For problems a person noticed that no monitoring tool caught, such as a customer report. AegisFlow treats a
           ticket like an alert: it opens an incident and is triaged, repeats join the open incident, and maintenance

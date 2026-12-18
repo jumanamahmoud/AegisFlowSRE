@@ -38,10 +38,11 @@ export function statusTone(status: IncidentStatus): Tone {
     case "open":
       return "danger";
     case "acknowledged":
-      return "warning";
     case "mitigating":
       return "info";
     case "resolved":
+      return "warning"; // Review: waiting for someone to check and close it
+    case "closed":
       return "success";
     default:
       return "neutral";
@@ -51,17 +52,22 @@ export function statusTone(status: IncidentStatus): Tone {
 export function severityTone(severity: string | null | undefined): Tone {
   switch ((severity || "").toLowerCase()) {
     case "critical":
-    case "high":
       return "danger";
+    case "high":
+      return "warning";
     case "moderate":
     case "medium":
-      return "warning";
-    case "low":
-    case "minimal":
       return "info";
     default:
       return "neutral";
   }
+}
+
+/** Severity on Jev's 0-3 scale (Low 0 … Critical 3), as shown before its name. */
+export function severityLevel(severity: string | null | undefined): number | null {
+  const levels: Record<string, number> = { critical: 3, high: 2, moderate: 1, medium: 1, low: 0, minimal: 0 };
+  const level = levels[(severity || "").toLowerCase()];
+  return level === undefined ? null : level;
 }
 
 export const ANALYSIS_LABELS: Record<AnalysisStatus, string> = {
@@ -130,6 +136,39 @@ export function alertNameToSentence(name: string): string {
 }
 
 /** The incident's name: the alert's first line, without the "[source]" prefix, as a sentence. */
+/** "INC-418", or a short form of the id before incidents had numbers. */
+export function incidentRef(incident: { id: string; number?: number | null }): string {
+  return incident.number ? `INC-${incident.number}` : `#${incident.id.slice(0, 8)}`;
+}
+
+/** "14:08" today, "18 Dec 14:08" otherwise, in your own time zone. */
+export function formatTimeShort(iso: string | null | undefined, now: Date = new Date()): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  if (d.toDateString() === now.toDateString()) return time;
+  return `${d.getDate()} ${d.toLocaleString("en-GB", { month: "short" })} ${time}`;
+}
+
+/** "4m ago", "2h ago", "3d ago". */
+export function agoText(iso: string | null | undefined, now: Date = new Date()): string {
+  if (!iso) return "";
+  const minutes = Math.max(0, Math.round((now.getTime() - new Date(iso).getTime()) / 60_000));
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.round(minutes / 60);
+  return hours < 48 ? `${hours}h ago` : `${Math.round(hours / 24)}d ago`;
+}
+
+/** The browser's time zone abbreviation, e.g. "GMT+8" or "PST". */
+export function zoneAbbreviation(at: Date = new Date()): string {
+  const part = new Intl.DateTimeFormat(undefined, { timeZoneName: "short" })
+    .formatToParts(at)
+    .find((p) => p.type === "timeZoneName");
+  return part?.value ?? "";
+}
+
 export function incidentTitle(incident: Pick<Incident, "alert" | "service_id">): string {
   const first = (incident.alert || "").split("\n").find((line) => line.trim()) ?? "";
   const title = alertNameToSentence(first.replace(/^\[[^\]]+\]\s*/, ""));
@@ -178,11 +217,20 @@ export function searchKey(text: string): string {
   return text.toLowerCase().replace(/[^a-z0-9]+/g, "");
 }
 
-export function matchesSearch(incident: Pick<Incident, "alert" | "service_id">, query: string): boolean {
+export function matchesSearch(
+  incident: Pick<Incident, "alert" | "service_id"> & { number?: number | null },
+  query: string,
+): boolean {
   const q = searchKey(query);
   if (!q) return true;
   const firstLine = (incident.alert || "").split("\n")[0] ?? "";
-  return searchKey(incidentTitle(incident)).includes(q) || searchKey(firstLine).includes(q);
+  const ref = incident.number ? searchKey(`INC-${incident.number}`) : "";
+  return (
+    searchKey(incidentTitle(incident)).includes(q) ||
+    searchKey(firstLine).includes(q) ||
+    searchKey(incident.service_id || "").includes(q) ||
+    (!!ref && (ref === q || ref.includes(q)))
+  );
 }
 
 export function timeAgo(iso: string | null | undefined, now: Date = new Date()): string {

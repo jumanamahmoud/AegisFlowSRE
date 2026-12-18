@@ -26,7 +26,7 @@ export default function MaintenancePage() {
   return (
     <div className="space-y-5">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Maintenance</h1>
+        <h1 className="text-3xl font-bold tracking-tight">Maintenance</h1>
         <p className="text-sm text-muted-foreground">
           During a maintenance window, alerts for that service are recorded but open no incident and notify
           nobody.

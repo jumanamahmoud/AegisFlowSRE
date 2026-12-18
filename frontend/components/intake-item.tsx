@@ -10,11 +10,11 @@ import type { AlertRecord, Incident } from "@/lib/types";
 const HIDDEN_LABELS = new Set(["service", "service_id", "alertname", "severity", "priority"]);
 
 const BADGE =
-  "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium whitespace-nowrap ring-1 ring-inset";
+  "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium whitespace-nowrap ring-1 ring-inset";
 const TICKET_TONE =
   "bg-violet-50 text-violet-800 ring-violet-200 dark:bg-violet-950/60 dark:text-violet-200 dark:ring-violet-800";
 const ALERT_TONE =
-  "bg-slate-100 text-slate-800 ring-slate-300 dark:bg-slate-800 dark:text-slate-100 dark:ring-slate-600";
+  "bg-blue-50 text-blue-900 ring-blue-200 dark:bg-blue-950/60 dark:text-blue-100 dark:ring-blue-800";
 
 export const isTicketSource = (source: string | null | undefined) => source === "manual";
 
@@ -22,12 +22,12 @@ export const isTicketSource = (source: string | null | undefined) => source === 
  * "Ticket" (a person filed it), "Alert · <tool>" (a monitoring tool sent it),
  * or "API" (made directly through the API, with no alert behind it).
  */
-export function TypeBadge({ source }: { source: string | null | undefined }) {
+export function TypeBadge({ source, detail }: { source: string | null | undefined; detail?: string | null }) {
   if (isTicketSource(source)) {
     return (
       <span className={`${BADGE} ${TICKET_TONE}`}>
         <UserRound className="size-3" aria-hidden />
-        Ticket
+        Ticket{detail ? ` · ${detail}` : ""}
       </span>
     );
   }
@@ -42,7 +42,7 @@ export function TypeBadge({ source }: { source: string | null | undefined }) {
   return (
     <span className={`${BADGE} ${ALERT_TONE}`}>
       <Bell className="size-3" aria-hidden />
-      Alert · {sourceName(source)}
+      Alert · {detail ?? sourceName(source)}
     </span>
   );
 }

@@ -23,7 +23,7 @@ vi.mock("@/lib/auth", async (importOriginal) => {
 });
 
 import OncallPage from "@/app/(app)/oncall/page";
-import { IncidentPagingCard, MyOncallCard, untilText } from "@/components/oncall";
+import { IncidentPagingCard, MyOncallCard, channelsText, countdown, untilText } from "@/components/oncall";
 import { NotificationBell, TimeZoneSync } from "@/components/notifications";
 
 const ADMIN: Me = { user_id: "u-ada", email: "ada@example.com", role: "admin", display_name: "Ada" };
@@ -60,6 +60,7 @@ beforeEach(() => {
     ]),
     listServices: vi.fn(async () => [{ id: "payment-service", retired_at: null }]),
     myOncall: vi.fn(async () => ({ on_call_now: [], shifts: [], paged: [] })),
+    listIncidents: vi.fn(async () => [{ id: "x" }, { id: "y" }]),
     updatePolicy: vi.fn(async () => POLICY),
     createPolicy: vi.fn(async () => POLICY),
     createSchedule: vi.fn(async () => SCHEDULE),
@@ -197,19 +198,43 @@ describe("How pages reach people", () => {
 });
 
 describe("Your on-call and an incident's paging", () => {
-  it("lists what is paging you, with links to your work", async () => {
+  it("turns red while you're paged, with a live countdown to the next step", async () => {
     auth.state.me = RESPONDER;
     auth.api.myOncall.mockResolvedValue({
       on_call_now: ["Primary"],
-      shifts: [{ schedule_id: "s1", schedule: "Primary", starts_at: "2026-12-14T09:00:00Z", ends_at: "2026-12-21T09:00:00Z", cover: false }],
-      paged: [{ incident_id: "i1", severity: "Critical", service_id: "payment-service", alert: "Payments failing",
-                paged_at: "2026-12-16T10:00:00Z", next_at: null }],
+      shifts: [{ schedule_id: "s1", schedule: "Primary", starts_at: "2026-12-14T09:00:00Z", ends_at: "2099-12-21T09:00:00Z", cover: false }],
+      paged: [{ incident_id: "i1", number: 418, severity: "Critical", service_id: "payment-service", alert: "Payments failing",
+                paged_at: new Date(Date.now() - 4 * 60_000).toISOString(),
+                next_at: new Date(Date.now() + 222_000).toISOString(), next_target: "Secondary on-call",
+                target: "Primary on-call", step: 1, steps: 3, emailed: 1, slacked: 1, texted: 1 }],
     });
     render(<MyOncallCard />);
-    expect(await screen.findByText("On call now")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Critical on payment-service" })).toHaveAttribute("href", "/incidents/i1");
-    expect(screen.getByRole("link", { name: "Assigned to me" })).toHaveAttribute("href", "/alerts?assigned=me");
-    expect(screen.getByRole("link", { name: "Review queue" })).toHaveAttribute("href", "/alerts?review=1");
+    const banner = await screen.findByRole("region", { name: "Your on-call" });
+    expect(banner).toHaveTextContent("INC-418 (payment-service) paged you 4m ago via Slack DM, Email, and SMS.");
+    expect(banner).toHaveTextContent(/Escalates to Secondary on-call in 0[34]:\d\d/);
+    expect(within(banner).getByRole("link", { name: "Inspect INC-418" })).toHaveAttribute("href", "/incidents/i1");
+    expect(within(banner).getByRole("link", { name: "Unassigned (2)" })).toHaveAttribute("href", "/alerts?assigned=none&status=open");
+  });
+
+  it("is a quiet card with your shift and your work when nothing is paging you", async () => {
+    auth.state.me = RESPONDER;
+    auth.api.myOncall.mockResolvedValue({
+      on_call_now: ["Primary"],
+      shifts: [{ schedule_id: "s1", schedule: "Primary", starts_at: "2026-12-14T09:00:00Z", ends_at: new Date(Date.now() + 3 * 24 * 3_600_000).toISOString(), cover: false }],
+      paged: [],
+    });
+    render(<MyOncallCard />);
+    const card = await screen.findByRole("region", { name: "Your on-call" });
+    expect(card).toHaveTextContent(/On call for Primary · shift ends/);
+    expect(within(card).getByRole("link", { name: "Assigned to me" })).toHaveAttribute("href", "/alerts?assigned=me");
+    expect(within(card).getByRole("link", { name: "Review queue" })).toHaveAttribute("href", "/alerts?review=1");
+  });
+
+  it("joins the ways a page reached you", () => {
+    expect(channelsText({ slacked: 1 })).toBe("Slack DM");
+    expect(channelsText({ emailed: 1, slacked: 1 })).toBe("Slack DM and Email");
+    expect(countdown(new Date(Date.now() + 222_500).toISOString())).toMatch(/^03:4[12]$/);
+    expect(countdown(new Date(Date.now() - 1000).toISOString())).toBe("00:00");
   });
 
   it("doesn't call the end of the four-week window a handover", async () => {
@@ -240,8 +265,9 @@ describe("Your on-call and an incident's paging", () => {
                 stopped_at: null, stopped_reason: null },
     }));
     render(<IncidentPagingCard incidentId="i1" />);
-    expect(await screen.findByText("Paging")).toBeInTheDocument();
-    expect(screen.getByText(/Secondary on-call is paged in 4 min/)).toBeInTheDocument();
+    const card = await screen.findByRole("region", { name: "Paging and escalation" });
+    expect(card).toHaveTextContent("Step 1 of 3");
+    expect(card).toHaveTextContent(/Next: Secondary on-call0[34]:\d\d/);
     expect(screen.getByText("Ana")).toBeInTheDocument();
   });
 
@@ -256,7 +282,22 @@ describe("Your on-call and an incident's paging", () => {
     render(<IncidentPagingCard incidentId="i1" />);
     expect(await screen.findByText(/Nobody to page for Secondary on-call \(step 2 of 3\), so this step was skipped/))
       .toBeInTheDocument();
-    expect(screen.getByText(/all administrators is paged in 10 min/)).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Paging and escalation" })).toHaveTextContent(
+      /Next: all administrators(09|10):\d\d/,
+    );
+  });
+
+  it("counts what the pages sent", async () => {
+    auth.api.incidentPaging = vi.fn(async () => ({
+      pageable: true,
+      paging: { status: "acknowledged", policy: "Default", step: 1, steps: 3, round: 0, target: "Primary on-call",
+                paged: [ana], started_at: "2026-12-16T10:00:00Z", last_paged_at: "2026-12-16T10:00:00Z",
+                next_at: null, next_target: null, stopped_at: null, stopped_reason: null,
+                emailed: 1, slacked: 2, texted: 0 },
+    }));
+    render(<IncidentPagingCard incidentId="i1" />);
+    const sent = within(await screen.findByRole("list", { name: "Sent" }));
+    expect(sent.getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Slack (2)", "Email (1)"]);
   });
 
   it("is hidden for incidents that never page", async () => {

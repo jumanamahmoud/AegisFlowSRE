@@ -49,6 +49,13 @@ export function summarizeHealth(
   };
 }
 
+const PILL: Record<HealthLevel, string> = {
+  checking: "border-border bg-muted text-muted-foreground",
+  ok: "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200",
+  degraded: "border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200",
+  down: "border-red-200 bg-red-50 text-red-800 dark:border-red-800 dark:bg-red-950/60 dark:text-red-200",
+};
+
 const DOT: Record<HealthLevel, string> = {
   checking: "bg-muted-foreground/40",
   ok: "bg-emerald-500",
@@ -63,7 +70,7 @@ export function HealthIndicator() {
 
   return (
     <div
-      className="inline-flex items-center gap-2 rounded-full border px-2.5 py-1 text-xs whitespace-nowrap"
+      className={cn("inline-flex items-center gap-2 rounded-full border px-2.5 py-1 text-xs whitespace-nowrap", PILL[level])}
       title={detail}
       role="status"
       aria-label={`AegisFlow health: ${label}. ${detail}`}

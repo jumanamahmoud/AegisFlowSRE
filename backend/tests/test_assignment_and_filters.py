@@ -225,4 +225,5 @@ class TestSummary:
         env.login(VIEWER)
         resp = env.client.get("/incidents/summary")
         assert resp.status_code == 200
-        assert resp.json() == {"open": 1, "mitigating": 2, "resolved": 1, "closed": 1, "active": 3}
+        assert resp.json() == {"open": 1, "mitigating": 2, "resolved": 1, "closed": 1, "active": 3,
+                               "needs_review": 0, "paging": 0, "paging_critical": 0}

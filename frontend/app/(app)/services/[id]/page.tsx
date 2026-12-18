@@ -48,7 +48,7 @@ export default function ServicePage() {
       ) : (
         <>
           <div>
-            <h1 className="text-2xl font-semibold tracking-tight">{data.name}</h1>
+            <h1 className="text-3xl font-bold tracking-tight">{data.name}</h1>
             <p className="font-mono text-sm text-muted-foreground">{data.id}</p>
           </div>
           {data.retired_at ? <Alert tone="warning">This service is retired, so it can&apos;t be changed.</Alert> : null}

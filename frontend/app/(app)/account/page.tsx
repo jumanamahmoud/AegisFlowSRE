@@ -26,7 +26,7 @@ export default function AccountPage() {
   return (
     <div className="space-y-5">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight">My account</h1>
+        <h1 className="text-3xl font-bold tracking-tight">My account</h1>
         <p className="text-sm text-muted-foreground">
           Your details, your password, and where you&apos;re signed in.
         </p>

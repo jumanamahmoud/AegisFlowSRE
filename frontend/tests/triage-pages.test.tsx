@@ -258,7 +258,9 @@ describe("navigation", () => {
     expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(inMenu);
     for (const name of hidden) expect(screen.queryByRole("menuitem", { name })).toBeNull();
     for (const name of hidden) expect(within(nav).queryByRole("link", { name })).toBeNull();
-    await waitFor(() => expect(auth.api.summary).toHaveBeenCalled());
+    // Only people who can work on incidents may file a ticket.
+    expect(screen.queryAllByRole("link", { name: "File a ticket" })).toHaveLength(me === viewer ? 0 : 1);
+    await waitFor(() => expect(auth.api.health).toHaveBeenCalled());
   });
 
   it("links the menu's pages", async () => {
@@ -267,7 +269,7 @@ describe("navigation", () => {
     await userEvent.click(screen.getByRole("button", { name: "Triage setup" }));
     expect(await screen.findByRole("menuitem", { name: "System profile" })).toHaveAttribute("href", "/triage/profiles");
     expect(screen.getByRole("menuitem", { name: "Questions" })).toHaveAttribute("href", "/triage/questions");
-    await waitFor(() => expect(auth.api.summary).toHaveBeenCalled());
+    await waitFor(() => expect(auth.api.health).toHaveBeenCalled());
   });
 
   it("shows who is signed in, a settings button for later, and sign out in red", async () => {
@@ -278,7 +280,10 @@ describe("navigation", () => {
     const settings = screen.getByRole("button", { name: "Settings (coming soon)" });
     expect(settings).toHaveAttribute("aria-disabled", "true");
     expect(screen.getByRole("button", { name: "Sign out" })).toHaveClass("text-destructive");
-    await waitFor(() => expect(auth.api.summary).toHaveBeenCalled());
+    // The mockup's top bar: File a ticket, and no incident count (the summary cards have it).
+    expect(screen.getByRole("link", { name: "File a ticket" })).toHaveAttribute("href", "/tickets/new");
+    expect(screen.queryByText(/active incident/)).toBeNull();
+    await waitFor(() => expect(auth.api.health).toHaveBeenCalled());
   });
 });
 

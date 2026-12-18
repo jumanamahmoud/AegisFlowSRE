@@ -60,6 +60,8 @@ export interface ProbableCause {
 
 export interface Incident {
   id: string;
+  /** Short running number, shown as INC-<n>; missing until the migration is applied. */
+  number?: number | null;
   service_id: string;
   alert: string;
   metadata: Record<string, unknown>;
@@ -89,6 +91,8 @@ export interface Incident {
   triage_corrected_by?: string | null;
   /** How many alerts and tickets fed it (only when listed with with_intake). */
   intake?: { alerts: number; tickets: number } | null;
+  /** On the list: names of the people being paged for it right now. */
+  paging?: string[];
 }
 
 export const CATEGORIES = ["application", "database", "infrastructure", "dependency", "security", "unknown"] as const;
@@ -111,6 +115,11 @@ export interface StatusSummary {
   resolved: number;
   closed: number;
   active: number;
+  /** Waiting for a person to check the triage (the review queue). */
+  needs_review?: number;
+  /** Being paged right now, and how many of those are Critical. */
+  paging?: number;
+  paging_critical?: number;
 }
 
 export interface ServiceRef {
@@ -849,6 +858,10 @@ export interface IncidentPaging {
     next_target: string | null;
     stopped_at: string | null;
     stopped_reason: string | null;
+    /** What the pages sent, all steps together. */
+    emailed?: number;
+    slacked?: number;
+    texted?: number;
   } | null;
   /** High or Critical and still open: it pages someone when paging is on. */
   pageable: boolean;
@@ -860,11 +873,20 @@ export interface MyOncall {
   shifts: { schedule_id: string; schedule: string; starts_at: string; ends_at: string; cover: boolean }[];
   paged: {
     incident_id: string;
+    number?: number | null;
     severity: string | null;
     service_id: string | null;
     alert: string | null;
     paged_at: string | null;
     next_at: string | null;
+    /** Who it was paged as ("Primary on-call"), the step, and the next step. */
+    target?: string | null;
+    step?: number | null;
+    steps?: number | null;
+    next_target?: string | null;
+    emailed?: number;
+    slacked?: number;
+    texted?: number;
   }[];
 }
 
