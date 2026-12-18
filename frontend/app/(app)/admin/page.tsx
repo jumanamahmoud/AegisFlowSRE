@@ -4,18 +4,19 @@
 // tools use to send alerts. Administrators only; the backend checks the role
 // on every call and records every change on the audit log.
 
-import { Check, Copy, UserPlus } from "lucide-react";
+import { Menu } from "@base-ui/react/menu";
+import { cn } from "cn";
+import { Check, ChevronDown, Copy, KeyRound } from "lucide-react";
 import { useCallback, useState } from "react";
 
 import { AdminOnly } from "@/components/admin-only";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Alert, Field, Input, Select } from "@/components/ui/field";
 import { ApiError } from "@/lib/api";
 import { useAuth, useMe } from "@/lib/auth";
-import { formatDateTime, humanize } from "@/lib/format";
+import { type Tone, formatDateTime, humanize } from "@/lib/format";
 import {
   ALERT_SOURCES,
   type AccountStatus,
@@ -40,10 +41,12 @@ const ROLES: { value: Role; label: string; help: string }[] = [
 export default function AdminPage() {
   return (
     <AdminOnly>
-      <div className="space-y-5">
+      <div className="space-y-10">
         <div>
-          <h1 className="text-3xl font-bold tracking-tight">Admin</h1>
-          <p className="text-sm text-muted-foreground">People and their roles, and the keys monitoring tools use.</p>
+          <h1 className="text-3xl font-bold tracking-tight text-balance">Administration</h1>
+          <p className="mt-1 text-sm text-pretty text-muted-foreground">
+            Manage team accounts, roles (Viewer, Responder, Administrator), and revocable monitoring-tool API keys.
+          </p>
         </div>
         <People />
         <ApiKeys />
@@ -52,6 +55,12 @@ export default function AdminPage() {
   );
 }
 
+/** The mockup's table look: rounded card, tinted header row with small capitals. */
+const TABLE_BOX = "overflow-x-auto rounded-xl border bg-card shadow-xs";
+const HEAD = "border-b bg-muted/60 text-xs font-semibold tracking-wide text-muted-foreground uppercase";
+const TH = "px-4 py-2.5 font-semibold";
+const TD = "px-4 py-3.5";
+
 // --- people and roles (FR-47, FR-55) ----------------------------------------------
 
 /** The dashboard's set-password page, where an invitation link lands. */
@@ -59,11 +68,34 @@ function welcomeUrl(): string {
   return `${window.location.origin}/welcome`;
 }
 
-const STATUS: Record<AccountStatus, { label: string; tone: "success" | "warning" | "neutral" }> = {
+const STATUS: Record<AccountStatus, { label: string; tone: Tone }> = {
   active: { label: "Active", tone: "success" },
-  invited: { label: "Invited", tone: "warning" },
+  invited: { label: "Invited · pending password", tone: "warning" },
   switched_off: { label: "Switched off", tone: "neutral" },
 };
+
+const ROLE_TONE: Record<Role, Tone> = { admin: "info", responder: "neutral", viewer: "neutral" };
+
+const CHANNEL_LABEL = { slack: "Slack", email: "Email", sms: "SMS" } as const;
+
+/** "Slack · Email · SMS", "Email only" or "None set up". */
+function channelsText(u: UserAccount): string {
+  if (u.status === "switched_off") return "—";
+  const list = u.channels ?? [];
+  if (!list.length) return "None set up";
+  if (list.length === 1) return `${CHANNEL_LABEL[list[0]]} only`;
+  return list.map((c) => CHANNEL_LABEL[c]).join(" · ");
+}
+
+/** The line under the account pill. */
+function statusDetail(u: UserAccount): string {
+  if (u.status === "invited" && u.link_opened) return "Opened the link but hasn't chosen a password: send a new invitation";
+  if (u.status === "invited")
+    return `Invited ${u.invited_at ? formatDateTime(u.invited_at) : ""}${u.invited_by ? ` by ${u.invited_by}` : ""}`;
+  if (u.status === "switched_off")
+    return `Since ${u.disabled_at ? formatDateTime(u.disabled_at) : "—"}${u.disabled_by ? ` by ${u.disabled_by}` : ""}`;
+  return u.last_sign_in_at ? `Last signed in ${formatDateTime(u.last_sign_in_at)}` : "Hasn't signed in yet";
+}
 
 type PendingAction = { kind: "switch_off" | "remove"; user: UserAccount };
 
@@ -90,7 +122,6 @@ function People() {
   const [saving, setSaving] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [invite, setInvite] = useState<InviteResult | null>(null);
-  const [adding, setAdding] = useState(false);
   const [pending, setPending] = useState<PendingAction | null>(null);
   const [roleChange, setRoleChange] = useState<RoleChange | null>(null);
   const changes = useQuery("admin-changes", () => api.adminChanges());
@@ -145,189 +176,112 @@ function People() {
   }
 
   return (
-    <Card>
-      <CardHeader
-        title="People"
-        description="Who can sign in, and what each person may do. Add people here; they set their own password from the invitation."
-      />
-      <CardBody className="space-y-3">
-        <ul className="grid gap-1 text-xs text-muted-foreground sm:grid-cols-3">
-          {ROLES.map((r) => (
-            <li key={r.value}>
-              <span className="font-medium text-foreground">{r.label}</span>: {r.help}
-            </li>
-          ))}
-        </ul>
-
-        {invite ? <InvitationSent result={invite} onDone={() => setInvite(null)} /> : null}
-
-        {adding ? (
-          <AddPerson
-            onCancel={() => setAdding(false)}
-            onAdded={async (result) => {
-              setAdding(false);
-              setInvite(result);
-              await users.refresh();
-            }}
-          />
-        ) : (
-          <div className="flex justify-end">
-            <Button size="sm" onClick={() => setAdding(true)}>
-              <UserPlus aria-hidden />
-              Add a person
-            </Button>
-          </div>
-        )}
-
-        {error ? (
-          <Alert tone="danger" title="That didn't work">
-            {error}
-          </Alert>
-        ) : null}
-        {users.error ? (
-          <Alert tone="danger" title="Couldn't load the accounts">
-            {users.error}
-          </Alert>
-        ) : !users.data ? (
-          <p className="text-sm text-muted-foreground" role="status">
-            Loading…
+    <section aria-labelledby="people-heading" className="space-y-4">
+      <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-start">
+        <div className="max-w-md">
+          <h2 id="people-heading" className="text-lg font-semibold tracking-tight">
+            People &amp; roles
+          </h2>
+          <p className="text-sm text-pretty text-muted-foreground">
+            Invitations send a one-time link to set a password on /welcome, valid for 24 hours. The last active
+            administrator is protected.
           </p>
-        ) : users.data.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No accounts yet.</p>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-3xl text-left text-sm">
-              <thead className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-                <tr className="border-b">
-                  <th className="py-2 pr-4 font-medium">Person</th>
-                  <th className="py-2 pr-4 font-medium">Role</th>
-                  <th className="py-2 pr-4 font-medium">Status</th>
-                  <th className="py-2 font-medium">
-                    <span className="sr-only">Actions</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y align-top">
-                {users.data.map((u) => {
-                  const self = u.user_id === me.user_id;
-                  const name = personName(u);
-                  const status = STATUS[u.status ?? "active"];
-                  const lastAdmin = u.role === "admin" && u.status !== "switched_off" && activeAdmins <= 1;
-                  const busy = saving === u.user_id;
-                  return (
-                    <tr key={u.user_id} aria-label={name}>
-                      <td className="py-2 pr-4">
-                        <span className="font-medium">{name}</span>
-                        {self ? <span className="ml-1 text-xs text-muted-foreground">(you)</span> : null}
-                        {u.display_name && u.email ? (
-                          <span className="block text-xs text-muted-foreground">{u.email}</span>
-                        ) : null}
-                      </td>
-                      <td className="py-2 pr-4">
-                        <Select
-                          aria-label={`Role for ${name}`}
-                          className="h-8 w-40"
-                          value={u.role}
-                          disabled={self || busy || lastAdmin}
-                          title={
-                            self
-                              ? "Ask another administrator to change your own role"
-                              : lastAdmin
-                                ? "The last active administrator can't be changed"
-                                : undefined
+        </div>
+        <InviteForm
+          onInvited={async (result) => {
+            setInvite(result);
+            await users.refresh();
+          }}
+        />
+      </div>
+
+      {invite ? <InvitationSent result={invite} onDone={() => setInvite(null)} /> : null}
+      {error ? (
+        <Alert tone="danger" title="That didn't work">
+          {error}
+        </Alert>
+      ) : null}
+
+      {users.error ? (
+        <Alert tone="danger" title="Couldn't load the accounts">
+          {users.error}
+        </Alert>
+      ) : !users.data ? (
+        <p className="text-sm text-muted-foreground" role="status">
+          Loading…
+        </p>
+      ) : users.data.length === 0 ? (
+        <p className="text-sm text-muted-foreground">No accounts yet.</p>
+      ) : (
+        <div className={TABLE_BOX}>
+          <table className="w-full min-w-3xl text-left text-sm" aria-label="People">
+            <thead className={HEAD}>
+              <tr>
+                <th scope="col" className={TH}>Person</th>
+                <th scope="col" className={TH}>Role</th>
+                <th scope="col" className={TH}>Channels</th>
+                <th scope="col" className={TH}>Account</th>
+                <th scope="col" className={TH}>
+                  <span className="sr-only">Actions</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y">
+              {users.data.map((u) => {
+                const self = u.user_id === me.user_id;
+                const name = personName(u);
+                const status = STATUS[u.status ?? "active"];
+                const lastAdmin = u.role === "admin" && u.status !== "switched_off" && activeAdmins <= 1;
+                const off = u.status === "switched_off";
+                return (
+                  <tr key={u.user_id} aria-label={name} className={off ? "text-muted-foreground" : undefined}>
+                    <td className={TD}>
+                      <span className="font-semibold">{name}</span>
+                      {self ? <span className="ml-1 text-xs text-muted-foreground">(you)</span> : null}
+                      {u.display_name && u.email ? (
+                        <span className="mt-0.5 block font-mono text-xs text-muted-foreground">{u.email}</span>
+                      ) : null}
+                    </td>
+                    <td className={TD}>
+                      <span title={ROLES.find((r) => r.value === u.role)?.help}>
+                        <Badge tone={ROLE_TONE[u.role]}>{ROLE_LABEL[u.role]}</Badge>
+                      </span>
+                    </td>
+                    <td className={cn(TD, "font-mono text-xs whitespace-nowrap", !(u.channels ?? []).length && "text-muted-foreground")}>
+                      {channelsText(u)}
+                    </td>
+                    <td className={TD}>
+                      <Badge tone={status.tone}>
+                        {lastAdmin ? "Active (protected)" : u.status === "invited" && u.link_opened ? "Invited · link opened" : status.label}
+                      </Badge>
+                      <span className="mt-1 block text-xs text-muted-foreground">{statusDetail(u)}</span>
+                    </td>
+                    <td className={cn(TD, "text-right")}>
+                      {self || lastAdmin ? null : (
+                        <ManageMenu
+                          user={u}
+                          name={name}
+                          busy={saving === u.user_id}
+                          onRole={(to) => setRoleChange({ user: u, to })}
+                          onResend={(delivery) => void resend(u, delivery)}
+                          onRemove={() => setPending({ kind: "remove", user: u })}
+                          onSwitchOff={() => setPending({ kind: "switch_off", user: u })}
+                          onSwitchOn={() =>
+                            void act(u.user_id, () => api.switchOnUser(u.user_id), "Couldn't switch it back on.")
                           }
-                          onChange={(e) =>
-                            setRoleChange({
-                              user: u,
-                              to: e.target.value as Role,
-                            })
-                          }
-                        >
-                          {ROLES.map((r) => (
-                            <option key={r.value} value={r.value}>
-                              {r.label}
-                            </option>
-                          ))}
-                        </Select>
-                      </td>
-                      <td className="py-2 pr-4 text-xs text-muted-foreground">
-                        <Badge tone={status.tone}>{status.label}</Badge>
-                        <span className="mt-1 block">
-                          {u.status === "invited" && u.link_opened
-                            ? "Opened the link but hasn't chosen a password: send a new invitation"
-                            : u.status === "invited"
-                              ? `Invited ${u.invited_at ? formatDateTime(u.invited_at) : ""}${u.invited_by ? ` by ${u.invited_by}` : ""}`
-                              : u.status === "switched_off"
-                                ? `Since ${u.disabled_at ? formatDateTime(u.disabled_at) : "—"}${u.disabled_by ? ` by ${u.disabled_by}` : ""}`
-                                : u.last_sign_in_at
-                                  ? `Last signed in ${formatDateTime(u.last_sign_in_at)}`
-                                  : "Hasn't signed in yet"}
-                        </span>
-                      </td>
-                      <td className="py-2">
-                        {self ? null : (
-                          <span className="flex flex-wrap justify-end gap-1">
-                            {u.status === "invited" ? (
-                              <>
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  disabled={busy}
-                                  title="Sends the invitation email again. At most one every 10 minutes and 5 a day per address."
-                                  onClick={() => void resend(u, "email")}
-                                >
-                                  Email again
-                                </Button>
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  disabled={busy}
-                                  onClick={() => void resend(u, "link")}
-                                >
-                                  Get a link
-                                </Button>
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  disabled={busy}
-                                  onClick={() => setPending({ kind: "remove", user: u })}
-                                >
-                                  Remove
-                                </Button>
-                              </>
-                            ) : u.status === "switched_off" ? (
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                disabled={busy}
-                                onClick={() =>
-                                  void act(u.user_id, () => api.switchOnUser(u.user_id), "Couldn't switch it back on.")
-                                }
-                              >
-                                Switch back on
-                              </Button>
-                            ) : (
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                disabled={busy || lastAdmin}
-                                title={lastAdmin ? "The last active administrator can't be switched off" : undefined}
-                                onClick={() => setPending({ kind: "switch_off", user: u })}
-                              >
-                                Switch off
-                              </Button>
-                            )}
-                          </span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </CardBody>
+                        />
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <AdminChanges changes={changes.data} error={changes.error} />
+
       {roleChange ? (
         <RoleChangeDialog
           change={roleChange}
@@ -335,7 +289,6 @@ function People() {
           onCancel={() => setRoleChange(null)}
         />
       ) : null}
-      <AdminChanges changes={changes.data} error={changes.error} />
       {pending ? (
         <ConfirmDialog
           open
@@ -354,7 +307,77 @@ function People() {
             : "They can't sign in, and anything they have open stops working on their next action. Their name stays on incidents and the timeline. You can switch them back on at any time."}
         </ConfirmDialog>
       ) : null}
-    </Card>
+    </section>
+  );
+}
+
+const ITEM = "flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 outline-none data-[highlighted]:bg-muted";
+const DANGER_ITEM = "flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-destructive outline-none data-[highlighted]:bg-destructive/10";
+
+/** Everything you can do to one person: change role, and the actions their account state allows. */
+function ManageMenu({
+  user: u,
+  name,
+  busy,
+  onRole,
+  onResend,
+  onRemove,
+  onSwitchOff,
+  onSwitchOn,
+}: {
+  user: UserAccount;
+  name: string;
+  busy: boolean;
+  onRole: (to: Role) => void;
+  onResend: (delivery: InviteDelivery) => void;
+  onRemove: () => void;
+  onSwitchOff: () => void;
+  onSwitchOn: () => void;
+}) {
+  return (
+    <Menu.Root>
+      <Menu.Trigger
+        aria-label={`Manage ${name}`}
+        disabled={busy}
+        className="group inline-flex h-8 items-center gap-1 rounded-md border bg-card px-2.5 text-sm font-medium transition-colors hover:bg-muted disabled:opacity-50 data-[popup-open]:bg-muted"
+      >
+        {busy ? "Saving…" : "Manage"}
+        <ChevronDown className="size-3.5 text-muted-foreground transition-transform group-data-[popup-open]:rotate-180" aria-hidden />
+      </Menu.Trigger>
+      <Menu.Portal>
+        <Menu.Positioner sideOffset={4} align="end" className="z-50">
+          <Menu.Popup className="min-w-52 rounded-lg border bg-popover p-1 text-sm text-popover-foreground shadow-md outline-none">
+            {ROLES.filter((r) => r.value !== u.role).map((r) => (
+              <Menu.Item key={r.value} className={ITEM} onClick={() => onRole(r.value)}>
+                Make {r.value === "admin" ? "administrator" : r.label.toLowerCase()}
+              </Menu.Item>
+            ))}
+            <Menu.Separator className="my-1 h-px bg-border" />
+            {u.status === "invited" ? (
+              <>
+                <Menu.Item className={ITEM} onClick={() => onResend("email")}>
+                  Email the invitation again
+                </Menu.Item>
+                <Menu.Item className={ITEM} onClick={() => onResend("link")}>
+                  Get a new link
+                </Menu.Item>
+                <Menu.Item className={DANGER_ITEM} onClick={onRemove}>
+                  Remove invitation
+                </Menu.Item>
+              </>
+            ) : u.status === "switched_off" ? (
+              <Menu.Item className={ITEM} onClick={onSwitchOn}>
+                Switch back on
+              </Menu.Item>
+            ) : (
+              <Menu.Item className={DANGER_ITEM} onClick={onSwitchOff}>
+                Switch off
+              </Menu.Item>
+            )}
+          </Menu.Popup>
+        </Menu.Positioner>
+      </Menu.Portal>
+    </Menu.Root>
   );
 }
 
@@ -494,8 +517,8 @@ function AdminChanges({
 }) {
   if (error || !changes || changes.length === 0) return null;
   return (
-    <CardBody className="border-t">
-      <h3 className="text-sm font-medium">Administrator changes</h3>
+    <div className="rounded-xl border bg-card px-4 py-3 shadow-xs">
+      <h3 className="text-sm font-semibold">Administrator changes</h3>
       <p className="text-xs text-muted-foreground">
         Who gained or lost administrator rights in the last 30 days. Check
         anything you didn&apos;t expect.
@@ -512,22 +535,16 @@ function AdminChanges({
           </li>
         ))}
       </ul>
-    </CardBody>
+    </div>
   );
 }
 
-function AddPerson({
-  onCancel,
-  onAdded,
-}: {
-  onCancel: () => void;
-  onAdded: (r: InviteResult) => void | Promise<void>;
-}) {
+function InviteForm({ onInvited }: { onInvited: (r: InviteResult) => void | Promise<void> }) {
   const { api } = useAuth();
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
   const [role, setRole] = useState<Role>("responder");
-  const [delivery, setDelivery] = useState<InviteDelivery>("email");
+  const [asLink, setAsLink] = useState(false);
   const [password, setPassword] = useState("");
   const [emailError, setEmailError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -550,17 +567,20 @@ function AddPerson({
         {
           email: trimmed,
           role,
-          delivery,
+          delivery: asLink ? "link" : "email",
           ...(name.trim() ? { display_name: name.trim() } : {}),
           ...(role === "admin" ? { password } : {}),
         },
         welcomeUrl(),
       );
-      await onAdded(result);
+      setEmail("");
+      setName("");
+      setPassword("");
+      setRole("responder");
+      setAsLink(false);
+      await onInvited(result);
     } catch (err) {
-      setError(
-        err instanceof ApiError ? err.detail : "Couldn't add the person.",
-      );
+      setError(err instanceof ApiError ? err.detail : "Couldn't add the person.");
       setPassword("");
     } finally {
       setSaving(false);
@@ -569,82 +589,72 @@ function AddPerson({
 
   return (
     <form
-      aria-label="Add a person"
-      className="space-y-3 rounded-lg border p-4"
+      aria-label="Invite a person"
+      className="flex w-full flex-col gap-2 lg:w-auto lg:shrink-0 lg:items-end"
       onSubmit={(e) => void submit(e)}
       noValidate
     >
-      <h3 className="text-sm font-medium">Add a person</h3>
-      {error ? <Alert tone="danger">{error}</Alert> : null}
-      <div className="grid gap-3 sm:grid-cols-3">
-        <Field label="Email" htmlFor="invite-email" error={emailError}>
-          <Input
-            id="invite-email"
-            type="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            aria-invalid={!!emailError}
-            autoFocus
-          />
-        </Field>
-        <Field label="Name (optional)" htmlFor="invite-name" hint="Shown instead of the email">
-          <Input id="invite-name" value={name} maxLength={80} onChange={(e) => setName(e.target.value)} />
-        </Field>
-        <Field label="Role" htmlFor="invite-role">
-          <Select id="invite-role" value={role} onChange={(e) => setRole(e.target.value as Role)}>
-            {ROLES.map((r) => (
-              <option key={r.value} value={r.value}>
-                {r.label}
-              </option>
-            ))}
-          </Select>
-        </Field>
+      <div className="flex w-full flex-wrap items-center gap-2 lg:flex-nowrap lg:justify-end">
+        <Input
+          type="email"
+          aria-label="Email"
+          placeholder="colleague@company.com"
+          className="w-full sm:w-52"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          aria-invalid={!!emailError}
+          aria-describedby={emailError ? "invite-email-error" : undefined}
+        />
+        <Input
+          aria-label="Name (optional)"
+          placeholder="Name (optional)"
+          className="w-full sm:w-36"
+          maxLength={80}
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+        />
+        <Select aria-label="Role" className="w-full sm:w-36" value={role} onChange={(e) => setRole(e.target.value as Role)}>
+          {ROLES.map((r) => (
+            <option key={r.value} value={r.value}>
+              {r.label}
+            </option>
+          ))}
+        </Select>
+        <Button type="submit" disabled={saving}>
+          {saving ? "Inviting…" : "Invite person"}
+        </Button>
       </div>
+      {emailError ? (
+        <p id="invite-email-error" className="text-xs text-destructive">
+          {emailError}
+        </p>
+      ) : null}
+      <label className="flex items-center gap-2 text-xs text-muted-foreground">
+        <input type="checkbox" checked={asLink} onChange={(e) => setAsLink(e.target.checked)} />
+        Give me a link to pass on instead of emailing it
+      </label>
       {role === "admin" ? (
-        <div className="space-y-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm dark:border-amber-900 dark:bg-amber-950/40">
+        <div className="w-full space-y-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm sm:max-w-md dark:border-amber-900 dark:bg-amber-950/40">
           <p>
-            Administrators can add and switch off people, change roles, create
-            keys and change triage. Every administrator is told when one is
-            invited.
+            Administrators can add and switch off people, change roles, create keys and change triage. Every
+            administrator is told when one is invited.
           </p>
-          <Field
-            label="Your password"
-            htmlFor="invite-password"
-            hint="Needed to invite an administrator"
-          >
+          <Field label="Your password" htmlFor="invite-password" hint="Needed to invite an administrator">
             <Input
               id="invite-password"
               type="password"
               autoComplete="current-password"
-              className="max-w-xs"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
             />
           </Field>
         </div>
       ) : null}
-      <fieldset className="space-y-1 text-sm">
-        <legend className="mb-1 text-xs font-medium text-muted-foreground">Send the invitation</legend>
-        <label className="flex items-center gap-2">
-          <input type="radio" name="delivery" checked={delivery === "email"} onChange={() => setDelivery("email")} />
-          By email (if the email can&apos;t be sent, you get a link to pass on instead)
-        </label>
-        <label className="flex items-center gap-2">
-          <input type="radio" name="delivery" checked={delivery === "link"} onChange={() => setDelivery("link")} />
-          Give me a link to pass on myself
-        </label>
-      </fieldset>
-      <p className="text-xs text-muted-foreground">
-        The invitation is valid for 24 hours. The person chooses their own password; you never see it.
-      </p>
-      <div className="flex justify-end gap-2">
-        <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
-          Cancel
-        </Button>
-        <Button type="submit" size="sm" disabled={saving}>
-          {saving ? "Adding…" : "Add and invite"}
-        </Button>
-      </div>
+      {error ? (
+        <Alert tone="danger" className="w-full sm:max-w-md">
+          {error}
+        </Alert>
+      ) : null}
     </form>
   );
 }
@@ -666,7 +676,7 @@ function InvitationSent({ result, onDone }: { result: InviteResult; onDone: () =
     return (
       <Alert tone="success" title={`Invitation emailed to ${result.user.email ?? who}`}>
         They choose a password from the link in the email. It is valid for 24 hours; if it doesn&apos;t arrive, use
-        &quot;Get a link&quot; on their row.
+        &quot;Get a new link&quot; in their Manage menu.
         <Button variant="outline" size="sm" className="mt-2 block" onClick={onDone}>
           OK
         </Button>
@@ -704,31 +714,107 @@ function InvitationSent({ result, onDone }: { result: InviteResult; onDone: () =
 function ApiKeys() {
   const { api } = useAuth();
   const keys = useQuery("admin-api-keys", () => api.listApiKeys());
+  const [creating, setCreating] = useState(false);
+  const [created, setCreated] = useState<ApiKeyCreated | null>(null);
+
+  return (
+    <section aria-labelledby="keys-heading" className="space-y-4">
+      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
+        <div className="max-w-xl">
+          <h2 id="keys-heading" className="text-lg font-semibold tracking-tight">
+            Monitoring-tool API keys
+          </h2>
+          <p className="text-sm text-pretty text-muted-foreground">
+            New keys are shown once with their webhook address (
+            <span className="font-mono text-xs">/alerts/webhooks/…</span>) and can be revoked anytime. Revoke a key
+            the moment it may have leaked.
+          </p>
+        </div>
+        <Button variant="outline" className="self-start" onClick={() => setCreating(true)}>
+          <KeyRound aria-hidden />
+          Create API key
+        </Button>
+      </div>
+
+      {created ? <NewKey apiKey={created} onDone={() => setCreated(null)} /> : null}
+
+      {keys.error ? (
+        <Alert tone="danger" title="Couldn't load the keys">
+          {keys.error}
+        </Alert>
+      ) : !keys.data ? (
+        <p className="text-sm text-muted-foreground" role="status">
+          Loading…
+        </p>
+      ) : (
+        <div className={TABLE_BOX}>
+          <table className="w-full min-w-2xl text-left text-sm" aria-label="API keys">
+            <thead className={HEAD}>
+              <tr>
+                <th scope="col" className={TH}>Key name</th>
+                <th scope="col" className={TH}>Prefix</th>
+                <th scope="col" className={TH}>Last alert received</th>
+                <th scope="col" className={cn(TH, "text-right")}>Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y">
+              {keys.data.map((k) => (
+                <KeyRow key={k.id} apiKey={k} onChanged={() => void keys.refresh()} />
+              ))}
+              {!keys.data.length ? (
+                <tr>
+                  <td colSpan={4} className="px-4 py-8 text-center text-muted-foreground">
+                    No keys yet.
+                  </td>
+                </tr>
+              ) : null}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {creating ? (
+        <CreateKeyDialog
+          onCancel={() => setCreating(false)}
+          onCreated={async (key) => {
+            setCreating(false);
+            setCreated(key);
+            await keys.refresh();
+          }}
+        />
+      ) : null}
+    </section>
+  );
+}
+
+function CreateKeyDialog({
+  onCancel,
+  onCreated,
+}: {
+  onCancel: () => void;
+  onCreated: (key: ApiKeyCreated) => void | Promise<void>;
+}) {
+  const { api } = useAuth();
   const [name, setName] = useState("");
   const [source, setSource] = useState<AlertSourceName | "">("");
   const [nameError, setNameError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [created, setCreated] = useState<ApiKeyCreated | null>(null);
 
-  async function create(e: React.FormEvent) {
-    e.preventDefault();
+  async function create() {
+    if (saving) return;
     const trimmed = name.trim();
-    setNameError(
-      !trimmed
-        ? "Give the key a name, e.g. the tool and environment."
-        : trimmed.length > 100
-          ? "Keep the name under 100 characters."
-          : null,
-    );
-    if (!trimmed || trimmed.length > 100) return;
+    const problem = !trimmed
+      ? "Give the key a name, e.g. the tool and environment."
+      : trimmed.length > 100
+        ? "Keep the name under 100 characters."
+        : null;
+    setNameError(problem);
+    if (problem) return;
     setSaving(true);
     setError(null);
     try {
-      const key = await api.createApiKey(trimmed, source || null);
-      setCreated(key);
-      setName("");
-      await keys.refresh();
+      await onCreated(await api.createApiKey(trimmed, source || null));
     } catch (err) {
       setError(err instanceof ApiError ? err.detail : "Couldn't create the key.");
     } finally {
@@ -737,83 +823,45 @@ function ApiKeys() {
   }
 
   return (
-    <Card>
-      <CardHeader
-        title="Monitoring-tool keys"
-        description="Each monitoring tool sends alerts with its own secret key. Revoke a key the moment it may have leaked."
-      />
-      <CardBody className="space-y-4">
-        {created ? <NewKey apiKey={created} onDone={() => setCreated(null)} /> : null}
-
-        <form
-          className="grid gap-3 sm:grid-cols-[1fr_14rem_auto] sm:items-end"
-          onSubmit={(e) => void create(e)}
-          noValidate
-        >
-          <Field label="Name" htmlFor="key-name" error={nameError}>
-            <Input
-              id="key-name"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. Grafana production"
-              aria-invalid={!!nameError}
-            />
-          </Field>
-          <Field label="Monitoring tool" htmlFor="key-source">
-            <Select id="key-source" value={source} onChange={(e) => setSource(e.target.value as AlertSourceName | "")}>
-              <option value="">Any tool</option>
-              {ALERT_SOURCES.map((s) => (
-                <option key={s} value={s}>
-                  {humanize(s)}
-                </option>
-              ))}
-            </Select>
-          </Field>
-          <Button type="submit" disabled={saving} className="sm:mb-px">
-            {saving ? "Creating…" : "Create key"}
-          </Button>
-        </form>
+    <ConfirmDialog
+      open
+      title="Create an API key"
+      confirmLabel={saving ? "Creating…" : "Create key"}
+      confirmDisabled={saving}
+      onConfirm={() => void create()}
+      onCancel={onCancel}
+    >
+      <div className="space-y-3">
+        <p>Each monitoring tool sends alerts with its own secret key.</p>
+        <Field label="Name" htmlFor="key-name" error={nameError}>
+          <Input
+            id="key-name"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void create();
+            }}
+            placeholder="e.g. Grafana production"
+            aria-invalid={!!nameError}
+          />
+        </Field>
+        <Field label="Monitoring tool" htmlFor="key-source">
+          <Select id="key-source" value={source} onChange={(e) => setSource(e.target.value as AlertSourceName | "")}>
+            <option value="">Any tool</option>
+            {ALERT_SOURCES.map((s) => (
+              <option key={s} value={s}>
+                {humanize(s)}
+              </option>
+            ))}
+          </Select>
+        </Field>
         {error ? (
           <Alert tone="danger" title="Couldn't create the key">
             {error}
           </Alert>
         ) : null}
-
-        {keys.error ? (
-          <Alert tone="danger" title="Couldn't load the keys">
-            {keys.error}
-          </Alert>
-        ) : !keys.data ? (
-          <p className="text-sm text-muted-foreground" role="status">
-            Loading…
-          </p>
-        ) : keys.data.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No keys yet.</p>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-2xl text-left text-sm">
-              <thead className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-                <tr className="border-b">
-                  <th className="py-2 pr-4 font-medium">Name</th>
-                  <th className="py-2 pr-4 font-medium">Tool</th>
-                  <th className="py-2 pr-4 font-medium">Starts with</th>
-                  <th className="py-2 pr-4 font-medium">Created</th>
-                  <th className="py-2 pr-4 font-medium">Last used</th>
-                  <th className="py-2 font-medium">
-                    <span className="sr-only">Actions</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y align-top">
-                {keys.data.map((k) => (
-                  <KeyRow key={k.id} apiKey={k} onChanged={() => void keys.refresh()} />
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </CardBody>
-    </Card>
+      </div>
+    </ConfirmDialog>
   );
 }
 
@@ -841,8 +889,9 @@ function KeyRow({ apiKey: k, onChanged }: { apiKey: ApiKey; onChanged: () => voi
   const revoked = !!k.revoked_at;
   return (
     <tr className={revoked ? "text-muted-foreground" : undefined}>
-      <td className="py-2 pr-4">
-        {k.name}
+      <td className={TD} title={`Created ${formatDateTime(k.created_at)} by ${k.created_by}`}>
+        <span className={cn("block", !revoked && "font-medium")}>{k.name}</span>
+        <span className="block text-xs text-muted-foreground">{k.source ? humanize(k.source) : "Any tool"}</span>
         {revoked ? (
           <span className="block text-xs">
             Revoked {formatDateTime(k.revoked_at)}
@@ -855,16 +904,21 @@ function KeyRow({ apiKey: k, onChanged }: { apiKey: ApiKey; onChanged: () => voi
           </span>
         ) : null}
       </td>
-      <td className="py-2 pr-4">{k.source ? humanize(k.source) : "Any tool"}</td>
-      <td className="py-2 pr-4 font-mono text-xs">{k.key_prefix}…</td>
-      <td className="py-2 pr-4 text-xs">
-        {formatDateTime(k.created_at)}
-        <span className="block text-muted-foreground">by {k.created_by}</span>
+      <td className={cn(TD, "font-mono text-[13px] whitespace-nowrap text-muted-foreground")}>{k.key_prefix}••••</td>
+      <td className={cn(TD, "font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums")}>
+        {k.last_used_at ? formatDateTime(k.last_used_at) : "Never"}
       </td>
-      <td className="py-2 pr-4 text-xs">{k.last_used_at ? formatDateTime(k.last_used_at) : "Never"}</td>
-      <td className="py-2 text-right">
-        {revoked ? null : (
-          <Button variant="destructive" size="sm" disabled={saving} onClick={() => setConfirming(true)}>
+      <td className={cn(TD, "text-right")}>
+        {revoked ? (
+          <span className="text-xs font-semibold">Revoked</span>
+        ) : (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+            disabled={saving}
+            onClick={() => setConfirming(true)}
+          >
             {saving ? "Revoking…" : "Revoke"}
           </Button>
         )}

@@ -416,6 +416,7 @@ def manual_alert(
     severity: str | None = None,
     fingerprint_key: str | None = None,
     labels: dict | None = None,
+    url: str | None = None,
 ) -> NormalizedAlert:
     """An alert typed in by a person (dashboard or API). Without an explicit
     ``fingerprint_key``, the same title for the same service counts as a repeat."""
@@ -431,7 +432,9 @@ def manual_alert(
         fingerprint=make_fingerprint(MANUAL_SOURCE, key),
         source_severity=_text(severity, 20) or None,
         labels=_labels(labels or {}),
-        raw={"service_id": service_id, "title": title, "description": description, "severity": severity},
+        url=_text(url, 2000) or None,
+        raw={"service_id": service_id, "title": title, "description": description, "severity": severity,
+             **({"url": url} if url else {})},
     )
 
 

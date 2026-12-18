@@ -42,6 +42,15 @@ def utc_iso(value: datetime | None = None) -> str:
     return value.astimezone(timezone.utc).isoformat()
 
 
+def _parse_time(value) -> datetime | None:
+    if not value:
+        return None
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
 def _is_uuid(value: str) -> bool:
     try:
         uuid.UUID(str(value))
@@ -213,6 +222,35 @@ class AlertStore:
         if current_or_future:
             q = q.gt("ends_at", utc_iso())
         return q.order("starts_at").execute().data
+
+    def past_windows(self, since: datetime, *, service_id: str | None = None) -> list[dict]:
+        """Windows that ended, or were ended early or cancelled, since ``since``,
+        newest first. Their scheduled end is never before that, so one range
+        query finds them all."""
+        now = datetime.now(timezone.utc)
+        q = self._sb.table(WINDOWS).select("*").gte("ends_at", utc_iso(since))
+        if service_id is not None:
+            q = q.eq("service_id", service_id)
+        out = []
+        for row in q.execute().data:
+            cancelled = _parse_time(row.get("cancelled_at"))
+            if cancelled is not None:
+                if cancelled >= since:
+                    out.append(row)
+            elif _parse_time(row["ends_at"]) <= now:
+                out.append(row)
+        return sorted(out, key=lambda r: r.get("cancelled_at") or r["ends_at"], reverse=True)
+
+    def suppressed_counts(self, window_ids: list[str]) -> dict[str, int]:
+        """How many alerts each window held back."""
+        ids = [i for i in window_ids if _is_uuid(i)]
+        if not ids:
+            return {}
+        rows = self._sb.table(ALERTS).select("maintenance_window_id").in_("maintenance_window_id", ids).execute().data
+        counts: dict[str, int] = {}
+        for r in rows:
+            counts[r["maintenance_window_id"]] = counts.get(r["maintenance_window_id"], 0) + 1
+        return counts
 
     def active_window(self, service_id: str, at: str | None = None) -> dict | None:
         """The maintenance window covering ``service_id`` at time ``at`` (default now)."""

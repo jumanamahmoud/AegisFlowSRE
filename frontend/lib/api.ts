@@ -51,6 +51,7 @@ import type {
   Service,
   ServiceDetail,
   ServiceFactsInput,
+  ServiceLink,
   Severity,
   StatusSummary,
   UserAccount,
@@ -239,9 +240,9 @@ export class ApiClient {
 
   // --- maintenance windows (FR-4, FR-46) ---
 
-  /** Current and upcoming windows that haven't been cancelled. */
-  listMaintenanceWindows() {
-    return this.request<MaintenanceWindow[]>("/maintenance-windows");
+  /** Current and upcoming windows that haven't been cancelled, plus (with `pastDays`) recently ended ones. */
+  listMaintenanceWindows(pastDays = 0) {
+    return this.request<MaintenanceWindow[]>(`/maintenance-windows${pastDays ? `?past_days=${pastDays}` : ""}`);
   }
 
   createMaintenanceWindow(input: MaintenanceWindowInput) {
@@ -443,6 +444,12 @@ export class ApiClient {
     return this.request<ServiceDetail>(`/services/${encodeURIComponent(id)}`);
   }
 
+  /** A service's dependencies now, or as they were at `at` (ISO time with zone). */
+  serviceDependencies(id: string, at?: string) {
+    const query = at ? `?at=${encodeURIComponent(at)}` : "";
+    return this.request<ServiceLink[]>(`/services/${encodeURIComponent(id)}/dependencies${query}`);
+  }
+
   updateService(id: string, facts: ServiceFactsInput) {
     return this.request<Service>(`/services/${encodeURIComponent(id)}`, {
       method: "PATCH",
@@ -590,6 +597,7 @@ export class ApiClient {
       description: (input.description ?? "").trim(),
     };
     if (input.severity) body.severity = input.severity;
+    if (input.url?.trim()) body.url = input.url.trim();
     return this.request<IntakeResult>("/alerts", { method: "POST", body: JSON.stringify(body) });
   }
 }

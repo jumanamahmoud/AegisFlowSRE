@@ -86,7 +86,9 @@ class TestServiceMap:
         assert svc["dependencies"][0]["kind"] == "external" and svc["dependencies"][0]["type"] == "database"
         assert [d["id"] for d in svc["dependents"]] == ["checkout-service"]
         assert [b["id"] for b in svc["blast_radius"]] == ["checkout-service"]
-        assert [s["id"] for s in env.client.get("/services").json()] == ["checkout-service", "payment-service"]
+        listed = env.client.get("/services").json()
+        assert [s["id"] for s in listed] == ["checkout-service", "payment-service"]
+        assert [(s["depends_on"], s["used_by"]) for s in listed] == [(1, 0), (1, 1)]
 
     def test_changes_are_audited(self, env):
         self._setup(env)

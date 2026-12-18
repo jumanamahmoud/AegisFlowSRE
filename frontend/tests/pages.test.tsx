@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -813,7 +813,12 @@ describe("Alerts & tickets", () => {
     expect(await screen.findByText("1 ticket")).toBeInTheDocument();
   });
 
-  it("leaves 'File a ticket' to the top bar", async () => {
+  it("offers 'File a ticket' to responders only", async () => {
+    render(<AlertsPage />);
+    await screen.findByText("Checkout errors");
+    expect(screen.getByRole("link", { name: "File a ticket" })).toHaveAttribute("href", "/tickets/new");
+    cleanup();
+    auth.state = { status: "signed_in", me: viewer };
     render(<AlertsPage />);
     await screen.findByText("Checkout errors");
     expect(screen.queryByRole("link", { name: "File a ticket" })).not.toBeInTheDocument();
@@ -827,56 +832,90 @@ describe("File a ticket", () => {
     expect(screen.getByText("You can't file tickets")).toBeInTheDocument();
   });
 
-  it("offers active services from the service map", async () => {
+  async function fillIn(summary = "Checkout is down") {
+    await screen.findByRole("option", { name: /checkout-service/ });
+    await userEvent.selectOptions(screen.getByLabelText("Affected service"), "checkout-service");
+    await userEvent.type(screen.getByLabelText("Summary"), summary);
+    await userEvent.type(screen.getByLabelText("Symptoms & context"), "Three customers report declined cards");
+  }
+
+  it("offers active services from the service map, with their tier", async () => {
+    auth.api.listServices.mockResolvedValue([
+      { id: "checkout-service", name: "Checkout Service", type: "service", tier: "Critical", retired_at: null },
+      { id: "old-service", name: "Old", type: "service", tier: null, retired_at: "2026-01-01T00:00:00Z" },
+    ]);
     render(<NewTicketPage />);
-    expect(await screen.findByRole("option", { name: "Checkout Service (checkout-service)" })).toBeInTheDocument();
-    expect(screen.queryByRole("option", { name: /Old/ })).not.toBeInTheDocument();
+    expect(await screen.findByRole("option", { name: "checkout-service (critical tier)" })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /old-service/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Cancel" })).toHaveAttribute("href", "/alerts?type=ticket");
   });
 
   it("checks the form before sending", async () => {
     render(<NewTicketPage />);
-    await userEvent.click(screen.getByRole("button", { name: "File ticket" }));
+    await userEvent.type(screen.getByLabelText("Dashboard or runbook link (optional)"), "grafana/d/x");
+    await userEvent.click(screen.getByRole("button", { name: "Submit ticket" }));
     expect(await screen.findByText("Choose the affected service.")).toBeInTheDocument();
     expect(screen.getByText("Describe the problem in a few words.")).toBeInTheDocument();
+    expect(screen.getByText("Describe what you saw in a few words.")).toBeInTheDocument();
+    expect(screen.getByText(/starting with http/)).toBeInTheDocument();
     expect(auth.api.submitAlert).not.toHaveBeenCalled();
   });
 
-  it("submits and opens the resulting incident", async () => {
-    auth.api.submitAlert.mockResolvedValue({ disposition: "created", incident_id: "inc-7", service_id: "checkout-service" });
+  it("submits, shows the incident it opened, and clears the form", async () => {
+    auth.api.submitAlert.mockResolvedValue({
+      disposition: "created", incident_id: "inc-7", service_id: "checkout-service", analysis_queued: true,
+    });
+    auth.api.getIncident.mockResolvedValue(incident({ id: "inc-7", number: 419 }));
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
     render(<NewTicketPage />);
-    await screen.findByRole("option", { name: /Checkout Service/ });
-    await userEvent.selectOptions(screen.getByLabelText("Affected service"), "checkout-service");
-    await userEvent.type(screen.getByLabelText("Summary"), "Checkout is down");
-    await userEvent.selectOptions(screen.getByLabelText("How serious is it?"), "high");
-    await userEvent.click(screen.getByRole("button", { name: "File ticket" }));
-    await waitFor(() => expect(nav.push).toHaveBeenCalledWith("/incidents/inc-7?from=ticket&d=created"));
+    await fillIn();
+    await userEvent.selectOptions(screen.getByLabelText("Reported severity (fixed rubric)"), "high");
+    await userEvent.type(screen.getByLabelText("Dashboard or runbook link (optional)"), "https://grafana.example.com/d/c");
+    await userEvent.click(screen.getByRole("button", { name: "Submit ticket" }));
+    const banner = await screen.findByRole("status");
+    await waitFor(() => expect(banner).toHaveTextContent("Ticket filed: INC-419 opened and queued for triage."));
+    expect(within(banner).getByRole("link", { name: "INC-419" })).toHaveAttribute("href", "/incidents/inc-7");
+    expect(within(banner).getByRole("link", { name: "View queue" })).toHaveAttribute("href", "/alerts");
+    // The banner sits above the form, so the page scrolls up to it.
+    expect(scrolled).toHaveBeenCalledWith({ behavior: "smooth", block: "start" });
+    expect(scrolled.mock.contexts.at(-1)).toContainElement(banner);
     expect(auth.api.submitAlert).toHaveBeenCalledWith({
       service_id: "checkout-service",
       title: "Checkout is down",
-      description: "",
+      description: "Three customers report declined cards",
       severity: "high",
+      url: "https://grafana.example.com/d/c",
     });
+    expect(nav.push).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Summary")).toHaveValue("");
   });
 
-  it("explains an alert that opened no incident", async () => {
+  it("explains a ticket that joined an open incident", async () => {
+    auth.api.submitAlert.mockResolvedValue({ disposition: "deduplicated", incident_id: "inc-1", service_id: "checkout-service" });
+    render(<NewTicketPage />);
+    await fillIn();
+    await userEvent.click(screen.getByRole("button", { name: "Submit ticket" }));
+    expect(await screen.findByText("Ticket recorded")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /^Open / })).toHaveAttribute("href", "/incidents/inc-1");
+  });
+
+  it("explains a ticket that opened no incident", async () => {
     auth.api.submitAlert.mockResolvedValue({ disposition: "suppressed", incident_id: null, service_id: "checkout-service" });
     render(<NewTicketPage />);
-    await screen.findByRole("option", { name: /Checkout Service/ });
-    await userEvent.selectOptions(screen.getByLabelText("Affected service"), "checkout-service");
-    await userEvent.type(screen.getByLabelText("Summary"), "Planned restart");
-    await userEvent.click(screen.getByRole("button", { name: "File ticket" }));
+    await fillIn("Planned restart");
+    await userEvent.click(screen.getByRole("button", { name: "Submit ticket" }));
     expect(await screen.findByText(/is in a maintenance window/)).toBeInTheDocument();
     expect(nav.push).not.toHaveBeenCalled();
   });
 
-  it("shows the backend's error", async () => {
+  it("shows the backend's error and keeps what was typed", async () => {
     auth.api.submitAlert.mockRejectedValue(new ApiError(503, "Alert could not be stored; please retry"));
     render(<NewTicketPage />);
-    await screen.findByRole("option", { name: /Checkout Service/ });
-    await userEvent.selectOptions(screen.getByLabelText("Affected service"), "checkout-service");
-    await userEvent.type(screen.getByLabelText("Summary"), "Checkout is down");
-    await userEvent.click(screen.getByRole("button", { name: "File ticket" }));
+    await fillIn();
+    await userEvent.click(screen.getByRole("button", { name: "Submit ticket" }));
     expect(await screen.findByText("Alert could not be stored; please retry")).toBeInTheDocument();
+    expect(screen.getByLabelText("Summary")).toHaveValue("Checkout is down");
   });
 
   it("lets people type the service when the service map is down", async () => {

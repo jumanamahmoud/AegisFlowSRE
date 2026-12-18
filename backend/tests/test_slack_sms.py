@@ -407,7 +407,7 @@ def test_finding_myself_in_slack(api):
 
 def test_channel_status_and_the_slack_test(api, monkeypatch):
     c = api["client"]
-    assert c.get("/oncall/channels").json() == {"email": False, "sms": False,
+    assert c.get("/oncall/channels").json() == {"email": False, "sms": False, "sms_account": None,
                                                 "slack": {"configured": False, "buttons": False, "channel": False}}
     assert c.post("/oncall/channels/slack-test").status_code == 403  # responders can't
     api["as_admin"]()
@@ -474,3 +474,45 @@ def test_an_incident_s_paging_counts_what_was_sent(api, paging):
     paging["esc"]().tick()
     p = c.get(f"/oncall/incidents/{iid}").json()["paging"]
     assert (p["emailed"], p["slacked"], p["texted"]) == (1, 1, 1)
+
+
+def test_twilio_says_whether_the_account_is_a_trial(monkeypatch):
+    from services import sms
+    monkeypatch.setattr(sms, "_ACCOUNT_TYPE", {})
+    monkeypatch.setenv("TWILIO_ACCOUNT_SID", "AC123")
+    monkeypatch.setenv("TWILIO_AUTH_TOKEN", "secret")
+    monkeypatch.setenv("TWILIO_FROM", "+15005550006")
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        return httpx.Response(200, json={"sid": "AC123", "type": "Trial"})
+
+    clock = {"t": 0.0}
+    transport = httpx.MockTransport(handler)
+    assert sms.sms_account_type(transport=transport, now=lambda: clock["t"]) == "trial"
+    assert sms.sms_account_type(transport=transport, now=lambda: clock["t"]) == "trial"
+    assert calls == ["https://api.twilio.com/2010-04-01/Accounts/AC123.json"]  # asked once an hour
+    clock["t"] = 3601
+    failing = httpx.MockTransport(lambda r: httpx.Response(500))
+    assert sms.sms_account_type(transport=failing, now=lambda: clock["t"]) is None
+
+
+def test_schedules_say_how_the_person_on_call_gets_pages(api, paging, monkeypatch):
+    import routers.admin as admin
+    import routers.oncall as oncall
+    sb, c = api["sb"], api["client"]
+    monkeypatch.setattr(admin, "active_slack", lambda: paging["notifier"])
+    monkeypatch.setattr(admin, "mail_configured", lambda: True)
+    monkeypatch.setattr(admin, "sms_configured", lambda: True)
+    monkeypatch.setattr(oncall, "sms_configured", lambda: True)
+    monkeypatch.setattr(oncall, "sms_account_type", lambda: "trial")
+    monkeypatch.setattr(oncall, "_emails_by_id", lambda _sb: EMAILS)
+    sb.table("user_roles").update({"phone": "+447700900123", "sms_pages": True}).eq("user_id", ANA).execute()
+    primary = next(s for s in c.get("/oncall/schedules").json() if s["name"] == "Primary")
+    assert primary["on_call_now"]["person"]["channels"] == ["slack", "email", "sms"]
+    assert primary["on_call_now"]["covering_for"] is None
+    assert c.get("/oncall/channels").json()["sms_account"] == "trial"
+    sb.table("user_roles").update({"sms_pages": False}).eq("user_id", ANA).execute()
+    primary = next(s for s in c.get("/oncall/schedules").json() if s["name"] == "Primary")
+    assert primary["on_call_now"]["person"]["channels"] == ["slack", "email"]

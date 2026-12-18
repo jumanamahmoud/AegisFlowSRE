@@ -54,9 +54,9 @@ from database.alert_store import utc_iso
 from database.incident_store import IncidentStore
 from database.supabase_client import get_supabase
 from models.incident import AuditEventType
-from services.notify import send_mail
+from services.notify import mail_configured, send_mail
 from services.slack import active as active_slack
-from services.sms import normalise_phone
+from services.sms import normalise_phone, sms_configured
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +118,8 @@ class UserRoleResponse(BaseModel):
     last_sign_in_at: Optional[str] = None
     disabled_at: Optional[str] = None
     disabled_by: Optional[str] = None
+    #: How a page would reach them right now: "slack", "email", "sms".
+    channels: list[str] = []
 
 
 class RoleChangeRequest(BaseModel):
@@ -309,6 +311,19 @@ def _account_status(row: dict, auth_user) -> str:
     return "active"
 
 
+def reach_channels(*, email: str | None, slack_user_id: str | None, texts: bool) -> list[str]:
+    """How a page would reach a person: "slack", "email", "sms", only the ones set up
+    both for AegisFlow and for them."""
+    out = []
+    if active_slack() is not None and (slack_user_id or email):
+        out.append("slack")
+    if mail_configured() and email:
+        out.append("email")
+    if sms_configured() and texts:
+        out.append("sms")
+    return out
+
+
 def _user_response(row: dict, auth_user) -> UserRoleResponse:
     status_ = _account_status(row, auth_user)
     return UserRoleResponse(
@@ -318,6 +333,8 @@ def _user_response(row: dict, auth_user) -> UserRoleResponse:
         status=status_,
         link_opened=status_ == "invited" and _confirmed(auth_user),
         last_sign_in_at=_iso(getattr(auth_user, "last_sign_in_at", None)),
+        channels=reach_channels(email=getattr(auth_user, "email", None), slack_user_id=row.get("slack_user_id"),
+                                texts=bool(row.get("sms_pages") and row.get("phone"))),
     )
 
 

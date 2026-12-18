@@ -5,7 +5,7 @@
 // API). Each row expands to show the alerts and tickets behind it.
 
 import { cn } from "cn";
-import { ChevronDown, ChevronRight, RefreshCw, Search, SlidersHorizontal, X } from "lucide-react";
+import { ChevronDown, ChevronRight, RefreshCw, Search, Siren, SlidersHorizontal, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Fragment, Suspense, useMemo, useState } from "react";
@@ -14,7 +14,7 @@ import { shortName } from "@/components/assignee-control";
 import { ReviewBadge, SeverityBadge, StatusBadge } from "@/components/incident-badges";
 import { MyOncallCard } from "@/components/oncall";
 import { IntakeItem, TypeBadge, intakeSummary, isTicketSource } from "@/components/intake-item";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Alert, Input, Select } from "@/components/ui/field";
 import { ApiError } from "@/lib/api";
 import { hasRole, useAuth, useMe } from "@/lib/auth";
@@ -208,11 +208,19 @@ function AlertsAndTickets() {
             people file by hand. Repeats and related alerts join a row instead of adding one.
           </p>
         </div>
-        <p className="flex items-center gap-1.5 font-mono text-xs text-muted-foreground">
-          <RefreshCw className="size-3.5" aria-hidden />
-          Auto-refresh 15s
-          {triage.data ? ` · Triage v${triage.data.active_version} active` : ""}
-        </p>
+        <div className="flex flex-col items-end gap-2">
+          {canEdit ? (
+            <Link href="/tickets/new" className={buttonVariants({ size: "lg", className: "rounded-lg px-3.5" })}>
+              <Siren aria-hidden />
+              File a ticket
+            </Link>
+          ) : null}
+          <p className="flex items-center gap-1.5 font-mono text-xs text-muted-foreground">
+            <RefreshCw className="size-3.5" aria-hidden />
+            Auto-refresh 15s
+            {triage.data ? ` · Triage v${triage.data.active_version} active` : ""}
+          </p>
+        </div>
       </div>
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4" aria-label="Summary">

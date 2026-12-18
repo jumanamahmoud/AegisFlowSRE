@@ -185,8 +185,10 @@ beforeEach(() => {
     uploadProfile: vi.fn(),
     draftQuestionSet: vi.fn(),
     getProfileTestAlerts: vi.fn(async () => TEST_ALERTS),
-    listServices: vi.fn(async () => [SERVICE]),
+    listServices: vi.fn(async () => [{ ...SERVICE, depends_on: 1, used_by: 1 }]),
     getService: vi.fn(async () => SERVICE),
+    serviceDependencies: vi.fn(async () => []),
+    listIncidents: vi.fn(async () => []),
     updateService: vi.fn(async () => SERVICE),
     health: vi.fn(async () => ({ neo4j: { healthy: true }, supabase: { healthy: true } })),
     summary: vi.fn(async () => ({ open: 0, mitigating: 0, resolved: 0, closed: 0, active: 0 })),
@@ -258,8 +260,8 @@ describe("navigation", () => {
     expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(inMenu);
     for (const name of hidden) expect(screen.queryByRole("menuitem", { name })).toBeNull();
     for (const name of hidden) expect(within(nav).queryByRole("link", { name })).toBeNull();
-    // Only people who can work on incidents may file a ticket.
-    expect(screen.queryAllByRole("link", { name: "File a ticket" })).toHaveLength(me === viewer ? 0 : 1);
+    // File a ticket lives on the Alerts & tickets page, not in the top bar.
+    expect(screen.queryByRole("link", { name: "File a ticket" })).toBeNull();
     await waitFor(() => expect(auth.api.health).toHaveBeenCalled());
   });
 
@@ -272,17 +274,28 @@ describe("navigation", () => {
     await waitFor(() => expect(auth.api.health).toHaveBeenCalled());
   });
 
-  it("shows who is signed in, a settings button for later, and sign out in red", async () => {
+  it("shows who is signed in, a settings button for later, and an account menu", async () => {
     auth.state.me = admin;
     render(<AppShell>content</AppShell>);
-    const account = screen.getByRole("link", { name: /My account/ });
+    const account = screen.getByRole("button", { name: "Account menu" });
     expect(account.querySelector("svg")).not.toBeNull();
     const settings = screen.getByRole("button", { name: "Settings (coming soon)" });
     expect(settings).toHaveAttribute("aria-disabled", "true");
-    expect(screen.getByRole("button", { name: "Sign out" })).toHaveClass("text-destructive");
-    // The mockup's top bar: File a ticket, and no incident count (the summary cards have it).
-    expect(screen.getByRole("link", { name: "File a ticket" })).toHaveAttribute("href", "/tickets/new");
+    // The bell, then settings, then the person.
+    const bell = screen.getByRole("button", { name: /Notifications/ });
+    expect(bell.compareDocumentPosition(settings) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(settings.compareDocumentPosition(account) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
     expect(screen.queryByText(/active incident/)).toBeNull();
+
+    await userEvent.click(account);
+    const menu = within(await screen.findByRole("menu"));
+    expect(menu.getAllByRole("menuitem").map((i) => i.textContent)).toEqual(["My Profile", "Sign out"]);
+    expect(menu.getByRole("menuitem", { name: "My Profile" })).toHaveAttribute("href", "/account");
+    const signOut = menu.getByRole("menuitem", { name: "Sign out" });
+    expect(signOut).toHaveClass("text-destructive");
+    await userEvent.click(signOut);
+    expect(auth.signOut).toHaveBeenCalled();
     await waitFor(() => expect(auth.api.health).toHaveBeenCalled());
   });
 });
@@ -1229,11 +1242,69 @@ describe("Profile editing", () => {
 // --- services -----------------------------------------------------------------------------
 
 describe("Services", () => {
-  it("lists the facts", async () => {
+  const OTHER = {
+    id: "search-service", name: "Search", type: "service", tier: "low", purpose: "Finds products.",
+    known_failure_modes: [], retired_at: null, depends_on: 0, used_by: 2,
+  };
+
+  it("lists services with links and live status, and shows the first one's facts", async () => {
     auth.state.me = viewer;
+    auth.api.listServices.mockResolvedValue([{ ...SERVICE, depends_on: 1, used_by: 1 }, OTHER]);
+    auth.api.listIncidents.mockImplementation(async ({ status }: { status: string }) =>
+      status === "open"
+        ? [
+            { id: "i1", service_id: "payment-service", severity: "High" },
+            { id: "i2", service_id: "payment-service", severity: "Critical" },
+          ]
+        : [{ id: "i3", service_id: "search-service", severity: "Low" }],
+    );
     render(<ServicesPage />);
-    expect(await screen.findByRole("link", { name: "Payment Service" })).toHaveAttribute("href", "/services/payment-service");
-    expect(screen.getByText("pool exhausted")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Services & service map" })).toBeInTheDocument();
+    const rows = await screen.findAllByRole("row");
+    await waitFor(() => expect(rows[1]).toHaveTextContent("1 Critical"));
+    expect(rows[1]).toHaveTextContent("payment-serviceTakes card payments.Critical1 up · 1 down");
+    expect(rows[2]).toHaveTextContent("search-serviceFinds products.Low0 up · 2 downMitigating");
+    const panel = await screen.findByRole("article", { name: "Payment Service facts" });
+    expect(within(panel).getByText("pool exhausted")).toBeInTheDocument();
+    expect(within(panel).getByText("payment-db (TCP)")).toBeInTheDocument();
+    expect(within(panel).getByRole("link", { name: /Open full page/ })).toHaveAttribute("href", "/services/payment-service");
+    expect(screen.queryByRole("link", { name: /Import from profile/ })).toBeNull();
+    expect(within(panel).queryByRole("button", { name: "Edit service facts" })).toBeNull();
+  });
+
+  it("filters by name and tier, and opens the service picked", async () => {
+    auth.api.listServices.mockResolvedValue([{ ...SERVICE, depends_on: 1, used_by: 1 }, OTHER]);
+    auth.api.getService.mockImplementation(async (id: string) =>
+      id === "search-service" ? { ...OTHER, dependencies: [], dependents: [], blast_radius: [] } : SERVICE,
+    );
+    render(<ServicesPage />);
+    expect(await screen.findByRole("link", { name: /Import from profile/ })).toHaveAttribute("href", "/triage/profiles");
+    await userEvent.click(await screen.findByRole("button", { name: /search-service/ }));
+    expect(await screen.findByRole("article", { name: "Search facts" })).toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText("Filter by tier"), "critical");
+    expect(screen.queryByRole("button", { name: /search-service/ })).toBeNull();
+    expect(await screen.findByRole("article", { name: "Payment Service facts" })).toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText("Filter by tier"), "all");
+    await userEvent.type(screen.getByLabelText("Filter services"), "nothing like it");
+    expect(screen.getByText("No services match.")).toBeInTheDocument();
+  });
+
+  it("shows a service's dependencies as of an earlier day", async () => {
+    auth.api.serviceDependencies.mockResolvedValue([
+      { id: "old-db", name: "old-db", type: "database", kind: "external", protocol: "TCP",
+        valid_from: "2026-11-01T10:00:00Z", valid_to: "2026-12-05T10:00:00Z" },
+    ]);
+    nav.params = { id: "payment-service" };
+    render(<ServicePage />);
+    fireEvent.change(await screen.findByLabelText("Dependencies as of"), { target: { value: "2026-12-01" } });
+    const list = await screen.findByRole("list", { name: "Dependencies on that day" });
+    expect(list).toHaveTextContent("old-db (TCP)");
+    expect(list).toHaveTextContent(/ended/);
+    const [id, at] = auth.api.serviceDependencies.mock.calls[0];
+    expect(id).toBe("payment-service");
+    expect(new Date(at).getTime()).toBe(new Date("2026-12-01T23:59:59").getTime());
+    await userEvent.click(screen.getByRole("button", { name: "Back to now" }));
+    expect(screen.queryByRole("list", { name: "Dependencies on that day" })).toBeNull();
   });
 
   it.each([[viewer], [responder]])("can't be edited by other roles", async (me) => {
@@ -1242,13 +1313,14 @@ describe("Services", () => {
     render(<ServicePage />);
     expect(await screen.findByText("Takes card payments.")).toBeInTheDocument();
     expect(screen.getByText("payment-db (TCP)")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit service facts" })).toBeNull();
   });
 
   it("lets an admin change the facts", async () => {
     nav.params = { id: "payment-service" };
     render(<ServicePage />);
-    await userEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Payment Service" })).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("button", { name: "Edit service facts" }));
     await userEvent.selectOptions(screen.getByLabelText("Tier"), "standard");
     fireEvent.change(screen.getByLabelText("Purpose"), { target: { value: "  " } });
     fireEvent.change(screen.getByLabelText("Known failure modes"), { target: { value: "a\n\n b \na" } });
@@ -1263,7 +1335,7 @@ describe("Services", () => {
     auth.api.updateService.mockRejectedValue(new ApiError(403, "Admins only"));
     nav.params = { id: "payment-service" };
     render(<ServicePage />);
-    await userEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Edit service facts" }));
     await userEvent.click(screen.getByRole("button", { name: "Save facts" }));
     expect(await screen.findByText("Admins only")).toBeInTheDocument();
     expect(screen.getByLabelText("Purpose")).toHaveValue("Takes card payments.");
@@ -1274,7 +1346,7 @@ describe("Services", () => {
     nav.params = { id: "payment-service" };
     render(<ServicePage />);
     expect(await screen.findByText(/This service is retired/)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit service facts" })).toBeNull();
   });
 });
 
@@ -1285,6 +1357,62 @@ describe("Triage setup steps", () => {
     summary: { system: "Shop", services: 1, dependencies: 0, sample_alerts: 1, notes_chars: 0 },
   };
   const step = (n: number) => screen.getByRole("heading", { name: new RegExp(`^Step ${n}:`) });
+
+  it("sums the steps up in a strip, with the version in use and a way back to the built-in", async () => {
+    auth.api.listProfiles.mockResolvedValue([{ ...row, current: true, summary: { ...row.summary, services: 12, notes_chars: 40 } }]);
+    auth.api.listQuestionSets.mockResolvedValue(
+      setList(3, [builtin(false), { ...draft({ version: 3, status: "active", active: true, profile_id: "p1" }) },
+        draft({ version: 5, profile_id: "p1", edited_by: "maya@example.com", drafted_by_model: "claude", ...calibrated(true, 3) })]),
+    );
+    auth.api.getQuestionSet.mockResolvedValue(
+      draft({ version: 5, profile_id: "p1", ...calibrated(true, 3), calibration_history: [
+        { status: "completed", ended_by: "rerun", gate: { passed: false, failures: ["x"] },
+          category_changes: { candidate: 14, baseline: 15, total: 22, gained: [], lost: ["a"], margin: 2, within_noise: true } },
+      ] }),
+    );
+    render(<ProfilesPage />);
+    expect(await screen.findByRole("heading", { level: 1, name: "Triage setup & calibration" })).toBeInTheDocument();
+    expect(await screen.findByText("Active: v3 · escalates at 24%")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Roll back to built-in" })).toBeInTheDocument();
+    const strip = within(screen.getByRole("region", { name: "Three-step triage setup" }));
+    const cards = strip.getAllByRole("link");
+    expect(cards.map((c) => c.getAttribute("href"))).toEqual(["#step-1", "#step-2", "#step-3"]);
+    expect(cards[0]).toHaveTextContent("Step 1 · System profileLoadedshop.yaml12 services, notes file attached.");
+    expect(cards[1]).toHaveTextContent("Draft v5");
+    expect(cards[1]).toHaveTextContent("Edited by maya@example.com.");
+    expect(cards[2]).toHaveTextContent("PassedVersion 5Ready to approve and switch on for live triage.");
+    expect(cards[2]).toHaveAttribute("aria-current", "step");
+
+    const gate = await screen.findByRole("article", { name: "Version 5 calibration gate" });
+    expect(gate).toHaveTextContent("Gate passed");
+    expect(gate).toHaveTextContent("Run #2 · compared side by side with v3");
+    expect(gate).toHaveTextContent("Missed serious alerts0 missed");
+    expect(gate).toHaveTextContent("Category accuracy vs v316 / 15");
+    expect(gate).toHaveTextContent("Serious alerts rated lower0 alerts");
+    const rows = screen.getAllByRole("row").slice(1).map((r) => r.textContent);
+    expect(rows).toEqual(["#216 vs 15Passed", "#114 vs 15 (noise)Failed"]);
+
+    await userEvent.click(within(gate).getByRole("button", { name: "Approve v5" }));
+    await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Approve" }));
+    expect(auth.api.approveQuestionSet).toHaveBeenCalledWith(5);
+    expect(auth.api.activateQuestionSet).not.toHaveBeenCalled();
+  });
+
+  it("shows why the gate failed and offers no approval", async () => {
+    auth.api.listProfiles.mockResolvedValue([{ ...row, current: true }]);
+    auth.api.listQuestionSets.mockResolvedValue(setList(0, [builtin(), draft({ profile_id: "p1", ...calibrated(false) })]));
+    auth.api.getQuestionSet.mockResolvedValue(draft({ profile_id: "p1", editable: true, ...calibrated(false) }));
+    render(<ProfilesPage />);
+    const gate = await screen.findByRole("article", { name: "Version 1 calibration gate" });
+    expect(gate).toHaveTextContent("Gate failed");
+    expect(gate).toHaveTextContent("Missed serious alerts1 missed");
+    expect(gate).toHaveTextContent("serious alerts would skip the AI analysis: cal-09");
+    expect(within(gate).queryByRole("button", { name: /Approve/ })).toBeNull();
+    expect(within(gate).getByRole("link", { name: "Edit wording (clears gate)" })).toHaveAttribute(
+      "href", "/triage/questions/1/edit",
+    );
+    expect(screen.queryByRole("button", { name: "Roll back to built-in" })).toBeNull();
+  });
 
   it("locks drafting and going live until there is a profile", async () => {
     render(<ProfilesPage />);

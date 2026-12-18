@@ -135,21 +135,37 @@ describe("maintenance helpers", () => {
 // --- maintenance page ---------------------------------------------------------------
 
 describe("Maintenance page", () => {
-  it("lists active and upcoming windows", async () => {
+  const rows = () => screen.getAllByRole("row").slice(1);
+
+  it("lists current, upcoming and recently ended windows with what each suppressed", async () => {
+    auth.api.listMaintenanceWindows.mockResolvedValue([
+      window_({ suppressed: 2 }),
+      window_({ id: "w2", service_id: "order-service", starts_at: iso(5 * HOUR), ends_at: iso(6 * HOUR), reason: null }),
+      window_({ id: "w4", service_id: "auth-service", starts_at: iso(-30 * HOUR), ends_at: iso(-29 * HOUR), suppressed: 1 }),
+      window_({ id: "w5", service_id: "cart-service", cancelled_at: iso(-HOUR / 2), cancelled_by: "ana@example.com" }),
+    ]);
     render(<MaintenancePage />);
-    expect(await screen.findByText("Active now")).toBeInTheDocument();
-    expect(screen.getByText("Upcoming")).toBeInTheDocument();
-    expect(screen.getByText("Database upgrade")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "End now" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+    await screen.findByText("Active now");
+    expect(auth.api.listMaintenanceWindows).toHaveBeenCalledWith(7);
+    const [active, upcoming, ended, early] = rows();
+    expect(active).toHaveTextContent("payment-serviceDatabase upgrade · sam@example.com");
+    expect(active).toHaveTextContent("Active now2 alertsEnd early");
+    expect(upcoming).toHaveTextContent("order-servicesam@example.com");
+    expect(upcoming).toHaveTextContent("Scheduled0 alertsCancel");
+    expect(ended).toHaveTextContent("Ended1 alertArchived");
+    expect(early).toHaveTextContent("Ended early by ana@example.com");
+    expect(early).toHaveTextContent("Ended early0 alertsArchived");
+    expect(within(ended).queryByRole("button")).toBeNull();
+    // Same day: only times.
+    expect(within(active).getByText(/^\d\d:\d\d – \d\d:\d\d$/)).toBeInTheDocument();
   });
 
   it("shows viewers the windows without the form or buttons", async () => {
     auth.state.me = viewer;
     render(<MaintenancePage />);
     expect(await screen.findByText("Active now")).toBeInTheDocument();
-    expect(screen.queryByText("Plan maintenance")).toBeNull();
-    expect(screen.queryByRole("button", { name: "End now" })).toBeNull();
+    expect(screen.queryByRole("form", { name: "Plan a window" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "End early" })).toBeNull();
   });
 
   it("says when nothing is planned", async () => {
@@ -161,29 +177,30 @@ describe("Maintenance page", () => {
   it("plans a window for an active service", async () => {
     render(<MaintenancePage />);
     const select = await screen.findByLabelText("Service");
-    await waitFor(() => expect(within(select).getByRole("option", { name: /Payment Service/ })).toBeInTheDocument());
-    expect(within(select).queryByRole("option", { name: /Old/ })).toBeNull();
+    await waitFor(() => expect(within(select).getByRole("option", { name: "payment-service" })).toBeInTheDocument());
+    expect(within(select).queryByRole("option", { name: "old-service" })).toBeNull();
+    expect(screen.getByLabelText(/^Start \(/)).toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole("button", { name: "Plan maintenance" }));
+    await userEvent.click(screen.getByRole("button", { name: "Schedule window" }));
     expect(await screen.findByText("Choose the service.")).toBeInTheDocument();
     expect(auth.api.createMaintenanceWindow).not.toHaveBeenCalled();
 
     await userEvent.selectOptions(select, "payment-service");
-    await userEvent.type(screen.getByLabelText("Reason (optional)"), "Database upgrade");
-    await userEvent.click(screen.getByRole("button", { name: "Plan maintenance" }));
+    await userEvent.type(screen.getByLabelText("Reason"), "Database upgrade");
+    await userEvent.click(screen.getByRole("button", { name: "Schedule window" }));
     await waitFor(() => expect(auth.api.createMaintenanceWindow).toHaveBeenCalled());
     const input = auth.api.createMaintenanceWindow.mock.calls[0][0];
     expect(input.service_id).toBe("payment-service");
     expect(input.starts_at).toBeUndefined(); // starts now
     expect(new Date(input.ends_at).getTime()).toBeGreaterThan(Date.now());
     expect(input.reason).toBe("Database upgrade");
-    expect(await screen.findByText("Maintenance planned")).toBeInTheDocument();
+    expect(await screen.findByText(/Window scheduled and recorded on the audit log/)).toBeInTheDocument();
   });
 
   it("asks before ending a window early, and shows a refusal", async () => {
     auth.api.cancelMaintenanceWindow.mockRejectedValue(new ApiError(409, "Maintenance window is already cancelled"));
     render(<MaintenancePage />);
-    await userEvent.click(await screen.findByRole("button", { name: "End now" }));
+    await userEvent.click(await screen.findByRole("button", { name: "End early" }));
     expect(screen.getByText("End this maintenance window now?")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Yes, end it" }));
     await waitFor(() => expect(auth.api.cancelMaintenanceWindow).toHaveBeenCalledWith("w1"));
@@ -207,39 +224,75 @@ const PEOPLE = [
   { user_id: "u5", email: "old@example.com", role: "responder", status: "switched_off", disabled_at: "2026-12-10T09:00:00", disabled_by: "ana@example.com", updated_at: null, updated_by: null },
 ];
 
+/** Opens a person's Manage menu and returns its item labels. */
+async function openManage(name: string) {
+  await userEvent.click(await screen.findByRole("button", { name: `Manage ${name}` }));
+  const menu = await screen.findByRole("menu");
+  return within(menu).getAllByRole("menuitem").map((i) => i.textContent);
+}
+
+async function pick(item: string) {
+  await userEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: item }));
+}
+
+async function invite(fields: { email?: string; name?: string; role?: string }) {
+  const form = await screen.findByRole("form", { name: "Invite a person" });
+  if (fields.email) await userEvent.type(within(form).getByLabelText("Email"), fields.email);
+  if (fields.name) await userEvent.type(within(form).getByLabelText("Name (optional)"), fields.name);
+  if (fields.role) await userEvent.selectOptions(within(form).getByLabelText("Role"), fields.role);
+  return form;
+}
+
 describe("Adding people (FR-55)", () => {
   beforeEach(() => {
     auth.state.me = admin;
     auth.api.listUsers.mockResolvedValue(PEOPLE);
   });
 
-  it("shows each person's status, with names and the right actions", async () => {
+  it("shows each person's role, channels and account state, with the right actions", async () => {
+    auth.api.listUsers.mockResolvedValue([
+      { ...PEOPLE[0], channels: ["slack", "email", "sms"] },
+      { ...PEOPLE[1], channels: ["email"] },
+      PEOPLE[2],
+      PEOPLE[3],
+    ]);
     render(<AdminPage />);
     const vic = await screen.findByRole("row", { name: "Vic Viewer" });
-    expect(within(vic).getByText("vic@example.com")).toBeInTheDocument();
-    expect(within(vic).getByRole("button", { name: "Switch off" })).toBeInTheDocument();
+    expect(vic).toHaveTextContent("Vic Viewervic@example.comViewerEmail onlyActive");
+    expect(await openManage("Vic Viewer")).toEqual(["Make responder", "Make administrator", "Switch off"]);
+    await userEvent.keyboard("{Escape}");
+
     const pat = screen.getByRole("row", { name: "pat@example.com" });
-    expect(within(pat).getByText("Invited")).toBeInTheDocument();
+    expect(within(pat).getByText("Invited · pending password")).toBeInTheDocument();
+    expect(within(pat).getByText("None set up")).toBeInTheDocument();
     expect(within(pat).getByText("Invited 14 Dec 2026, 09:00 by ana@example.com")).toBeInTheDocument();
-    for (const b of ["Email again", "Get a link", "Remove"]) expect(within(pat).getByRole("button", { name: b })).toBeInTheDocument();
+    expect(await openManage("pat@example.com")).toEqual([
+      "Make responder", "Make administrator", "Email the invitation again", "Get a new link", "Remove invitation",
+    ]);
+    await userEvent.keyboard("{Escape}");
+
     const old = screen.getByRole("row", { name: "old@example.com" });
     expect(within(old).getByText("Switched off")).toBeInTheDocument();
-    expect(within(old).getByRole("button", { name: "Switch back on" })).toBeInTheDocument();
+    expect(within(old).getByText("—")).toBeInTheDocument();
+    expect((await openManage("old@example.com")).at(-1)).toBe("Switch back on");
+    await userEvent.keyboard("{Escape}");
+
     const ana = screen.getByRole("row", { name: "ana@example.com" });
+    expect(within(ana).getByText("Slack · Email · SMS")).toBeInTheDocument();
+    expect(within(ana).getByText("Administrator")).toBeInTheDocument();
     expect(within(ana).queryByRole("button")).toBeNull(); // nothing to do to yourself
+    expect(within(ana).getByText("(you)")).toBeInTheDocument();
     expect(within(ana).getByText("Last signed in 14 Dec 2026, 08:00")).toBeInTheDocument();
   });
 
-  it("adds a person by email with a name and role", async () => {
+  it("invites a person by email with a name and role", async () => {
     render(<AdminPage />);
-    await userEvent.click(await screen.findByRole("button", { name: "Add a person" }));
-    const form = screen.getByRole("form", { name: "Add a person" });
-    await userEvent.click(within(form).getByRole("button", { name: "Add and invite" }));
+    const form = await invite({});
+    await userEvent.click(within(form).getByRole("button", { name: "Invite person" }));
     expect(within(form).getByText("Enter an email address, e.g. name@company.com.")).toBeInTheDocument();
     expect(auth.api.inviteUser).not.toHaveBeenCalled();
-    await userEvent.type(within(form).getByLabelText("Email"), "new@example.com");
-    await userEvent.type(within(form).getByLabelText(/Name/), "Nia New");
-    await userEvent.click(within(form).getByRole("button", { name: "Add and invite" }));
+    await invite({ email: "new@example.com", name: "Nia New" });
+    await userEvent.click(within(form).getByRole("button", { name: "Invite person" }));
     await waitFor(() =>
       expect(auth.api.inviteUser).toHaveBeenCalledWith(
         { email: "new@example.com", role: "responder", delivery: "email", display_name: "Nia New" },
@@ -247,6 +300,15 @@ describe("Adding people (FR-55)", () => {
       ),
     );
     expect(await screen.findByText("Invitation emailed to new@example.com")).toBeInTheDocument();
+    expect(within(form).getByLabelText("Email")).toHaveValue("");
+  });
+
+  it("can give a link instead of emailing", async () => {
+    render(<AdminPage />);
+    const form = await invite({ email: "new@example.com" });
+    await userEvent.click(within(form).getByLabelText(/Give me a link/));
+    await userEvent.click(within(form).getByRole("button", { name: "Invite person" }));
+    await waitFor(() => expect(auth.api.inviteUser.mock.calls[0][0]).toMatchObject({ delivery: "link" }));
   });
 
   it("shows the link once when the email couldn't be sent", async () => {
@@ -257,42 +319,17 @@ describe("Adding people (FR-55)", () => {
       email_error: "Email address not authorized",
     });
     render(<AdminPage />);
-    await userEvent.click(await screen.findByRole("button", { name: "Add a person" }));
-    const form = screen.getByRole("form", { name: "Add a person" });
-    await userEvent.type(within(form).getByLabelText("Email"), "new@example.com");
-    await userEvent.selectOptions(within(form).getByLabelText("Role"), "admin");
-    await userEvent.click(
-      within(form).getByRole("button", { name: "Add and invite" }),
-    );
-    expect(
-      within(form).getByText("Type your password to invite an administrator."),
-    ).toBeInTheDocument();
+    const form = await invite({ email: "new@example.com", role: "admin" });
+    await userEvent.click(within(form).getByRole("button", { name: "Invite person" }));
+    expect(within(form).getByText("Type your password to invite an administrator.")).toBeInTheDocument();
     expect(auth.api.inviteUser).not.toHaveBeenCalled();
-    await userEvent.type(
-      within(form).getByLabelText("Your password"),
-      "my-password",
-    );
-    await userEvent.click(
-      within(form).getByRole("button", { name: "Add and invite" }),
-    );
-    expect(auth.api.inviteUser.mock.calls[0][0]).toMatchObject({
-      role: "admin",
-      password: "my-password",
-    });
-    expect(
-      await screen.findByText("Invitation link for new@example.com"),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(/Email address not authorized/),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(
-        "https://x.supabase.co/auth/v1/verify?token=secret&type=invite",
-      ),
-    ).toBeInTheDocument();
-    await userEvent.click(
-      screen.getByRole("button", { name: "I've passed it on" }),
-    );
+    await userEvent.type(within(form).getByLabelText("Your password"), "my-password");
+    await userEvent.click(within(form).getByRole("button", { name: "Invite person" }));
+    expect(auth.api.inviteUser.mock.calls[0][0]).toMatchObject({ role: "admin", password: "my-password" });
+    expect(await screen.findByText("Invitation link for new@example.com")).toBeInTheDocument();
+    expect(screen.getByText(/Email address not authorized/)).toBeInTheDocument();
+    expect(screen.getByText("https://x.supabase.co/auth/v1/verify?token=secret&type=invite")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "I've passed it on" }));
     expect(screen.queryByText(/token=secret/)).toBeNull();
   });
 
@@ -301,29 +338,32 @@ describe("Adding people (FR-55)", () => {
       new ApiError(429, "An invitation was emailed to this address in the last 10 minutes. Try again in 7 minutes, or use Get a link."),
     );
     render(<AdminPage />);
-    const pat = await screen.findByRole("row", { name: "pat@example.com" });
-    await userEvent.click(within(pat).getByRole("button", { name: "Email again" }));
+    await openManage("pat@example.com");
+    await pick("Email the invitation again");
     expect(await screen.findByText(/Try again in 7 minutes, or use Get a link/)).toBeInTheDocument();
   });
 
   it("gets a fresh link, switches someone off after confirming, and removes an invitation", async () => {
     render(<AdminPage />);
-    const pat = await screen.findByRole("row", { name: "pat@example.com" });
-    await userEvent.click(within(pat).getByRole("button", { name: "Get a link" }));
+    await openManage("pat@example.com");
+    await pick("Get a new link");
     await waitFor(() => expect(auth.api.resendInvite).toHaveBeenCalledWith("u4", "link", "http://localhost:3000/welcome"));
     expect(await screen.findByText(/token=abc/)).toBeInTheDocument();
 
-    await userEvent.click(within(screen.getByRole("row", { name: "Vic Viewer" })).getByRole("button", { name: "Switch off" }));
+    await openManage("Vic Viewer");
+    await pick("Switch off");
     expect(screen.getByText(/Their name stays on incidents/)).toBeInTheDocument();
     expect(auth.api.switchOffUser).not.toHaveBeenCalled();
     await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Switch off" }));
     await waitFor(() => expect(auth.api.switchOffUser).toHaveBeenCalledWith("u2"));
 
-    await userEvent.click(within(screen.getByRole("row", { name: "pat@example.com" })).getByRole("button", { name: "Remove" }));
+    await openManage("pat@example.com");
+    await pick("Remove invitation");
     await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Remove invitation" }));
     await waitFor(() => expect(auth.api.removeInvitation).toHaveBeenCalledWith("u4"));
 
-    await userEvent.click(within(screen.getByRole("row", { name: "old@example.com" })).getByRole("button", { name: "Switch back on" }));
+    await openManage("old@example.com");
+    await pick("Switch back on");
     await waitFor(() => expect(auth.api.switchOnUser).toHaveBeenCalledWith("u5"));
   });
 
@@ -331,8 +371,8 @@ describe("Adding people (FR-55)", () => {
     auth.api.listUsers.mockResolvedValue([PEOPLE[0], { ...PEOPLE[2], link_opened: true }]);
     render(<AdminPage />);
     const pat = await screen.findByRole("row", { name: "pat@example.com" });
+    expect(within(pat).getByText("Invited · link opened")).toBeInTheDocument();
     expect(within(pat).getByText("Opened the link but hasn't chosen a password: send a new invitation")).toBeInTheDocument();
-    expect(within(pat).getByRole("button", { name: "Get a link" })).toBeEnabled();
   });
 
   it("protects the last active administrator", async () => {
@@ -343,8 +383,8 @@ describe("Adding people (FR-55)", () => {
     ]);
     render(<AdminPage />);
     const sole = await screen.findByRole("row", { name: "sole@example.com" });
-    expect(within(sole).getByRole("button", { name: "Switch off" })).toBeDisabled();
-    expect(within(sole).getByRole("combobox", { name: "Role for sole@example.com" })).toBeDisabled();
+    expect(within(sole).getByText("Active (protected)")).toBeInTheDocument();
+    expect(within(sole).queryByRole("button", { name: /Manage/ })).toBeNull();
   });
 });
 
@@ -355,31 +395,20 @@ describe("Admin page", () => {
     expect(auth.api.listUsers).not.toHaveBeenCalled();
   });
 
-  it("changes someone's role, but not your own", async () => {
+  it("changes someone's role after confirming, but not your own", async () => {
     auth.state.me = admin;
     render(<AdminPage />);
-    const own = await screen.findByRole("combobox", { name: "Role for ana@example.com" });
-    expect(own).toBeDisabled();
-    expect(screen.getByText("(you)")).toBeInTheDocument();
-    const other = screen.getByRole("combobox", { name: "Role for vic@example.com" });
-    expect(other).toHaveValue("viewer");
-    await userEvent.selectOptions(other, "responder");
+    expect(await screen.findByRole("heading", { name: "Administration" })).toBeInTheDocument();
+    await screen.findByRole("row", { name: "ana@example.com" });
+    expect(screen.queryByRole("button", { name: "Manage ana@example.com" })).toBeNull();
+    await openManage("vic@example.com");
+    await pick("Make responder");
     // nothing changes until it's confirmed
-    const dialog = await screen.findByRole("alertdialog", {
-      name: "Change vic@example.com's role to Responder?",
-    });
+    const dialog = await screen.findByRole("alertdialog", { name: "Change vic@example.com's role to Responder?" });
     expect(auth.api.changeRole).not.toHaveBeenCalled();
     expect(within(dialog).queryByLabelText("Your password")).toBeNull(); // not about administrator rights
-    await userEvent.click(
-      within(dialog).getByRole("button", { name: "Change role" }),
-    );
-    await waitFor(() =>
-      expect(auth.api.changeRole).toHaveBeenCalledWith(
-        "u2",
-        "responder",
-        undefined,
-      ),
-    );
+    await userEvent.click(within(dialog).getByRole("button", { name: "Change role" }));
+    await waitFor(() => expect(auth.api.changeRole).toHaveBeenCalledWith("u2", "responder", undefined));
     await waitFor(() => expect(auth.api.listUsers).toHaveBeenCalledTimes(2));
     expect(screen.queryByRole("alertdialog")).toBeNull();
   });
@@ -387,80 +416,39 @@ describe("Admin page", () => {
   it("cancelling a role change changes nothing", async () => {
     auth.state.me = admin;
     render(<AdminPage />);
-    await userEvent.selectOptions(
-      await screen.findByRole("combobox", { name: "Role for vic@example.com" }),
-      "responder",
-    );
-    await userEvent.click(
-      within(await screen.findByRole("alertdialog")).getByRole("button", {
-        name: "Cancel",
-      }),
-    );
+    await openManage("vic@example.com");
+    await pick("Make responder");
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Cancel" }));
     expect(auth.api.changeRole).not.toHaveBeenCalled();
-    expect(
-      screen.getByRole("combobox", { name: "Role for vic@example.com" }),
-    ).toHaveValue("viewer");
   });
 
   it("making someone an administrator needs their email typed and your password", async () => {
     auth.state.me = admin;
     render(<AdminPage />);
-    await userEvent.selectOptions(
-      await screen.findByRole("combobox", { name: "Role for vic@example.com" }),
-      "admin",
-    );
-    const dialog = await screen.findByRole("alertdialog", {
-      name: "Make vic@example.com an administrator?",
-    });
-    const confirm = within(dialog).getByRole("button", {
-      name: "Make administrator",
-    });
+    await openManage("vic@example.com");
+    await pick("Make administrator");
+    const dialog = await screen.findByRole("alertdialog", { name: "Make vic@example.com an administrator?" });
+    const confirm = within(dialog).getByRole("button", { name: "Make administrator" });
     expect(confirm).toBeDisabled();
-    await userEvent.type(
-      within(dialog).getByLabelText("Type their email to confirm"),
-      "VIC@example.com",
-    );
+    await userEvent.type(within(dialog).getByLabelText("Type their email to confirm"), "VIC@example.com");
     expect(confirm).toBeDisabled(); // still needs the password
-    await userEvent.type(
-      within(dialog).getByLabelText("Your password"),
-      "my-password",
-    );
+    await userEvent.type(within(dialog).getByLabelText("Your password"), "my-password");
     expect(confirm).toBeEnabled();
     await userEvent.click(confirm);
-    await waitFor(() =>
-      expect(auth.api.changeRole).toHaveBeenCalledWith(
-        "u2",
-        "admin",
-        "my-password",
-      ),
-    );
+    await waitFor(() => expect(auth.api.changeRole).toHaveBeenCalledWith("u2", "admin", "my-password"));
   });
 
   it("keeps the dialog open when the password is wrong", async () => {
     auth.state.me = admin;
-    auth.api.changeRole.mockRejectedValue(
-      new ApiError(403, "That password isn't right."),
-    );
+    auth.api.changeRole.mockRejectedValue(new ApiError(403, "That password isn't right."));
     render(<AdminPage />);
-    await userEvent.selectOptions(
-      await screen.findByRole("combobox", { name: "Role for vic@example.com" }),
-      "admin",
-    );
+    await openManage("vic@example.com");
+    await pick("Make administrator");
     const dialog = await screen.findByRole("alertdialog");
-    await userEvent.type(
-      within(dialog).getByLabelText("Type their email to confirm"),
-      "vic@example.com",
-    );
-    await userEvent.type(
-      within(dialog).getByLabelText("Your password"),
-      "wrong",
-    );
-    await userEvent.click(
-      within(dialog).getByRole("button", { name: "Make administrator" }),
-    );
-    expect(
-      await within(dialog).findByText("That password isn't right."),
-    ).toBeInTheDocument();
+    await userEvent.type(within(dialog).getByLabelText("Type their email to confirm"), "vic@example.com");
+    await userEvent.type(within(dialog).getByLabelText("Your password"), "wrong");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Make administrator" }));
+    expect(await within(dialog).findByText("That password isn't right.")).toBeInTheDocument();
     expect(within(dialog).getByLabelText("Your password")).toHaveValue("");
   });
 
@@ -478,9 +466,7 @@ describe("Admin page", () => {
       },
     ]);
     render(<AdminPage />);
-    const list = await screen.findByRole("list", {
-      name: "Administrator changes",
-    });
+    const list = await screen.findByRole("list", { name: "Administrator changes" });
     expect(within(list).getByText("vic@example.com")).toBeInTheDocument();
     expect(within(list).getByText(/made an administrator/)).toBeInTheDocument();
     expect(within(list).getByText(/by ana@example.com/)).toBeInTheDocument();
@@ -490,15 +476,9 @@ describe("Admin page", () => {
     auth.state.me = admin;
     auth.api.changeRole.mockRejectedValue(new ApiError(404, "User not found"));
     render(<AdminPage />);
-    await userEvent.selectOptions(
-      await screen.findByRole("combobox", { name: "Role for vic@example.com" }),
-      "responder",
-    );
-    await userEvent.click(
-      within(await screen.findByRole("alertdialog")).getByRole("button", {
-        name: "Change role",
-      }),
-    );
+    await openManage("vic@example.com");
+    await pick("Make responder");
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Change role" }));
     expect(await screen.findByText("User not found")).toBeInTheDocument();
   });
 
@@ -506,25 +486,28 @@ describe("Admin page", () => {
     auth.state.me = admin;
     render(<AdminPage />);
     expect(await screen.findByText("Grafana production")).toBeInTheDocument();
-    expect(screen.getAllByText("afk_ab12…").length).toBe(2);
+    expect(screen.getAllByText("afk_ab12••••").length).toBe(2);
     expect(screen.getByText(/Revoked 2 Dec 2026, 08:00 by ana@example.com/)).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "Revoke" })).toHaveLength(1);
     expect(screen.getAllByText("Never").length).toBe(2);
   });
 
-  it("creates a key and shows it once with setup instructions", async () => {
+  it("creates a key in a dialog and shows it once with setup instructions", async () => {
     auth.state.me = admin;
     render(<AdminPage />);
     await screen.findByText("Grafana production");
-    await userEvent.click(screen.getByRole("button", { name: "Create key" }));
-    expect(screen.getByText("Give the key a name, e.g. the tool and environment.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Create API key" }));
+    const dialog = screen.getByRole("alertdialog", { name: "Create an API key" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Create key" }));
+    expect(within(dialog).getByText("Give the key a name, e.g. the tool and environment.")).toBeInTheDocument();
     expect(auth.api.createApiKey).not.toHaveBeenCalled();
 
-    await userEvent.type(screen.getByLabelText("Name"), "  Alertmanager staging ");
-    await userEvent.selectOptions(screen.getByLabelText("Monitoring tool"), "alertmanager");
-    await userEvent.click(screen.getByRole("button", { name: "Create key" }));
+    await userEvent.type(within(dialog).getByLabelText("Name"), "  Alertmanager staging ");
+    await userEvent.selectOptions(within(dialog).getByLabelText("Monitoring tool"), "alertmanager");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Create key" }));
     await waitFor(() => expect(auth.api.createApiKey).toHaveBeenCalledWith("Alertmanager staging", "alertmanager"));
     expect(await screen.findByText("afk_secret_value")).toBeInTheDocument();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(screen.getByText("Copy it now: it is shown only once.")).toBeInTheDocument();
     expect(screen.getByText(/\/alerts\/webhooks\/alertmanager$/)).toBeInTheDocument();
     expect(screen.queryByText(/\/alerts\/webhooks\/grafana$/)).toBeNull();

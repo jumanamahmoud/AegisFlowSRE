@@ -268,11 +268,21 @@ describe("safeNext", () => {
 });
 
 describe("validateAlert", () => {
-  it("needs a service and a summary", () => {
-    expect(validateAlert({ service_id: " ", title: "" })).toEqual({
+  it("needs a service, a summary and some details", () => {
+    expect(validateAlert({ service_id: " ", title: "", description: " short " })).toEqual({
       service_id: "Choose the affected service.",
       title: "Describe the problem in a few words.",
+      description: "Describe what you saw in a few words.",
     });
+  });
+
+  it("takes only web links", () => {
+    const base = { service_id: "s", title: "t", description: "Customers can't pay" };
+    for (const url of ["javascript:alert(1)", "ftp://x/y", "grafana/d/pay", "https://", "https://a b.com"]) {
+      expect(validateAlert({ ...base, url }).url, url).toBe("Use a web address starting with http:// or https://.");
+    }
+    expect(validateAlert({ ...base, url: " https://grafana.example.com/d/pay " })).toEqual({});
+    expect(validateAlert({ ...base, url: "" })).toEqual({});
   });
 
   it("enforces the backend's length limits", () => {
@@ -281,6 +291,8 @@ describe("validateAlert", () => {
   });
 
   it("accepts a valid alert", () => {
-    expect(validateAlert({ service_id: "payment-service", title: "Payments failing" })).toEqual({});
+    expect(
+      validateAlert({ service_id: "payment-service", title: "Payments failing", description: "Card declines since 10:00" }),
+    ).toEqual({});
   });
 });

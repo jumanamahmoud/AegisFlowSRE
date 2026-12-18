@@ -88,7 +88,7 @@ function Line({ record: r }: { record: AlertRecord }) {
                 rel="noreferrer"
                 className="inline-flex items-center gap-0.5 underline hover:text-foreground"
               >
-                {/runbook/i.test(r.url) ? "Runbook" : "Open in tool"}
+                {/runbook/i.test(r.url) ? "Runbook" : r.source === "manual" ? "Linked page" : "Open in tool"}
                 <ExternalLink className="size-3" aria-hidden />
               </a>
             ) : null}

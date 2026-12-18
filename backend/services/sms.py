@@ -21,6 +21,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import time
 from collections.abc import Callable
 
 import httpx
@@ -42,6 +43,31 @@ def normalise_phone(raw: str) -> str | None:
 
 def sms_configured() -> bool:
     return all(os.environ.get(k, "").strip() for k in ("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_FROM"))
+
+
+_ACCOUNT_TYPE: dict[str, tuple[float, str | None]] = {}
+ACCOUNT_TYPE_TTL = 3600.0
+
+
+def sms_account_type(*, transport: httpx.BaseTransport | None = None, now: Callable[[], float] = time.monotonic) -> str | None:
+    """"trial" or "full", as Twilio reports the account, or None when it can't be
+    told. Asked at most once an hour; it never raises."""
+    if not sms_configured():
+        return None
+    sid = os.environ["TWILIO_ACCOUNT_SID"].strip()
+    cached = _ACCOUNT_TYPE.get(sid)
+    if cached and now() - cached[0] < ACCOUNT_TYPE_TTL:
+        return cached[1]
+    kind: str | None = None
+    try:
+        with httpx.Client(timeout=5, transport=transport) as client:
+            response = client.get(f"{TWILIO_API}/Accounts/{sid}.json", auth=(sid, os.environ["TWILIO_AUTH_TOKEN"].strip()))
+        if response.status_code < 300:
+            kind = str((response.json() or {}).get("type") or "").lower() or None
+    except Exception as exc:  # noqa: BLE001 - the page works without it
+        logger.warning("couldn't read the Twilio account type", extra={"reason": type(exc).__name__})
+    _ACCOUNT_TYPE[sid] = (now(), kind)
+    return kind
 
 
 def send_sms(to: str, body: str, *, transport: httpx.BaseTransport | None = None) -> bool:

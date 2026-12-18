@@ -35,7 +35,7 @@ const ben = { user_id: "u-ben", name: "Ben", email: "ben@example.com", active: t
 const SCHEDULE: Schedule = {
   id: "s1", name: "Primary", time_zone: "Europe/London", starts_on: "2026-12-07", handover_time: "09:00",
   members: [ana, ben],
-  on_call_now: { person: ana, until: "2026-12-21T09:00:00+00:00", cover: false },
+  on_call_now: { person: { ...ana, channels: ["slack", "email", "sms"] }, until: "2026-12-21T09:00:00+00:00", cover: false },
   next: { person: ben, starts_at: "2026-12-21T09:00:00+00:00" },
   shifts: [{ user_id: "u-ana", person: ana, starts_at: "2026-12-16T10:00:00+00:00", ends_at: "2026-12-21T09:00:00+00:00", cover: false }],
   overrides: [],
@@ -77,19 +77,21 @@ describe("On-call page", () => {
   it("shows who is on call now and next, and what the policy pages", async () => {
     render(<OncallPage />);
     const card = (await screen.findByRole("heading", { name: "Primary" })).closest("section")!;
-    expect(card).toHaveTextContent("On call now: Ana");
-    expect(card).toHaveTextContent("Next: Ben");
-    expect(card).toHaveTextContent("Hands over Mondays at 09:00 (Europe/London)");
+    expect(card).toHaveTextContent("On call nowAna");
+    expect(card).toHaveTextContent("Slack · Email · SMS");
+    expect(card).toHaveTextContent("NextBen");
+    expect(card).toHaveTextContent("Handover Mondays at 09:00 (Europe/London) · 2 people");
+    expect(within(card).getByText("Active")).toBeInTheDocument();
     expect(card).toHaveTextContent("Rotation: 1. Ana · 2. Ben");
-    expect(await screen.findByText("Primary on-call")).toBeInTheDocument();
-    expect(screen.getByText(/After 5 min/)).toBeInTheDocument();
-    expect(screen.getByText(/all administrators again, 2 more times, every 10 min/)).toBeInTheDocument();
-    expect(screen.getByText("Paging is off")).toBeInTheDocument();
+    const policy = within(await screen.findByRole("region", { name: "Default escalation policy (High & Critical)" }));
+    const rows = policy.getAllByRole("row").slice(1).map((r) => r.textContent);
+    expect(rows).toEqual(["01Primary on-callImmediate", "02all administratorsAfter 5 min (repeats ×2 every 10m)"]);
+    expect(screen.getByText("Paging off")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Your on-call" })).toBeNull();
   });
-
   it("turns paging on only after confirming", async () => {
     render(<OncallPage />);
-    await userEvent.click(await screen.findByRole("button", { name: "Turn paging on" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Paging off: turn paging on" }));
     const dialog = within(screen.getByRole("alertdialog"));
     expect(dialog.getByText(/Older incidents aren't paged/)).toBeInTheDocument();
     expect(auth.api.updatePolicy).not.toHaveBeenCalled();
@@ -104,10 +106,23 @@ describe("On-call page", () => {
   it("is read-only for viewers", async () => {
     auth.state.me = VIEWER;
     render(<OncallPage />);
-    expect(await screen.findByText("On call now:")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Turn paging/ })).toBeNull();
+    expect(await screen.findByText("On call now")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /turn paging/ })).toBeNull();
+    expect(screen.getByText("Paging off")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add shift cover" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
     expect(screen.queryByRole("button", { name: /Add a schedule/ })).toBeNull();
+  });
+
+  it("says when cover is active, and whose shift it covers", async () => {
+    auth.api.schedules.mockResolvedValue([
+      { ...SCHEDULE, on_call_now: { person: ben, until: null, cover: true, covering_for: ana } },
+    ]);
+    render(<OncallPage />);
+    const card = (await screen.findByRole("heading", { name: "Primary" })).closest("section")!;
+    expect(within(card).getByText("Cover active")).toBeInTheDocument();
+    expect(card).toHaveTextContent("On call now (cover)Ben");
+    expect(card).toHaveTextContent("Covering for Ana");
   });
 
   it("adds a schedule with a rotation in order", async () => {
@@ -127,8 +142,10 @@ describe("On-call page", () => {
 
   it("adds cover from and until a time", async () => {
     render(<OncallPage />);
-    await userEvent.click(await screen.findByRole("button", { name: "Add cover" }));
+    await screen.findByRole("heading", { name: "Primary" });
+    await userEvent.click(screen.getByRole("button", { name: "Add shift cover" }));
     const form = within(screen.getByRole("form", { name: "Add cover" }));
+    expect(form.getByLabelText("Schedule")).toHaveValue("s1"); // the only one
     await userEvent.selectOptions(form.getByLabelText("Who covers"), "u-ben");
     await userEvent.type(form.getByLabelText("From (your time)"), "2026-12-20T08:00");
     await userEvent.type(form.getByLabelText("Until (your time)"), "2026-12-21T08:00");
@@ -170,16 +187,26 @@ describe("On-call page", () => {
 describe("How pages reach people", () => {
   it("says which channels are set up", async () => {
     render(<OncallPage />);
-    expect(await screen.findByText(/Not set up\. Add the Slack tokens/)).toBeInTheDocument();
-    expect(screen.getByText(/Not set up \(Twilio settings/)).toBeInTheDocument();
+    const card = await screen.findByRole("region", { name: "Delivery channels" });
+    await waitFor(() => expect(card).toHaveTextContent(/SlackAdd the Slack tokens.*Not set up/));
+    expect(card).toHaveTextContent(/Email \(SMTP\)Sent to everyone pagedConnected/);
+    expect(card).toHaveTextContent(/Twilio SMSTwilio settings in backend\/\.env.*Not set up/);
     expect(screen.queryByRole("button", { name: "Send a test to Slack" })).not.toBeInTheDocument();
   });
 
+  it("marks a Twilio trial account", async () => {
+    auth.api.channels.mockResolvedValue({ email: true, sms: true, sms_account: "trial", slack: { configured: true, buttons: true, channel: true } });
+    render(<OncallPage />);
+    const card = await screen.findByRole("region", { name: "Delivery channels" });
+    await waitFor(() => expect(card).toHaveTextContent(/Slack \(Socket Mode\)DM to the person paged \+ #incidents channel \+ with Pick up buttonConnected/));
+    expect(card).toHaveTextContent(/trial account limits applyTrial/);
+  });
   it("lets administrators send a test to Slack and shows why it failed", async () => {
     auth.api.channels.mockResolvedValue({ email: true, sms: true, slack: { configured: true, buttons: false, channel: true } });
     render(<OncallPage />);
     expect(await screen.findByText(/buttons need SLACK_APP_TOKEN/)).toBeInTheDocument();
-    expect(screen.getByText(/On for Critical incidents/)).toBeInTheDocument();
+    expect(screen.getByText("Partly set up")).toBeInTheDocument();
+    expect(screen.getByText(/Critical pages only/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Send a test to Slack" }));
     expect(await screen.findByText("Sent. Check the incidents channel in Slack.")).toBeInTheDocument();
     const { ApiError } = await import("@/lib/api");
@@ -192,7 +219,7 @@ describe("How pages reach people", () => {
     auth.state.me = RESPONDER;
     auth.api.channels.mockResolvedValue({ email: true, sms: true, slack: { configured: true, buttons: true, channel: true } });
     render(<OncallPage />);
-    expect(await screen.findByText(/Pick up and Move to Review buttons work/)).toBeInTheDocument();
+    expect(await screen.findByText(/with Pick up button/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Send a test to Slack" })).not.toBeInTheDocument();
   });
 });

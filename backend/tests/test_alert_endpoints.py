@@ -362,6 +362,18 @@ class TestManualAndBrowse:
         again = env.client.post("/alerts", json={"service_id": "payment-service", "title": "payments failing"})
         assert again.json()["disposition"] == "deduplicated"
 
+    def test_ticket_keeps_a_web_link(self, env):
+        env.login(RESPONDER)
+        resp = env.client.post("/alerts", json={"service_id": "payment-service", "title": "Slow",
+                                                "url": " https://grafana.example.com/d/pay "})
+        assert resp.status_code == 202
+        assert env.client.get(f"/alerts/{resp.json()['alert_id']}").json()["url"] == "https://grafana.example.com/d/pay"
+        for bad in ("javascript:alert(1)", "ftp://x/y", "grafana/d/pay", "https://"):
+            r = env.client.post("/alerts", json={"service_id": "s", "title": "t", "url": bad})
+            assert r.status_code == 422, bad
+        blank = env.client.post("/alerts", json={"service_id": "s", "title": "u", "url": "  "})
+        assert blank.status_code == 202
+
     def test_viewer_cannot_submit(self, env):
         env.login(VIEWER)
         assert env.client.post("/alerts", json={"service_id": "s", "title": "t"}).status_code == 403
@@ -497,6 +509,34 @@ class TestMaintenanceWindows:
         listed = env.client.get("/maintenance-windows").json()
         assert [w["service_id"] for w in listed] == ["a", "b"]
         assert [w["service_id"] for w in env.client.get("/maintenance-windows", params={"service_id": "b"}).json()] == ["b"]
+
+    def test_list_counts_suppressed_alerts_and_can_add_past_windows(self, env):
+        env.login(RESPONDER)
+        live = env.client.post("/maintenance-windows", json={"service_id": "payment-service",
+                                                              "ends_at": _iso(60)}).json()
+        key = env.new_key()
+        env.post("alertmanager", sample_bytes("alertmanager"), key)
+        env.post("alertmanager", sample_bytes("alertmanager"), key)
+        env.login(RESPONDER)
+        upcoming = env.client.post("/maintenance-windows", json={
+            "service_id": "b", "starts_at": _iso(60), "ends_at": _iso(120)}).json()
+        env.client.post(f"/maintenance-windows/{upcoming['id']}/cancel")
+        # one that ran its course yesterday, and one cancelled long ago
+        env.db.tables["maintenance_windows"].append({
+            **upcoming, "id": "00000000-0000-4000-8000-000000000001", "service_id": "done",
+            "starts_at": _iso(-26 * 60), "ends_at": _iso(-24 * 60), "cancelled_at": None, "cancelled_by": None})
+        env.db.tables["maintenance_windows"].append({
+            **upcoming, "id": "00000000-0000-4000-8000-000000000002", "service_id": "old",
+            "starts_at": _iso(-20 * 24 * 60), "ends_at": _iso(10 * 24 * 60),
+            "cancelled_at": _iso(-20 * 24 * 60), "cancelled_by": "x"})
+
+        now_only = env.client.get("/maintenance-windows").json()
+        assert [(w["service_id"], w["suppressed"]) for w in now_only] == [("payment-service", 2)]
+        listed = env.client.get("/maintenance-windows", params={"past_days": 7}).json()
+        assert [w["service_id"] for w in listed] == ["payment-service", "b", "done"]
+        assert listed[1]["cancelled_by"] == "alice@example.com"
+        assert live["id"] == listed[0]["id"]
+        assert env.client.get("/maintenance-windows", params={"past_days": 31}).status_code == 422
 
     @pytest.mark.parametrize("body", [
         {"service_id": "s", "ends_at": "2020-01-01T00:00:00Z"},                       # past

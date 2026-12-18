@@ -1,7 +1,15 @@
 import { cn } from "cn";
 
-export function Card({ className, children }: { className?: string; children: React.ReactNode }) {
-  return <section className={cn("rounded-xl border bg-card text-card-foreground shadow-xs", className)}>{children}</section>;
+export function Card({
+  className,
+  children,
+  ...rest
+}: { className?: string; children: React.ReactNode } & Omit<React.HTMLAttributes<HTMLElement>, "className" | "children">) {
+  return (
+    <section className={cn("rounded-xl border bg-card text-card-foreground shadow-xs", className)} {...rest}>
+      {children}
+    </section>
+  );
 }
 
 export function CardHeader({

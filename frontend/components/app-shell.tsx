@@ -2,13 +2,13 @@
 
 import { Menu } from "@base-ui/react/menu";
 import { cn } from "cn";
-import { ChevronDown, LogOut, Settings, ShieldAlert, Siren, UserRound } from "lucide-react";
+import { ChevronDown, LogOut, Settings, ShieldAlert, UserRound } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 import { HealthIndicator } from "@/components/health-indicator";
 import { NotificationBell, TimeZoneSync } from "@/components/notifications";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { hasRole, useAuth, useMe } from "@/lib/auth";
 import type { Role } from "@/lib/types";
 
@@ -134,27 +134,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <HealthIndicator />
             <NotificationBell />
             <TimeZoneSync />
-            {hasRole(me, "responder") ? (
-              <Link href="/tickets/new" className={buttonVariants({ size: "lg", className: "rounded-lg px-3.5" })}>
-                <Siren aria-hidden />
-                <span className="hidden sm:inline">File a ticket</span>
-              </Link>
-            ) : null}
-            <Link
-              href="/account"
-              title="My account"
-              aria-current={pathname === "/account" ? "page" : undefined}
-              className="flex items-center gap-2 rounded-md px-2 py-1 text-xs leading-tight transition-colors hover:bg-muted"
-            >
-              <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted">
-                <UserRound className="size-4" aria-hidden />
-              </span>
-              <span className="hidden md:block">
-                <span className="block font-medium">{me.display_name || me.email || "Signed in"}</span>
-                <span className="block text-muted-foreground capitalize">{me.role}</span>
-              </span>
-              <span className="sr-only md:hidden">My account</span>
-            </Link>
             {/* The settings page isn't built yet. */}
             <Button
               variant="ghost"
@@ -167,20 +146,74 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             >
               <Settings aria-hidden />
             </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => void signOut()}
-              aria-label="Sign out"
-              className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-            >
-              <LogOut aria-hidden />
-              <span className="hidden lg:inline">Sign out</span>
-            </Button>
+            <AccountMenu
+              name={me.display_name || me.email || "Signed in"}
+              role={me.role}
+              active={pathname === "/account"}
+              onSignOut={() => void signOut()}
+            />
           </div>
         </div>
       </header>
       <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-8 sm:px-6">{children}</main>
     </div>
+  );
+}
+
+/** The person icon, name and role: a menu with My Profile and (in red) Sign out. */
+function AccountMenu({
+  name,
+  role,
+  active,
+  onSignOut,
+}: {
+  name: string;
+  role: string;
+  active: boolean;
+  onSignOut: () => void;
+}) {
+  return (
+    <Menu.Root>
+      <Menu.Trigger
+        aria-label="Account menu"
+        className={cn(
+          "group flex items-center gap-2 rounded-md px-2 py-1 text-left text-xs leading-tight transition-colors hover:bg-muted data-[popup-open]:bg-muted",
+          active && "bg-muted",
+        )}
+      >
+        <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted group-hover:bg-card">
+          <UserRound className="size-4" aria-hidden />
+        </span>
+        <span className="hidden md:block">
+          <span className="block font-medium">{name}</span>
+          <span className="block text-muted-foreground capitalize">{role}</span>
+        </span>
+        <ChevronDown
+          className="size-3.5 text-muted-foreground transition-transform group-data-[popup-open]:rotate-180"
+          aria-hidden
+        />
+      </Menu.Trigger>
+      <Menu.Portal>
+        <Menu.Positioner sideOffset={4} align="end" className="z-50">
+          <Menu.Popup className="min-w-44 rounded-lg border bg-popover p-1 text-sm text-popover-foreground shadow-md outline-none">
+            <Menu.LinkItem
+              render={<Link href="/account" />}
+              closeOnClick
+              className="flex items-center gap-2 rounded-md px-2.5 py-1.5 outline-none data-[highlighted]:bg-muted"
+            >
+              <UserRound className="size-4" aria-hidden />
+              My Profile
+            </Menu.LinkItem>
+            <Menu.Item
+              onClick={onSignOut}
+              className="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-destructive outline-none data-[highlighted]:bg-destructive/10"
+            >
+              <LogOut className="size-4" aria-hidden />
+              Sign out
+            </Menu.Item>
+          </Menu.Popup>
+        </Menu.Positioner>
+      </Menu.Portal>
+    </Menu.Root>
   );
 }

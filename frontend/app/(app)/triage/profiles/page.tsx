@@ -14,7 +14,8 @@ import {
   plural,
   toProblem,
 } from "@/components/profile-review";
-import { ProblemAlert } from "@/components/question-sets";
+import { ProblemAlert, RollbackButton } from "@/components/question-sets";
+import { GateCard, SetupStrip, versionUnderTest } from "@/components/triage-gate";
 import {
   DraftOptions,
   GoLiveExplanation,
@@ -25,6 +26,7 @@ import {
 } from "@/components/triage-setup";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
 import { Alert, Field, Input } from "@/components/ui/field";
 import { useAuth } from "@/lib/auth";
 import { formatDateTime } from "@/lib/format";
@@ -99,6 +101,10 @@ function Profiles() {
   const step1: StepState = selected ? "done" : "current";
   const step2: StepState = !selected ? "locked" : versions.length ? "done" : "current";
   const step3: StepState = !versions.length ? "locked" : live ? "done" : "current";
+  const tested = versionUnderTest(versions);
+  // Step 3 is where the work is while a newer version is on its way, even if an older one is live.
+  const currentStep = step1 === "current" ? 1 : step2 === "current" ? 2 : tested && !tested.active ? 3 : null;
+  const threshold = sets.data?.policy?.escalation_threshold;
 
   async function refreshAll() {
     setDrafted(null);
@@ -107,13 +113,26 @@ function Profiles() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-3xl font-bold tracking-tight">Set up triage for your system</h1>
-        <p className="max-w-3xl text-sm text-muted-foreground">
-          Three steps turn a description of your system into the questions every alert is rated with. Each step unlocks
-          the next, and nothing changes in live triage until you activate a version in step 3.
-        </p>
+      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+        <div>
+          <h1 className="text-3xl font-bold tracking-tight">Triage setup &amp; calibration</h1>
+          <p className="mt-1 max-w-3xl text-sm text-pretty text-muted-foreground">
+            Tailor Jev&apos;s questions to your system profile, calibrate them against labelled test alerts, and pass
+            the safety gate before activating. Nothing changes in live triage until you activate a version in step 3.
+          </p>
+        </div>
+        {sets.data ? (
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <Badge tone="info" className="font-mono">
+              Active: v{activeVersion}
+              {threshold !== undefined ? ` · escalates at ${Math.round(threshold * 100)}%` : ""}
+            </Badge>
+            <RollbackButton activeVersion={activeVersion} variant="outline" onDone={() => void refreshAll()} />
+          </div>
+        ) : null}
       </div>
+
+      <SetupStrip profile={selected} versions={versions} activeVersion={activeVersion} current={currentStep} />
 
       <ol className="list-none">
         <SetupStep
@@ -305,10 +324,20 @@ function Profiles() {
           explanation={<GoLiveExplanation />}
           locked="Make a draft in step 2 first."
         >
-          <ProfileVersions versions={versions} highlight={drafted?.version} />
-          <Link href="/triage/questions" className={buttonVariants({ variant: "ghost", size: "sm" })}>
-            All versions
-          </Link>
+          {tested ? (
+            <GateCard key={tested.version} version={tested.version} activeVersion={activeVersion} admin onChanged={refreshAll} />
+          ) : null}
+          <details className="group">
+            <summary className="cursor-pointer text-sm font-medium text-muted-foreground hover:text-foreground">
+              Every version made from this profile ({versions.length})
+            </summary>
+            <div className="mt-3 space-y-2">
+              <ProfileVersions versions={versions} highlight={drafted?.version} />
+              <Link href="/triage/questions" className={buttonVariants({ variant: "ghost", size: "sm" })}>
+                All versions
+              </Link>
+            </div>
+          </details>
         </SetupStep>
       </ol>
     </div>

@@ -29,7 +29,7 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from supabase import Client
 
 from core.api_keys import MachinePrincipal, get_machine_principal
@@ -138,12 +138,25 @@ class ManualAlertRequest(BaseModel):
     title: str = Field(min_length=1, max_length=300)
     description: str = Field(default="", max_length=8000)
     severity: Optional[str] = Field(default=None, max_length=20)
+    url: Optional[str] = Field(default=None, max_length=2000,
+                               description="Optional dashboard or runbook link (http or https)")
     fingerprint: Optional[str] = Field(
         default=None, max_length=200,
         description="Optional: alerts with the same fingerprint are treated as repeats. "
                     "Defaults to service + title.",
     )
     labels: dict[str, str] = {}
+
+    @field_validator("url")
+    @classmethod
+    def _http_link(cls, value: Optional[str]) -> Optional[str]:
+        value = (value or "").strip()
+        if not value:
+            return None
+        parsed = urlparse(value)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc or any(c.isspace() for c in value):
+            raise ValueError("must be a web address starting with http:// or https://")
+        return value
 
 
 class IncidentBrief(BaseModel):
@@ -305,7 +318,7 @@ def submit_manual_alert(
     the open incident, and maintenance windows are respected."""
     alert = manual_alert(
         payload.service_id, payload.title, payload.description, payload.severity,
-        payload.fingerprint, payload.labels,
+        payload.fingerprint, payload.labels, url=payload.url,
     )
     try:
         [result] = intake.receive([alert], user.actor, request_id=request_id_var.get())

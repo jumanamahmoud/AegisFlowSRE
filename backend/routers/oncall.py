@@ -41,11 +41,11 @@ from database.oncall_store import OncallStore
 from database.supabase_client import get_supabase
 from engine.oncall import parse_time, shifts, valid_zone, who_is_on_call
 from models.incident import AuditEventType
-from routers.admin import _emails_by_id
+from routers.admin import _emails_by_id, reach_channels
 from services.escalation import PAGEABLE_SEVERITIES, _missing_tables
 from services.notify import mail_configured
 from services.slack import SlackError, active as active_slack, socket_configured
-from services.sms import sms_configured
+from services.sms import sms_account_type, sms_configured
 
 router = APIRouter(tags=["on-call"])
 notifications_router = APIRouter(tags=["notifications"])
@@ -81,6 +81,7 @@ def _people(sb: Client) -> dict[str, dict]:
             "display_name": r.get("display_name"), "time_zone": r.get("time_zone"),
             "active": not r.get("disabled_at"),
             "can_be_on_call": r.get("role") in ("responder", "admin") and not r.get("disabled_at"),
+            "slack_user_id": r.get("slack_user_id"), "texts": bool(r.get("sms_pages") and r.get("phone")),
         }
         for r in rows
     }
@@ -142,6 +143,19 @@ def _check_schedule(sb: Client, store: OncallStore, payload: ScheduleInput, sche
             "handover_time": payload.handover_time, "members": payload.members}
 
 
+def _reach(people: dict[str, dict], user_id: str | None) -> list[str]:
+    """How a page would reach this person: "slack", "email", "sms" (only the ones set up)."""
+    p = people.get(user_id or "")
+    if not p:
+        return []
+    return reach_channels(email=p.get("email"), slack_user_id=p.get("slack_user_id"), texts=p["texts"])
+
+
+def _on_call(people: dict[str, dict], user_id: str | None) -> dict | None:
+    brief = _brief(people, user_id)
+    return {**brief, "channels": _reach(people, user_id)} if brief else None
+
+
 def _schedule_view(row: dict, overrides: list[dict], people: dict[str, dict], now: datetime, days: int) -> dict:
     current = who_is_on_call(row, overrides, now)
     upcoming = shifts(row, overrides, now, now + timedelta(days=days))
@@ -150,9 +164,12 @@ def _schedule_view(row: dict, overrides: list[dict], people: dict[str, dict], no
         "id": row["id"], "name": row["name"], "time_zone": row["time_zone"],
         "starts_on": str(row["starts_on"])[:10], "handover_time": str(row["handover_time"])[:5],
         "members": [_brief(people, u) for u in row.get("members") or []],
-        "on_call_now": {"person": _brief(people, current["user_id"]), "until": current["until"],
-                        "cover": bool(current["override_id"])},
-        "next": {"person": _brief(people, nxt["user_id"]), "starts_at": nxt["starts_at"]} if nxt else None,
+        "on_call_now": {"person": _on_call(people, current["user_id"]), "until": current["until"],
+                        "cover": bool(current["override_id"]),
+                        # Whose shift the cover is standing in for.
+                        "covering_for": (_brief(people, who_is_on_call(row, [], now)["user_id"])
+                                         if current["override_id"] else None)},
+        "next": {"person": _on_call(people, nxt["user_id"]), "starts_at": nxt["starts_at"]} if nxt else None,
         "shifts": [{**s, "person": _brief(people, s["user_id"]), "cover": bool(s["override_id"])} for s in upcoming],
         "overrides": [{**o, "person": _brief(people, o["user_id"])} for o in overrides
                       if parse_time(o["ends_at"]) > now],
@@ -509,6 +526,8 @@ def channels(user: Principal = Depends(viewer)) -> dict:
         "slack": {"configured": notifier is not None, "buttons": notifier is not None and socket_configured(),
                   "channel": bool(notifier and notifier.channel)},
         "sms": sms_configured(),
+        # "trial" or "full" from Twilio, or None when it can't be told (not set up, Twilio unreachable).
+        "sms_account": sms_account_type() if sms_configured() else None,
     }
 
 

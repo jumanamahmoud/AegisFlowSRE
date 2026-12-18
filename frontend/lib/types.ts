@@ -23,6 +23,8 @@ export interface Channels {
   email: boolean;
   slack: { configured: boolean; buttons: boolean; channel: boolean };
   sms: boolean;
+  /** "trial" or "full" from Twilio; null when it can't be told. */
+  sms_account?: string | null;
 }
 
 /** Someone gaining or losing administrator rights (GET /admin/admin-changes). */
@@ -174,6 +176,10 @@ export interface Service {
   purpose?: string | null;
   known_failure_modes?: string[];
   retired_at: string | null;
+  /** Active links out (what it needs); on the service list only. */
+  depends_on?: number;
+  /** Services with an active link to it; on the service list only. */
+  used_by?: number;
 }
 
 export interface ServiceLink {
@@ -182,6 +188,8 @@ export interface ServiceLink {
   type: string;
   kind: string;
   protocol: string | null;
+  valid_from?: string | null;
+  valid_to?: string | null;
 }
 
 export interface ServiceDetail extends Service {
@@ -593,6 +601,8 @@ export interface ManualAlertInput {
   title: string;
   description?: string;
   severity?: string | null;
+  /** Optional dashboard or runbook link (http or https). */
+  url?: string;
 }
 
 /** The incident a ticket fed (GET /alerts?with_incident=true). */
@@ -672,6 +682,8 @@ export interface MaintenanceWindow {
   created_at: string;
   cancelled_at: string | null;
   cancelled_by: string | null;
+  /** Alerts it held back. */
+  suppressed?: number;
 }
 
 export interface MaintenanceWindowInput {
@@ -702,6 +714,8 @@ export interface UserAccount {
   last_sign_in_at?: string | null;
   disabled_at?: string | null;
   disabled_by?: string | null;
+  /** How a page would reach them right now. */
+  channels?: ("slack" | "email" | "sms")[];
 }
 
 export type InviteDelivery = "email" | "link";
@@ -764,6 +778,11 @@ export interface PersonBrief {
   active: boolean;
 }
 
+/** Someone on a schedule, with how a page would reach them. */
+export interface OnCallPerson extends PersonBrief {
+  channels?: ("slack" | "email" | "sms")[];
+}
+
 export interface Shift {
   user_id: string | null;
   person: PersonBrief | null;
@@ -792,8 +811,14 @@ export interface Schedule {
   starts_on: string;
   handover_time: string;
   members: PersonBrief[];
-  on_call_now: { person: PersonBrief | null; until: string | null; cover: boolean };
-  next: { person: PersonBrief | null; starts_at: string } | null;
+  on_call_now: {
+    person: OnCallPerson | null;
+    until: string | null;
+    cover: boolean;
+    /** Whose shift the cover stands in for. */
+    covering_for?: PersonBrief | null;
+  };
+  next: { person: OnCallPerson | null; starts_at: string } | null;
   shifts: Shift[];
   overrides: Cover[];
   updated_at?: string;

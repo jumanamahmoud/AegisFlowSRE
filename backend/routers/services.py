@@ -5,7 +5,8 @@ Service map management (FR-29). Mounted at ``/services``.
 
 Endpoints                                              who
 ---------                                              ---
-GET  /services                                         viewer   list services (?include_retired=true)
+GET  /services                                         viewer   list services (?include_retired=true),
+                                                                 with counts of active links each way
 GET  /services/{id}                                    viewer   one service, its dependencies,
                                                                  dependents and blast radius
 GET  /services/{id}/dependencies?at=<ISO time>         viewer   dependencies now, or at a past moment
@@ -103,6 +104,11 @@ class ServiceResponse(BaseModel):
     retired_at: Optional[str] = None
 
 
+class ServiceListItem(ServiceResponse):
+    depends_on: int = 0  # active links out (what it needs)
+    used_by: int = 0     # services with an active link to it
+
+
 class LinkResponse(BaseModel):
     id: str
     name: str
@@ -149,14 +155,16 @@ admin = require_role(Role.ADMIN)
 # ---------------------------------------------------------------------------
 
 
-@router.get("", response_model=list[ServiceResponse])
-@router.get("/", response_model=list[ServiceResponse], include_in_schema=False)
+@router.get("", response_model=list[ServiceListItem])
+@router.get("/", response_model=list[ServiceListItem], include_in_schema=False)
 def list_services(
     include_retired: bool = False,
     graph: Neo4jClient = Depends(get_neo4j_client),
     user: Principal = Depends(viewer),
 ) -> list[dict]:
-    return graph.list_services(include_retired=include_retired)
+    services = graph.list_services(include_retired=include_retired)
+    counts = graph.dependency_counts() if services else {}
+    return [{**s, **counts.get(s["id"], {})} for s in services]
 
 
 @router.get("/{service_id}", response_model=ServiceDetailResponse)
