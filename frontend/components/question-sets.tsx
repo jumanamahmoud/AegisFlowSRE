@@ -77,7 +77,15 @@ export function ProblemAlert({ title, message, errors }: { title: string; messag
 }
 
 /** "Back to built-in": one click and one confirmation. Admins only (the caller checks). */
-export function RollbackButton({ activeVersion, onDone }: { activeVersion: number; onDone: () => void }) {
+export function RollbackButton({
+  activeVersion,
+  onDone,
+  variant = "destructive",
+}: {
+  activeVersion: number;
+  onDone: () => void;
+  variant?: "destructive" | "outline";
+}) {
   const { api } = useAuth();
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -101,7 +109,7 @@ export function RollbackButton({ activeVersion, onDone }: { activeVersion: numbe
 
   return (
     <span className="inline-flex flex-col items-end gap-1">
-      <Button variant="destructive" disabled={busy} onClick={() => setConfirming(true)}>
+      <Button variant={variant} disabled={busy} onClick={() => setConfirming(true)}>
         {busy ? "Rolling back…" : "Roll back to built-in"}
       </Button>
       {error ? (

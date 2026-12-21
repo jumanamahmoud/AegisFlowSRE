@@ -1,36 +1,67 @@
 "use client";
 
-import { ArrowLeft, Loader2, Sparkles } from "lucide-react";
+import { cn } from "cn";
+import {
+  ArrowLeft,
+  BadgeCheck,
+  ChevronRight,
+  Loader2,
+  Sparkles,
+  TriangleAlert,
+} from "lucide-react";
 import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
 
-import { type ImpactContext, ImpactMap, alertingByService, impactLayers } from "@/components/impact-map";
-import { AnalysisBadge, ReviewBadge, SeverityBadge } from "@/components/incident-badges";
+import {
+  type ImpactContext,
+  ImpactMap,
+  alertingByService,
+  impactLayers,
+} from "@/components/impact-map";
+import {
+  AnalysisBadge,
+  SeverityBadge,
+  StatusBadge,
+} from "@/components/incident-badges";
+import { IncidentAlertsCard } from "@/components/incident-alerts";
 import { Markdown } from "@/components/markdown";
 import { IncidentPagingCard } from "@/components/oncall";
-import { ServiceFactsCard } from "@/components/service-facts";
-import { StatusControl } from "@/components/status-control";
+import { ServiceFactsCard, TierBadge } from "@/components/service-facts";
+import { NextStepControl } from "@/components/status-control";
 import { TriageCheck } from "@/components/triage-check";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { Alert } from "@/components/ui/field";
-import { AssigneeControl } from "@/components/assignee-control";
+import { OwnerControl } from "@/components/assignee-control";
 import { ApiError } from "@/lib/api";
-import { hasRole, useAuth, useMe } from "@/lib/auth";
+import { canChangeIncident, useAuth, useMe, worksIncidents } from "@/lib/auth";
 import {
   analysisInProgress,
   dispositionMessage,
   eventDetail,
   eventLabel,
   formatDateTime,
-  humanize,
+  formatTimeShort,
+  incidentRef,
   incidentTitle,
   percent,
   reviewReasonLabel,
+  severityLevel,
+  severityTone,
+  type Tone,
+  sourceName,
   timeAgo,
+  zoneAbbreviation,
 } from "@/lib/format";
-import type { Analysis, AuditEvent, Disposition, Incident, Person } from "@/lib/types";
+import type {
+  Analysis,
+  AuditEvent,
+  Disposition,
+  Incident,
+  TriagePolicy,
+} from "@/lib/types";
 import { versionLabel } from "@/lib/questions";
 import { useQuery } from "@/lib/use-query";
 
@@ -47,18 +78,25 @@ function IncidentDetail() {
   const params = useSearchParams();
   const { api } = useAuth();
   const me = useMe();
-  const people = useQuery("people", () => api.listPeople(), { enabled: hasRole(me, "responder") });
+  const people = useQuery("people", () => api.listPeople());
 
   // Poll quickly while the analysis runs so the result shows up by itself,
   // and slowly otherwise (live push updates come in Phase 6).
   const incidentQuery = useQuery(`incident:${id}`, () => api.getIncident(id), {
-    intervalMs: (current) => (!current || analysisInProgress(current.analysis_status) ? 3_000 : 15_000),
+    intervalMs: (current) =>
+      !current || analysisInProgress(current.analysis_status) ? 3_000 : 15_000,
   });
   const incident = incidentQuery.data;
   const busy = !incident || analysisInProgress(incident.analysis_status);
   // Re-read the analysis and timeline whenever the incident changes.
-  const version = incident ? `${incident.analysis_status}:${incident.analysis_updated_at}:${incident.updated_at}` : "";
-  const analyses = useQuery(`analyses:${id}:${version}`, () => api.getAnalyses(id), { enabled: !!incident });
+  const version = incident
+    ? `${incident.analysis_status}:${incident.analysis_updated_at}:${incident.updated_at}`
+    : "";
+  const analyses = useQuery(
+    `analyses:${id}:${version}`,
+    () => api.getAnalyses(id),
+    { enabled: !!incident },
+  );
   const timeline = useQuery(`timeline:${id}`, () => api.getTimeline(id), {
     enabled: !!incident,
     intervalMs: busy ? 3_000 : 15_000,
@@ -70,7 +108,9 @@ function IncidentDetail() {
     "active-incidents",
     async () => {
       const lists = await Promise.all(
-        (["open", "mitigating", "acknowledged"] as const).map((status) => api.listIncidents({ status, limit: 200 })),
+        (["open", "mitigating", "acknowledged"] as const).map((status) =>
+          api.listIncidents({ status, limit: 200 }),
+        ),
       );
       return lists.flat();
     },
@@ -78,22 +118,40 @@ function IncidentDetail() {
   );
   const services = useQuery("services", () => api.listServices());
 
+  const triage = useQuery("active-question-set", () => api.activeQuestionSet());
+  const zone = zoneAbbreviation();
+
   const serviceId = incident?.service_id ?? "";
-  const service = useQuery(`service:${serviceId}`, () => api.getService(serviceId), { enabled: !!serviceId });
+  const service = useQuery(
+    `service:${serviceId}`,
+    () => api.getService(serviceId),
+    { enabled: !!serviceId },
+  );
 
   const from = params.get("from");
   const submittedAs = from === "ticket" || from === "alert" ? from : null;
-  const submitted = submittedAs ? (params.get("d") as Disposition | null) : null;
+  const submitted = submittedAs
+    ? (params.get("d") as Disposition | null)
+    : null;
 
   if (incidentQuery.loading) {
-    return <p className="py-10 text-center text-sm text-muted-foreground" role="status">Loading incident…</p>;
+    return (
+      <p
+        className="py-10 text-center text-sm text-muted-foreground"
+        role="status"
+      >
+        Loading incident…
+      </p>
+    );
   }
   if (!incident) {
     return (
       <div className="space-y-4">
         <BackLink />
         <Alert tone="danger" title="Couldn't load this incident">
-          {incidentQuery.error === "Incident not found" ? "There is no incident with this id." : incidentQuery.error}
+          {incidentQuery.error === "Incident not found"
+            ? "There is no incident with this id."
+            : incidentQuery.error}
         </Alert>
       </div>
     );
@@ -106,16 +164,24 @@ function IncidentDetail() {
   };
 
   return (
-    <div className="space-y-5">
-      <BackLink />
-
+    <div className="space-y-6">
       {submitted ? (
-        <Alert tone="success" title={submittedAs === "ticket" ? "Ticket filed" : "Alert received"}>
-          {dispositionMessage(submitted, incident.service_id, submittedAs ?? "alert")}
+        <Alert
+          tone="success"
+          title={submittedAs === "ticket" ? "Ticket filed" : "Alert received"}
+        >
+          {dispositionMessage(
+            submitted,
+            incident.service_id,
+            submittedAs ?? "alert",
+          )}
           {submittedAs === "ticket" ? (
             <>
               {" "}
-              <Link href="/alerts?type=ticket" className="font-medium underline">
+              <Link
+                href="/alerts?type=ticket"
+                className="font-medium underline"
+              >
                 All tickets
               </Link>
             </>
@@ -123,36 +189,79 @@ function IncidentDetail() {
         </Alert>
       ) : null}
 
-      <div className="space-y-2">
-        <div className="flex flex-wrap items-start gap-2">
-          <StatusControl
-            incident={incident}
-            onChanged={() => {
-              void incidentQuery.refresh();
-              void timeline.refresh();
-            }}
-          />
-          <SeverityBadge severity={incident.severity} />
-          <AnalysisBadge status={incident.analysis_status} />
-          {incident.needs_review ? <ReviewBadge /> : null}
+      <header className="space-y-4 border-b pb-6">
+        <BackLink />
+        <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-start">
+          <div className="min-w-0 space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className="font-mono text-sm text-muted-foreground"
+                title={incident.id}
+              >
+                {incidentRef(incident)}
+              </span>
+              <SeverityBadge severity={incident.severity} />
+              <StatusBadge status={incident.status} />
+              {analysisInProgress(incident.analysis_status) ||
+              incident.analysis_status === "failed" ? (
+                <AnalysisBadge status={incident.analysis_status} />
+              ) : null}
+              <span
+                className="font-mono text-xs text-muted-foreground"
+                title={`${formatDateTime(incident.created_at, { seconds: true })} (${timeAgo(incident.created_at)})`}
+              >
+                Opened {formatTimeShort(incident.created_at)}
+                {zone ? ` ${zone}` : ""}
+              </span>
+            </div>
+            <h1 className="text-3xl font-bold tracking-tight text-balance">
+              {incidentTitle(incident)}
+            </h1>
+            <p className="text-sm text-muted-foreground">
+              <span className="font-mono text-foreground">
+                {incident.service_id}
+              </span>
+              {incident.source ? (
+                <> · from {sourceName(incident.source)}</>
+              ) : null}
+              {incident.closed_at ? (
+                <> · closed {formatDateTime(incident.closed_at)}</>
+              ) : null}
+            </p>
+            {incidentQuery.error ? (
+              <p className="text-xs text-amber-700 dark:text-amber-300">
+                Live refresh paused: {incidentQuery.error}
+              </p>
+            ) : null}
+          </div>
+          <div className="flex shrink-0 flex-wrap items-start gap-2">
+            <OwnerControl
+              incident={incident}
+              people={people.data}
+              onChanged={refreshAll}
+            />
+            {canChangeIncident(me, incident, people.data) ? (
+              <NextStepControl incident={incident} onChanged={refreshAll} />
+            ) : null}
+          </div>
         </div>
-        <h1 className="text-2xl font-semibold tracking-tight">{incidentTitle(incident)}</h1>
-        <p className="text-sm text-muted-foreground">
-          <span className="font-mono text-foreground">{incident.service_id}</span>
-          {incident.source ? <> · from {humanize(incident.source)}</> : null}
-          {" · opened "}
-          <span title={timeAgo(incident.created_at)}>{formatDateTime(incident.created_at)}</span>
-        </p>
-        {incidentQuery.error ? (
-          <p className="text-xs text-amber-700 dark:text-amber-300">Live refresh paused: {incidentQuery.error}</p>
-        ) : null}
-      </div>
+      </header>
 
-      {incident.needs_review ? <ReviewNotice incident={incident} onChanged={refreshAll} /> : null}
-
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_320px]">
-        <div className="space-y-5">
-          <AnalysisCard incident={incident} analysis={latest} error={analyses.error} onRequested={refreshAll} />
+      <div className="grid items-start gap-6 lg:grid-cols-12">
+        <div className="space-y-6 lg:col-span-8">
+          <AnalysisCard
+            incident={incident}
+            analysis={latest}
+            error={analyses.error}
+            onRequested={refreshAll}
+          />
+          <TriageCard
+            incident={incident}
+            analysis={latest}
+            tier={service.data?.tier ?? null}
+            policy={triage.data?.policy}
+            onChanged={refreshAll}
+          />
           {/* Wait for the analysis, so the picture isn't drawn twice. */}
           {analyses.data ? (
             <AffectedServicesCard
@@ -160,31 +269,26 @@ function IncidentDetail() {
               analysis={latest}
               context={{
                 services: services.data,
-                alertingElsewhere: active.data ? alertingByService(active.data, incident.id) : undefined,
+                alertingElsewhere: active.data
+                  ? alertingByService(active.data, incident.id)
+                  : undefined,
               }}
             />
           ) : null}
-          <Card>
-            <CardHeader title="Alert" description="What the monitoring tool or responder reported" />
-            <CardBody>
-              <pre className="font-mono text-xs leading-relaxed whitespace-pre-wrap break-words">{incident.alert}</pre>
-            </CardBody>
-          </Card>
+          <IncidentAlertsCard incident={incident} />
         </div>
-        <div className="space-y-5">
-          <OwnershipCard
-            incident={incident}
-            people={people.data}
-            onChanged={() => {
-              void incidentQuery.refresh();
-              void timeline.refresh();
-            }}
+        <aside className="space-y-6 lg:col-span-4">
+          <IncidentPagingCard
+            key={`${incident.status}:${incident.severity}`}
+            incidentId={incident.id}
           />
-          <IncidentPagingCard key={`${incident.status}:${incident.severity}`} incidentId={incident.id} />
-          <FactsCard incident={incident} analysis={latest} onChanged={refreshAll} />
-          <ServiceFactsCard serviceId={incident.service_id} service={service.data} error={service.error} />
           <TimelineCard events={timeline.data} error={timeline.error} />
-        </div>
+          <ServiceFactsCard
+            serviceId={incident.service_id}
+            service={service.data}
+            error={service.error}
+          />
+        </aside>
       </div>
     </div>
   );
@@ -192,29 +296,13 @@ function IncidentDetail() {
 
 function BackLink() {
   return (
-    <Link href="/alerts" className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
+    <Link
+      href="/alerts"
+      className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
+    >
       <ArrowLeft className="size-4" aria-hidden />
-      Alerts &amp; tickets
+      Back to Alerts &amp; tickets
     </Link>
-  );
-}
-
-function ReviewNotice({ incident, onChanged }: { incident: Incident; onChanged: () => void }) {
-  return (
-    <Alert tone="warning" title="This incident needs a person to check it">
-      <p>
-        The quick triage was not confident, so please check the category and severity. Change them if they are
-        wrong, or confirm them if they are right.
-      </p>
-      {incident.review_reasons.length ? (
-        <ul className="mt-1 list-disc pl-5">
-          {incident.review_reasons.map((r) => (
-            <li key={r}>{reviewReasonLabel(r)}</li>
-          ))}
-        </ul>
-      ) : null}
-      <TriageCheck incident={incident} onChanged={onChanged} />
-    </Alert>
   );
 }
 
@@ -232,13 +320,20 @@ function AnalysisCard({
   let body: React.ReactNode;
   if (analysisInProgress(incident.analysis_status)) {
     body = (
-      <div className="flex items-center gap-3 py-4 text-sm text-muted-foreground" role="status">
+      <div
+        className="flex items-center gap-3 py-4 text-sm text-muted-foreground"
+        role="status"
+      >
         <Loader2 className="size-5 animate-spin" aria-hidden />
         <div>
           <p className="font-medium text-foreground">
-            {incident.analysis_status === "queued" ? "Waiting to start the analysis…" : "Analysing the incident…"}
+            {incident.analysis_status === "queued"
+              ? "Waiting to start the analysis…"
+              : "Analysing the incident…"}
           </p>
-          <p>This usually takes under 20 seconds. The page updates by itself.</p>
+          <p>
+            This usually takes under 20 seconds. The page updates by itself.
+          </p>
         </div>
       </div>
     );
@@ -249,17 +344,30 @@ function AnalysisCard({
       </Alert>
     );
   } else if (error) {
-    body = <Alert tone="danger" title="Couldn't load the analysis">{error}</Alert>;
+    body = (
+      <Alert tone="danger" title="Couldn't load the analysis">
+        {error}
+      </Alert>
+    );
   } else if (!analysis) {
-    body = <p className="text-sm text-muted-foreground">This incident hasn&apos;t been analysed.</p>;
+    body = (
+      <p className="text-sm text-muted-foreground">
+        This incident hasn&apos;t been analysed.
+      </p>
+    );
   } else if (analysis.llm_reasoning) {
-    body = <Markdown>{analysis.llm_reasoning}</Markdown>;
+    body = (
+      <div className="rounded-lg bg-muted/60 p-4">
+        <Markdown>{analysis.llm_reasoning}</Markdown>
+      </div>
+    );
   } else if (incident.needs_review) {
     body = (
       <div className="space-y-3">
         <p className="text-sm text-muted-foreground">
-          The quick triage rated this incident low risk but wasn&apos;t sure about it, so a person checks it
-          instead. The full AI analysis only runs by itself for unsure low-risk incidents on critical services.
+          The quick triage rated this incident low risk but wasn&apos;t sure
+          about it, so a person checks it instead. The full AI analysis only
+          runs by itself for unsure low-risk incidents on critical services.
         </p>
         <RequestAiButton incident={incident} onRequested={onRequested} />
       </div>
@@ -268,36 +376,69 @@ function AnalysisCard({
     body = (
       <div className="space-y-3">
         <p className="text-sm text-muted-foreground">
-          The quick triage rated this incident low risk, so the full AI analysis was skipped to save time and cost.
+          The quick triage rated this incident low risk, so the full AI analysis
+          was skipped to save time and cost.
         </p>
         <RequestAiButton incident={incident} onRequested={onRequested} />
       </div>
     );
   }
 
-  const description = analysis
-    ? analysis.analysis_source === "llm"
-      ? `Written by ${analysis.model_name ?? "the AI model"}${analysis.llm_latency_ms ? ` in ${(analysis.llm_latency_ms / 1000).toFixed(1)} s` : ""}. Check it before acting.`
-      : analysis.analysis_source === "fallback"
-        ? "The AI models were unavailable, so this is a rule-based summary."
-        : "Quick triage only"
-    : "Likely cause and suggested next steps";
+  const description = analysis ? (
+    analysis.analysis_source === "llm" ? (
+      <span className="font-mono text-xs">
+        {[
+          analysis.model_name ?? "AI model",
+          analysis.llm_latency_ms
+            ? `${(analysis.llm_latency_ms / 1000).toFixed(1)}s`
+            : null,
+          analysis.question_set_version
+            ? `Question set v${analysis.question_set_version}`
+            : null,
+        ]
+          .filter(Boolean)
+          .join(" · ")}
+      </span>
+    ) : analysis.analysis_source === "fallback" ? (
+      "The AI models were unavailable, so this is a rule-based summary."
+    ) : (
+      "Quick triage only"
+    )
+  ) : (
+    "Likely cause and suggested next steps"
+  );
 
   return (
     <Card>
-      <CardHeader title="AI analysis" description={description} />
+      <CardHeader
+        title="AI analysis"
+        description={description}
+        action={
+          analysis?.analysis_source === "llm" ? (
+            <span className="rounded-full bg-muted px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
+              Check it before acting
+            </span>
+          ) : null
+        }
+      />
       <CardBody>{body}</CardBody>
     </Card>
   );
 }
 
 /** FR-45: run the AI analysis on an incident the triage rule skipped. */
-function RequestAiButton({ incident, onRequested }: { incident: Incident; onRequested: () => void }) {
+function RequestAiButton({
+  incident,
+  onRequested,
+}: {
+  incident: Incident;
+  onRequested: () => void;
+}) {
   const { api } = useAuth();
   const me = useMe();
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  if (!hasRole(me, "responder") || incident.status === "closed") return null;
+  if (!worksIncidents(me) || incident.status === "closed") return null;
 
   async function request() {
     setSending(true);
@@ -306,7 +447,11 @@ function RequestAiButton({ incident, onRequested }: { incident: Incident; onRequ
       await api.requestAiAnalysis(incident.id);
       onRequested();
     } catch (err) {
-      setError(err instanceof ApiError ? err.detail : "Couldn't start the AI analysis.");
+      setError(
+        err instanceof ApiError
+          ? err.detail
+          : "Couldn't start the AI analysis.",
+      );
     } finally {
       setSending(false);
     }
@@ -314,11 +459,18 @@ function RequestAiButton({ incident, onRequested }: { incident: Incident; onRequ
 
   return (
     <div className="space-y-1">
-      <Button variant="outline" size="sm" disabled={sending} onClick={() => void request()}>
+      <Button
+        variant="outline"
+        size="sm"
+        disabled={sending}
+        onClick={() => void request()}
+      >
         <Sparkles aria-hidden />
         {sending ? "Starting…" : "Run the AI analysis anyway"}
       </Button>
-      <p className="text-xs text-muted-foreground">Takes up to 20 seconds and uses the AI service.</p>
+      <p className="text-xs text-muted-foreground">
+        Takes up to 20 seconds and uses the AI service.
+      </p>
       {error ? (
         <p role="alert" className="text-xs text-destructive">
           {error}
@@ -328,113 +480,203 @@ function RequestAiButton({ incident, onRequested }: { incident: Incident; onRequ
   );
 }
 
-function Fact({ label, children }: { label: string; children: React.ReactNode }) {
+function Tile({
+  label,
+  children,
+  title,
+}: {
+  label: string;
+  children: React.ReactNode;
+  title?: string;
+}) {
   return (
-    <div className="flex items-baseline justify-between gap-3 py-1.5 text-sm">
-      <dt className="text-muted-foreground">{label}</dt>
-      <dd className="text-right font-medium">{children}</dd>
+    <div
+      className="flex flex-col gap-1 rounded-lg bg-muted/60 p-3"
+      title={title}
+    >
+      <dt className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+        {label}
+      </dt>
+      <dd className="font-mono text-sm">{children}</dd>
     </div>
   );
 }
 
-function OwnershipCard({
-  incident,
-  people,
-  onChanged,
-}: {
-  incident: Incident;
-  people: Person[] | undefined;
-  onChanged: () => void;
-}) {
-  return (
-    <Card>
-      <CardHeader title="Who and when" description="Moving an incident to Mitigating assigns it to you" />
-      <CardBody className="py-2">
-        <dl className="divide-y">
-          <Fact label="Assigned to">
-            <AssigneeControl incident={incident} people={people} onChanged={onChanged} />
-          </Fact>
-          {incident.assigned_at ? <Fact label="Assigned">{formatDateTime(incident.assigned_at)}</Fact> : null}
-          <Fact label="Opened">{formatDateTime(incident.created_at)}</Fact>
-          {incident.acknowledged_at ? <Fact label="Picked up">{formatDateTime(incident.acknowledged_at)}</Fact> : null}
-          {incident.resolved_at ? <Fact label="Fixed (review)">{formatDateTime(incident.resolved_at)}</Fact> : null}
-          <Fact label="Closed">{incident.closed_at ? formatDateTime(incident.closed_at) : "Not yet"}</Fact>
-        </dl>
-      </CardBody>
-    </Card>
-  );
-}
+/** Every severity level gets its own colour in the triage tile, Low included. */
+const TRIAGE_SEVERITY_TONE: Record<string, Tone> = {
+  critical: "danger",
+  high: "warning",
+  moderate: "info",
+  medium: "info",
+  low: "success",
+};
 
-function TriageSaid({ value }: { value: string }) {
-  return <span className="block text-xs font-normal text-muted-foreground">set by a person · triage said {value}</span>;
-}
-
-function FactsCard({
+/** Quick triage (FR-5, FR-14, FR-44): what it decided, how sure it was, and checking or correcting it. */
+function TriageCard({
   incident,
   analysis,
+  tier,
+  policy,
   onChanged,
 }: {
   incident: Incident;
   analysis: Analysis | undefined;
+  tier: string | null;
+  policy: TriagePolicy | undefined;
   onChanged: () => void;
 }) {
   // A person's correction replaces triage's answer on the incident; show what triage said too.
   const corrected = !!incident.triage_corrected_at;
   const catChanged =
-    corrected && !!analysis?.incident_category && analysis.incident_category !== incident.incident_category;
-  const sevChanged = corrected && !!analysis?.severity && analysis.severity !== incident.severity;
-  const asked = incident.review_reasons?.length ? incident.review_reasons.map(humanize).join(", ") : null;
-  const reviewNote = incident.needs_review
-    ? `Waiting${asked ? `: ${asked}` : ""}`
-    : asked && incident.reviewed_at
-      ? `Done by ${incident.reviewed_by ?? "a person"} (asked for: ${asked})`
-      : null;
+    corrected &&
+    !!analysis?.incident_category &&
+    analysis.incident_category !== incident.incident_category;
+  const sevChanged =
+    corrected &&
+    !!analysis?.severity &&
+    analysis.severity !== incident.severity;
+  const confidences = [
+    analysis?.category_confidence,
+    analysis?.severity_confidence,
+  ].filter((c): c is number => typeof c === "number");
+  const confidence = confidences.length ? Math.min(...confidences) : null;
+  const minimum = policy
+    ? Math.min(policy.min_category_confidence, policy.min_severity_confidence)
+    : 0.6;
+  const level = severityLevel(incident.severity);
+  const review = incident.needs_review;
+  const asked = incident.review_reasons?.length
+    ? incident.review_reasons.map(reviewReasonLabel)
+    : [];
+  const version = analysis?.question_set_version;
+
   return (
-    <Card>
-      <CardHeader title="Triage" />
-      <CardBody className="py-2">
-        <dl className="divide-y">
-          <Fact label="Category">
-            {incident.incident_category ? humanize(incident.incident_category) : "Pending"}
-            {catChanged ? <TriageSaid value={humanize(analysis!.incident_category!)} /> : null}
-          </Fact>
-          <Fact label="Severity">
-            {incident.severity ?? "Pending"}
-            {sevChanged ? <TriageSaid value={analysis!.severity!} /> : null}
-          </Fact>
-          {reviewNote ? <Fact label="Review">{reviewNote}</Fact> : null}
-          {analysis ? (
+    <section
+      id="triage"
+      aria-label="Quick triage"
+      className={cn(
+        "scroll-mt-24 rounded-xl border bg-card shadow-xs",
+        review &&
+          "border-amber-300 ring-1 ring-amber-300 dark:border-amber-700 dark:ring-amber-700",
+      )}
+    >
+      <CardHeader
+        title="Quick triage"
+        description={
+          analysis ? (
             <>
-              <Fact label="Chance it escalates">{percent(analysis.escalation_noul)}</Fact>
-              {/* The confidences are triage's, in its own answer, not in a person's correction. */}
-              <Fact label={catChanged ? "Triage's category confidence" : "Category confidence"}>
-                {percent(analysis.category_confidence)}
-              </Fact>
-              <Fact label={sevChanged ? "Triage's severity confidence" : "Severity confidence"}>
-                {percent(analysis.severity_confidence)}
-              </Fact>
-              <Fact label="Triage questions">
-                {analysis.question_set_version === null || analysis.question_set_version === undefined ? (
-                  "Not recorded"
-                ) : (
-                  <Link
-                    href={`/triage/questions/${analysis.question_set_version}`}
-                    className="underline underline-offset-4"
-                  >
-                    {versionLabel(analysis.question_set_version)}
-                  </Link>
-                )}
-              </Fact>
+              Rated with{" "}
+              {version === null || version === undefined ? (
+                "questions not recorded"
+              ) : (
+                <Link
+                  href={`/triage/questions/${version}`}
+                  className="underline underline-offset-4"
+                >
+                  {versionLabel(version)}
+                </Link>
+              )}
+              {tier ? ` and the facts for ${incident.service_id}` : ""}.
             </>
-          ) : null}
-          <Fact label="Incident id">
-            <span className="font-mono text-xs">{incident.id.slice(0, 8)}</span>
-          </Fact>
+          ) : (
+            "Waiting for the quick triage."
+          )
+        }
+        action={
+          confidence !== null ? (
+            <span
+              title={`Category ${percent(analysis?.category_confidence)} · severity ${percent(analysis?.severity_confidence)}`}
+            >
+              <Badge tone={confidence >= minimum ? "success" : "warning"}>
+                {confidence >= minimum ? (
+                  <BadgeCheck aria-hidden />
+                ) : (
+                  <TriangleAlert aria-hidden />
+                )}
+                {percent(confidence)} confidence
+              </Badge>
+            </span>
+          ) : null
+        }
+      />
+      <CardBody className="space-y-4">
+        {review ? (
+          <div className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950/50 dark:text-amber-100">
+            <p className="font-semibold">
+              This incident needs a person to check it
+            </p>
+            <p>
+              The quick triage wasn&apos;t sure
+              {asked.length ? `: ${asked.join("; ")}` : ""}. Confirm it if
+              it&apos;s right, or correct the category or severity.
+            </p>
+          </div>
+        ) : null}
+        <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <Tile label="Category">
+            {incident.incident_category ?? "pending"}
+            {catChanged ? (
+              <TriageSaid value={analysis!.incident_category} />
+            ) : null}
+          </Tile>
+          <Tile label="Severity">
+            {incident.severity ? (
+              <Badge
+                tone={
+                  TRIAGE_SEVERITY_TONE[
+                    (incident.severity ?? "").toLowerCase()
+                  ] ?? severityTone(incident.severity)
+                }
+                className="w-fit font-sans"
+              >
+                {`${level ?? ""} ${incident.severity}`.trim()}
+              </Badge>
+            ) : (
+              "pending"
+            )}
+            {sevChanged ? <TriageSaid value={analysis!.severity} /> : null}
+          </Tile>
+          <Tile
+            label="Chance it escalates"
+            title="Above the threshold, it goes to the AI analysis"
+          >
+            {analysis ? (
+              <span className="tabular-nums">
+                {percent(analysis.escalation_noul)}
+                {policy ? (
+                  <span className="text-muted-foreground">
+                    {" "}
+                    (≥{percent(policy.escalation_threshold)})
+                  </span>
+                ) : null}
+              </span>
+            ) : (
+              "pending"
+            )}
+          </Tile>
+          <Tile label="Service tier">
+            <span className="font-sans">
+              <TierBadge tier={tier} />
+            </span>
+          </Tile>
         </dl>
-        {/* While a review is pending the form sits in the review notice instead. */}
-        {incident.needs_review ? null : <TriageCheck incident={incident} onChanged={onChanged} />}
+        {!review && asked.length && incident.reviewed_at ? (
+          <p className="text-xs text-muted-foreground">
+            Checked by {incident.reviewed_by ?? "a person"} on{" "}
+            {formatDateTime(incident.reviewed_at)}.
+          </p>
+        ) : null}
+        <TriageCheck incident={incident} onChanged={onChanged} />
       </CardBody>
-    </Card>
+    </section>
+  );
+}
+
+function TriageSaid({ value }: { value: string }) {
+  return (
+    <span className="block font-sans text-xs text-muted-foreground">
+      triage said {value}
+    </span>
   );
 }
 
@@ -454,7 +696,17 @@ function AffectedServicesCard({
     <Card>
       <CardHeader
         title="Affected services"
-        description="From the service map when the incident was analysed. Arrows show which way a failure spreads; “Also alerting” marks services with active incidents now."
+        description={
+          <>
+            Other services that may be affected by a failure in{" "}
+            <span className="font-mono text-foreground">
+              {incident.service_id}
+            </span>
+            , and the ones it depends on, from the service map when the incident
+            was analysed. Arrows show which way a failure spreads; “Also
+            alerting” marks services that have active incidents now.
+          </>
+        }
       />
       <CardBody>
         <ImpactMap layers={layers} />
@@ -463,35 +715,85 @@ function AffectedServicesCard({
   );
 }
 
-function TimelineCard({ events, error }: { events: AuditEvent[] | undefined; error: string | null }) {
+function TimelineCard({
+  events,
+  error,
+}: {
+  events: AuditEvent[] | undefined;
+  error: string | null;
+}) {
+  const newestFirst = events ? [...events].reverse() : undefined;
+  const latest = newestFirst?.[0];
   return (
     <Card>
-      <CardHeader title="Timeline" description="Everything that happened, oldest first" />
-      <CardBody>
-        {error ? (
-          <p className="text-sm text-destructive">{error}</p>
-        ) : !events ? (
-          <p className="text-sm text-muted-foreground">Loading…</p>
-        ) : events.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No events yet.</p>
-        ) : (
-          <ol className="relative space-y-3 border-l pl-4">
-            {events.map((event) => {
-              const detail = eventDetail(event);
-              return (
-                <li key={event.id} className="text-sm">
-                  <span className="absolute -left-[4.5px] mt-1.5 size-2 rounded-full bg-muted-foreground/50" aria-hidden />
-                  <p className="font-medium">{eventLabel(event.event_type)}</p>
-                  {detail ? <p className="text-xs break-words text-muted-foreground">{detail}</p> : null}
-                  <p className="text-xs text-muted-foreground">
-                    {formatDateTime(event.occurred_at, { seconds: true })} · {event.actor}
-                  </p>
-                </li>
-              );
-            })}
-          </ol>
-        )}
-      </CardBody>
+      <details className="group">
+        <summary
+          className="flex cursor-pointer list-none items-start justify-between gap-3 px-5 py-4 [&::-webkit-details-marker]:hidden"
+          aria-label="Timeline"
+        >
+          <span className="flex min-w-0 items-start gap-2">
+            <ChevronRight
+              className="mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-90"
+              aria-hidden
+            />
+            <span className="min-w-0">
+              <span className="block font-semibold">Timeline</span>
+              <span className="block text-xs text-muted-foreground">
+                {error
+                  ? "Couldn't load it"
+                  : !newestFirst
+                    ? "Loading…"
+                    : newestFirst.length === 0
+                      ? "No events yet"
+                      : `${newestFirst.length} event${newestFirst.length === 1 ? "" : "s"} · latest: ${eventLabel(latest!.event_type)}, ${formatDateTime(latest!.occurred_at)}`}
+              </span>
+            </span>
+          </span>
+          <span className="shrink-0 text-xs font-medium text-muted-foreground">
+            Newest first · can&apos;t be edited
+          </span>
+        </summary>
+        <CardBody className="border-t pt-4">
+          {error ? (
+            <p className="text-sm text-destructive">{error}</p>
+          ) : !newestFirst ? (
+            <p className="text-sm text-muted-foreground">Loading…</p>
+          ) : newestFirst.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No events yet.</p>
+          ) : (
+            <ol
+              className="relative space-y-4 border-l pl-4"
+              aria-label="Timeline events"
+            >
+              {newestFirst.map((event) => {
+                const detail = eventDetail(event);
+                return (
+                  <li key={event.id} className="text-sm">
+                    <span
+                      className="absolute -left-[4.5px] mt-1.5 size-2 rounded-full bg-muted-foreground/50"
+                      aria-hidden
+                    />
+                    <p className="font-mono text-xs text-muted-foreground tabular-nums">
+                      {formatDateTime(event.occurred_at, { seconds: true })}
+                    </p>
+                    <p className="font-medium">
+                      {eventLabel(event.event_type)}
+                    </p>
+                    {detail ? (
+                      <p className="text-xs break-words text-muted-foreground">
+                        {detail}
+                      </p>
+                    ) : null}
+                    <p className="text-xs text-muted-foreground">
+                      by {event.actor}
+                    </p>
+                  </li>
+                );
+              })}
+            </ol>
+          )}
+        </CardBody>
+      </details>
     </Card>
   );
 }

@@ -76,6 +76,9 @@ def test_dependencies_dependents_and_existing_queries(mapped):
     assert {b["id"]: b["hops"] for b in mapped.get_blast_radius(sid("payment"))} == {
         sid("checkout"): 1, sid("order"): 1, sid("gateway"): 2}
     assert {c["name"] for c in mapped.get_service_context(sid("payment"))} == {sid("db")}
+    counts = mapped.dependency_counts()
+    assert counts[sid("payment")] == {"depends_on": 1, "used_by": 2}
+    assert counts[sid("lonely")] == {"depends_on": 0, "used_by": 0}
 
 
 def test_shared_dependencies(mapped):

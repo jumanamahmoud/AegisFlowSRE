@@ -34,6 +34,7 @@ const sb = vi.hoisted(() => ({
 vi.mock("@/lib/supabase", () => ({ getSupabase: () => ({ auth: sb }) }));
 
 import AccountPage from "@/app/(app)/account/page";
+import { NotificationSettings } from "@/components/notification-settings";
 import ForgotPasswordPage from "@/app/forgot-password/page";
 import { ProfileList, deleteBlocker, versionsText } from "@/components/profile-list";
 
@@ -162,7 +163,7 @@ describe("My account", () => {
 
 describe("Slack and texts", () => {
   it("saves a mobile number, then turns texts on", async () => {
-    const { rerender } = render(<AccountPage />);
+    const { rerender } = render(<NotificationSettings />);
     const form = screen.getByRole("form", { name: "Texts" });
     const box = within(form).getByRole("checkbox", { name: /Text me when a Critical incident pages me/ });
     expect(box).toBeDisabled();
@@ -174,7 +175,7 @@ describe("Slack and texts", () => {
     expect(auth.refreshMe).toHaveBeenCalled();
 
     auth.state.me = { ...me, phone: "+447700900123", sms_pages: false };
-    rerender(<AccountPage />);
+    rerender(<NotificationSettings />);
     await userEvent.click(within(form).getByRole("checkbox", { name: /Text me/ }));
     expect(auth.api.updateMe).toHaveBeenLastCalledWith({ sms_pages: true });
     expect(await within(form).findByText("Texts turned on.")).toBeInTheDocument();
@@ -184,7 +185,7 @@ describe("Slack and texts", () => {
     auth.api.updateMe.mockRejectedValueOnce(
       new ApiError(422, "Enter the number in international form, starting with + and the country code"),
     );
-    render(<AccountPage />);
+    render(<NotificationSettings />);
     const form = screen.getByRole("form", { name: "Texts" });
     await userEvent.type(within(form).getByLabelText("Mobile number"), "07700 900123");
     await userEvent.click(within(form).getByRole("button", { name: "Save number" }));
@@ -193,14 +194,14 @@ describe("Slack and texts", () => {
 
   it("finds you in Slack, or says why it couldn't", async () => {
     auth.api.findMeInSlack.mockRejectedValueOnce(new ApiError(409, "No Slack member has your email."));
-    const { rerender } = render(<AccountPage />);
+    const { rerender } = render(<NotificationSettings />);
     await userEvent.click(screen.getByRole("button", { name: "Find me in Slack" }));
     expect(await screen.findByText("No Slack member has your email.")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Find me in Slack" }));
     expect(await screen.findByText(/Found you in Slack\. AegisFlow has sent you a direct message/)).toBeInTheDocument();
     expect(auth.refreshMe).toHaveBeenCalled();
     auth.state.me = { ...me, slack_linked: true };
-    rerender(<AccountPage />);
+    rerender(<NotificationSettings />);
     expect(screen.getByText(/Slack:/).textContent).toMatch(/linked\. Pages come as a direct message/);
     expect(screen.queryByRole("button", { name: "Find me in Slack" })).not.toBeInTheDocument();
     auth.api.findMeInSlack.mockResolvedValueOnce({ ...me, slack_linked: true, messaged: false });
@@ -281,25 +282,26 @@ function renderList(profiles: ProfileRow[]) {
 describe("Archiving and deleting system profiles", () => {
   it("says why a profile can't be deleted", () => {
     expect(deleteBlocker(profile())).toBeNull();
-    expect(deleteBlocker(profile({ used_by_versions: [3, 5] }))).toBe(
-      "Question versions 3, 5 came from it",
+    // Its question sets go with it, unless one is the version triage uses now.
+    expect(deleteBlocker(profile({ used_by_versions: [3, 5] }), 4)).toBeNull();
+    expect(deleteBlocker(profile({ used_by_versions: [3, 5] }), 5)).toBe(
+      "Version 5, made from it, is the one triage uses: activate another version first",
     );
     expect(deleteBlocker(profile({ in_service_map: true }))).toBe(
       "The service map was loaded from it",
     );
   });
 
-  it("deletes an unused profile only after its name is typed", async () => {
-    const onChanged = renderList([profile()]);
+  it("deletes a profile and its question sets after two confirmations", async () => {
+    const onChanged = renderList([profile({ used_by_versions: [2, 3] })]);
     await userEvent.click(screen.getByRole("button", { name: /^Delete Shop/ }));
-    const dialog = screen.getByRole("alertdialog", {
-      name: "Delete the Shop profile for good?",
-    });
-    expect(
-      within(dialog).getByText(/This can't be undone/),
-    ).toBeInTheDocument();
+    const first = screen.getByRole("alertdialog", { name: "Delete the Shop profile?" });
+    expect(first).toHaveTextContent("Its question sets (Versions 2, 3), with their calibration results, will be deleted too.");
+    await userEvent.click(within(first).getByRole("button", { name: "Continue" }));
+    const dialog = screen.getByRole("alertdialog", { name: "This can't be undone" });
+    expect(dialog).toHaveTextContent("The Shop profile and its question sets (Versions 2, 3) will be deleted for good.");
     const confirm = within(dialog).getByRole("button", {
-      name: "Delete profile",
+      name: "Delete profile and question sets",
     });
     expect(confirm).toBeDisabled();
     await userEvent.type(
@@ -313,8 +315,8 @@ describe("Archiving and deleting system profiles", () => {
     expect(onChanged).toHaveBeenCalled();
   });
 
-  it("only archives a profile that question versions came from", async () => {
-    renderList([profile({ used_by_versions: [4] })]);
+  it("keeps a profile whose question set is in use, and archives it", async () => {
+    render(<ProfileList profiles={[profile({ used_by_versions: [4] })]} activeVersion={4} onChanged={vi.fn()} />);
     expect(screen.getByRole("button", { name: /^Delete Shop/ })).toBeDisabled();
     await userEvent.click(
       screen.getByRole("button", { name: /^Archive Shop/ }),
@@ -367,13 +369,11 @@ describe("Archiving and deleting system profiles", () => {
 
   it("shows why the backend refused", async () => {
     auth.api.deleteProfile.mockRejectedValue(
-      new ApiError(
-        409,
-        "Question version 7 was made from this profile, so it can't be deleted. Archive it instead.",
-      ),
+      new ApiError(409, "Version 7, made from this profile, is the one triage uses. Activate another version first."),
     );
     renderList([profile()]);
     await userEvent.click(screen.getByRole("button", { name: /^Delete Shop/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Continue" }));
     const dialog = screen.getByRole("alertdialog");
     await userEvent.type(
       within(dialog).getByLabelText("Type Shop to confirm"),
@@ -382,7 +382,7 @@ describe("Archiving and deleting system profiles", () => {
     await userEvent.click(
       within(dialog).getByRole("button", { name: "Delete profile" }),
     );
-    expect(await screen.findByText(/Archive it instead/)).toBeInTheDocument();
+    expect(await screen.findByText(/Activate another version first/)).toBeInTheDocument();
   });
 });
 

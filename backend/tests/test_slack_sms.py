@@ -15,6 +15,7 @@ from core.auth import Principal, Role, get_current_user
 from database.incident_store import IncidentStore
 from database.supabase_client import get_supabase
 from routers.admin import auth_router
+from routers.incidents import router as incidents_router
 from routers.oncall import router as oncall_router
 from services import slack as slack_mod
 from services.escalation import Escalator, _iso
@@ -36,7 +37,8 @@ from tests.fakes import FakeSupabase
 
 ANA, BEN, ADA, VIC = ("00000000-0000-4000-8000-00000000000" + c for c in "1234")
 EMAILS = {ANA: "ana@example.com", BEN: "ben@example.com", ADA: "ada@example.com", VIC: "vic@example.com"}
-SLACK_IDS = {"ana@example.com": "UANA", "ada@example.com": "UADA", "vic@example.com": "UVIC"}
+SLACK_IDS = {"ana@example.com": "UANA", "ben@example.com": "UBEN", "ada@example.com": "UADA",
+             "vic@example.com": "UVIC"}
 T0 = datetime(2026, 12, 18, 10, 0, tzinfo=timezone.utc)
 
 
@@ -171,7 +173,8 @@ def test_the_message_offers_the_buttons_that_fit_the_status(sb):
     assert buttons({**incident, "status": "closed"}) == [OPEN]
     text, blocks = incident_message({**incident, "alert": "<script>&"}, note="Paged Ana")
     assert "&lt;script&gt;&amp;" in blocks[0]["text"]["text"]
-    assert text.startswith("Critical incident on payment-service: Open")
+    assert text.startswith(f"INC-{incident['number']}: Critical incident on payment-service: Open")
+    assert blocks[0]["text"]["text"].startswith(f"*INC-{incident['number']}* · *Critical*")
     assert blocks[2]["elements"][0]["text"] == "Paged Ana"
     assert blocks[-1]["elements"][-1]["url"].endswith(f"/incidents/{incident['id']}")
 
@@ -217,13 +220,14 @@ def test_a_critical_page_goes_to_slack_and_texts_people_who_asked(paging):
     kinds = sorted(m["kind"] for m in sb.tables["slack_messages"])
     assert kinds == ["channel", "dm"]
 
-    # 5 minutes on: administrators get DMs; the channel message is updated, not posted again.
+    # 5 minutes on: every responder gets a DM (never Ada, an administrator); the channel
+    # message is updated, not posted again.
     paging["clock"]["now"] = T0 + timedelta(minutes=5)
     paging["esc"]().tick()
-    assert [m["channel"] for m in fake.methods("chat.postMessage")] == ["DUANA", "CINC", "DUADA"]
+    assert [m["channel"] for m in fake.methods("chat.postMessage")] == ["DUANA", "CINC", "DUANA", "DUBEN"]
     assert fake.methods("chat.update")[-1]["channel"] == "CINC"
-    assert "Paged Ada as all administrators" in json.dumps(fake.methods("chat.update")[-1]["blocks"])
-    assert paged_events(sb, iid)[1]["texted"] == 0  # Ada didn't ask for texts
+    assert "as all responders" in json.dumps(fake.methods("chat.update")[-1]["blocks"])
+    assert paged_events(sb, iid)[1]["texted"] == 1  # Ana asked for texts; Ben didn't
 
 
 def test_high_incidents_dont_text(paging):
@@ -291,7 +295,8 @@ def test_pick_up_from_slack_assigns_it_stops_paging_and_updates_every_message(bu
 def test_who_may_use_the_buttons(buttons):
     sb = buttons["sb"]
     iid = make_incident(sb)["id"]
-    assert buttons["actions"].handle(click(PICK_UP, iid, "UVIC")).startswith("Only responders and administrators")
+    assert buttons["actions"].handle(click(PICK_UP, iid, "UVIC")).startswith("Only responders work on incidents")
+    assert buttons["actions"].handle(click(PICK_UP, iid, "UADA")).startswith("Only responders work on incidents")
     assert buttons["actions"].handle(click(PICK_UP, iid, "USTRANGER")) == NOT_LINKED
     sb.table("user_roles").update({"disabled_at": _iso(T0)}).eq("user_id", ANA).execute()
     assert buttons["actions"].handle(click(PICK_UP, iid)) == "Your AegisFlow account is switched off."
@@ -301,8 +306,8 @@ def test_who_may_use_the_buttons(buttons):
 def test_a_second_click_says_who_already_has_it(buttons):
     iid = make_incident(buttons["sb"])["id"]
     buttons["actions"].handle(click(PICK_UP, iid))
-    reply = buttons["actions"].handle(click(PICK_UP, iid, "UADA"))
-    assert reply == "Nothing changed: the incident is already Mitigating (ana@example.com)."
+    reply = buttons["actions"].handle(click(PICK_UP, iid, "UBEN"))
+    assert reply == "Nothing changed: ana@example.com is working on it. Only they can change it."
 
 
 def test_the_link_button_and_other_events_do_nothing(buttons):
@@ -361,6 +366,7 @@ def api(sb):
     app = FastAPI()
     app.include_router(auth_router, prefix="/auth")
     app.include_router(oncall_router)
+    app.include_router(incidents_router, prefix="/incidents")
     state = {"user": Principal(user_id=ANA, email="ana@example.com", role=Role.RESPONDER)}
     app.dependency_overrides[get_supabase] = lambda: sb
     app.dependency_overrides[get_current_user] = lambda: state["user"]
@@ -404,7 +410,7 @@ def test_finding_myself_in_slack(api):
 
 def test_channel_status_and_the_slack_test(api, monkeypatch):
     c = api["client"]
-    assert c.get("/oncall/channels").json() == {"email": False, "sms": False,
+    assert c.get("/oncall/channels").json() == {"email": False, "sms": False, "sms_account": None,
                                                 "slack": {"configured": False, "buttons": False, "channel": False}}
     assert c.post("/oncall/channels/slack-test").status_code == 403  # responders can't
     api["as_admin"]()
@@ -419,3 +425,97 @@ def test_channel_status_and_the_slack_test(api, monkeypatch):
     fake.fail["chat.postMessage"] = "not_in_channel"
     r = c.post("/oncall/channels/slack-test")
     assert r.status_code == 409 and "/invite" in r.json()["detail"]
+
+
+# --- the dashboard's summary, list and on-call banner -------------------------------------
+
+def test_summary_counts_the_review_queue_and_critical_pages(api, paging):
+    sb, c = api["sb"], api["client"]
+    critical = make_incident(sb)
+    make_incident(sb, severity="High", service="checkout-api")
+    sb.table("incidents").update({"needs_review": True}).eq("id", critical["id"]).execute()
+    paging["esc"]().tick()
+    summary = c.get("/incidents/summary").json()
+    assert (summary["needs_review"], summary["paging"], summary["paging_critical"]) == (1, 2, 1)
+
+
+def test_the_list_says_who_is_being_paged_and_numbers_incidents(api, paging):
+    sb, c = api["sb"], api["client"]
+    first, second = make_incident(sb), make_incident(sb, service="checkout-api")
+    assert second["number"] == first["number"] + 1
+    paging["esc"]().tick()
+    rows = {r["id"]: r for r in c.get("/incidents/").json()}
+    assert rows[first["id"]]["paging"] == ["Ana"] and rows[first["id"]]["number"] == first["number"]
+
+
+def test_your_on_call_says_how_the_page_reached_you(api, paging):
+    sb, c = api["sb"], api["client"]
+    iid = make_incident(sb)["id"]
+    paging["esc"]().tick()
+    page = c.get("/oncall/me").json()["paged"][0]
+    assert page["incident_id"] == iid and page["number"]
+    assert (page["target"], page["step"], page["steps"], page["next_target"]) == ("Primary on-call", 1, 2, "all responders")
+    assert (page["emailed"], page["slacked"], page["texted"]) == (1, 1, 1)
+
+
+def test_pages_name_the_incident_number(paging):
+    sb = paging["sb"]
+    incident = make_incident(sb)
+    mails = []
+    esc = Escalator(sb, mailer=lambda to, s, b: mails.append((s, b)) or True, now=lambda: T0,
+                    emails=lambda _sb: EMAILS, slack=paging["notifier"],
+                    texter=lambda to, body: paging["texts"].append((to, body)) or True)
+    esc.tick()
+    ref = f"INC-{incident['number']}"
+    assert mails[0][0].startswith(f"[AegisFlow] {ref} Critical") and mails[0][1].startswith(f"{ref}: ")
+    assert paging["texts"][0][1].startswith(f"AegisFlow: {ref} Critical")
+
+
+def test_an_incident_s_paging_counts_what_was_sent(api, paging):
+    sb, c = api["sb"], api["client"]
+    iid = make_incident(sb)["id"]
+    paging["esc"]().tick()
+    p = c.get(f"/oncall/incidents/{iid}").json()["paging"]
+    assert (p["emailed"], p["slacked"], p["texted"]) == (1, 1, 1)
+
+
+def test_twilio_says_whether_the_account_is_a_trial(monkeypatch):
+    from services import sms
+    monkeypatch.setattr(sms, "_ACCOUNT_TYPE", {})
+    monkeypatch.setenv("TWILIO_ACCOUNT_SID", "AC123")
+    monkeypatch.setenv("TWILIO_AUTH_TOKEN", "secret")
+    monkeypatch.setenv("TWILIO_FROM", "+15005550006")
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        return httpx.Response(200, json={"sid": "AC123", "type": "Trial"})
+
+    clock = {"t": 0.0}
+    transport = httpx.MockTransport(handler)
+    assert sms.sms_account_type(transport=transport, now=lambda: clock["t"]) == "trial"
+    assert sms.sms_account_type(transport=transport, now=lambda: clock["t"]) == "trial"
+    assert calls == ["https://api.twilio.com/2010-04-01/Accounts/AC123.json"]  # asked once an hour
+    clock["t"] = 3601
+    failing = httpx.MockTransport(lambda r: httpx.Response(500))
+    assert sms.sms_account_type(transport=failing, now=lambda: clock["t"]) is None
+
+
+def test_schedules_say_how_the_person_on_call_gets_pages(api, paging, monkeypatch):
+    import routers.admin as admin
+    import routers.oncall as oncall
+    sb, c = api["sb"], api["client"]
+    monkeypatch.setattr(admin, "active_slack", lambda: paging["notifier"])
+    monkeypatch.setattr(admin, "mail_configured", lambda: True)
+    monkeypatch.setattr(admin, "sms_configured", lambda: True)
+    monkeypatch.setattr(oncall, "sms_configured", lambda: True)
+    monkeypatch.setattr(oncall, "sms_account_type", lambda: "trial")
+    monkeypatch.setattr(oncall, "_emails_by_id", lambda _sb: EMAILS)
+    sb.table("user_roles").update({"phone": "+447700900123", "sms_pages": True}).eq("user_id", ANA).execute()
+    primary = next(s for s in c.get("/oncall/schedules").json() if s["name"] == "Primary")
+    assert primary["on_call_now"]["person"]["channels"] == ["slack", "email", "sms"]
+    assert primary["on_call_now"]["covering_for"] is None
+    assert c.get("/oncall/channels").json()["sms_account"] == "trial"
+    sb.table("user_roles").update({"sms_pages": False}).eq("user_id", ANA).execute()
+    primary = next(s for s in c.get("/oncall/schedules").json() if s["name"] == "Primary")
+    assert primary["on_call_now"]["person"]["channels"] == ["slack", "email"]

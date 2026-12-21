@@ -145,7 +145,7 @@ export function RunHistory({ set }: { set: QuestionSetDetail }) {
                         ? formatDateTime(run.started_at)
                         : ""}
                     {run.started_by ? ` · ${run.started_by}` : ""}
-                    {run.baseline_version !== undefined
+                    {run.baseline_version !== undefined && run.baseline_version !== null
                       ? ` · compared with ${versionLabel(run.baseline_version).toLowerCase()}`
                       : ""}
                     {run.samples ? ` · ${run.samples} alerts` : ""}
@@ -173,7 +173,7 @@ export function RunHistory({ set }: { set: QuestionSetDetail }) {
                       <CategoryComparison
                         changes={run.category_changes}
                         version={run.candidate?.version ?? set.version}
-                        baselineVersion={run.baseline_version}
+                        baselineVersion={run.baseline_version ?? undefined}
                       />
                     </div>
                   </details>

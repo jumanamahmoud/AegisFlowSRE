@@ -23,9 +23,24 @@ export interface Channels {
   email: boolean;
   slack: { configured: boolean; buttons: boolean; channel: boolean };
   sms: boolean;
+  /** "trial" or "full" from Twilio; null when it can't be told. */
+  sms_account?: string | null;
 }
 
 /** Someone gaining or losing administrator rights (GET /admin/admin-changes). */
+export type HistoryArea = "people" | "keys" | "oncall" | "maintenance" | "services" | "triage";
+
+/** One setup or account change, for Settings › History. */
+export interface HistoryEntry {
+  occurred_at: string;
+  event_type: string;
+  area: HistoryArea;
+  actor: string | null;
+  summary: string;
+  /** Gave or took away administrator rights. */
+  admin_access: boolean;
+}
+
 export interface AdminChange {
   occurred_at: string;
   event_type:
@@ -60,6 +75,8 @@ export interface ProbableCause {
 
 export interface Incident {
   id: string;
+  /** Short running number, shown as INC-<n>; missing until the migration is applied. */
+  number?: number | null;
   service_id: string;
   alert: string;
   metadata: Record<string, unknown>;
@@ -89,6 +106,8 @@ export interface Incident {
   triage_corrected_by?: string | null;
   /** How many alerts and tickets fed it (only when listed with with_intake). */
   intake?: { alerts: number; tickets: number } | null;
+  /** On the list: names of the people being paged for it right now. */
+  paging?: string[];
 }
 
 export const CATEGORIES = ["application", "database", "infrastructure", "dependency", "security", "unknown"] as const;
@@ -97,10 +116,11 @@ export const SEVERITIES = ["Low", "Moderate", "High", "Critical"] as const;
 export type Severity = (typeof SEVERITIES)[number];
 
 /** Someone an incident can be assigned to (a responder or admin). */
+/** An active responder (GET /people): who works on incidents. */
 export interface Person {
   user_id: string;
   email: string | null;
-  role: "responder" | "admin";
+  role: "responder";
   /** Optional name set when the person was invited (FR-55). */
   display_name?: string | null;
 }
@@ -111,6 +131,11 @@ export interface StatusSummary {
   resolved: number;
   closed: number;
   active: number;
+  /** Waiting for a person to check the triage (the review queue). */
+  needs_review?: number;
+  /** Being paged right now, and how many of those are Critical. */
+  paging?: number;
+  paging_critical?: number;
 }
 
 export interface ServiceRef {
@@ -165,6 +190,10 @@ export interface Service {
   purpose?: string | null;
   known_failure_modes?: string[];
   retired_at: string | null;
+  /** Active links out (what it needs); on the service list only. */
+  depends_on?: number;
+  /** Services with an active link to it; on the service list only. */
+  used_by?: number;
 }
 
 export interface ServiceLink {
@@ -173,6 +202,8 @@ export interface ServiceLink {
   type: string;
   kind: string;
   protocol: string | null;
+  valid_from?: string | null;
+  valid_to?: string | null;
 }
 
 export interface ServiceDetail extends Service {
@@ -319,7 +350,8 @@ export interface Gate {
 
 export interface CalibrationState {
   status?: "running" | "completed" | "failed";
-  baseline_version?: number;
+  /** The earlier version of the same profile it was compared with; null when there was none. */
+  baseline_version?: number | null;
   gate?: Gate;
   error?: string;
   started_at?: string;
@@ -430,7 +462,13 @@ export interface AlertAnswer {
   decision: string;
 }
 
-export type FailureKind = "missed_serious" | "unknown_not_reviewed" | "category_regressed" | "no_answer";
+export type FailureKind =
+  | "missed_serious"
+  | "unknown_not_reviewed"
+  | "category_wrong"
+  /** From runs before the gate judged a version on its own. */
+  | "category_regressed"
+  | "no_answer";
 
 export interface ExplainedAlert {
   id: string;
@@ -476,7 +514,8 @@ export interface CalibrationRun {
   started_at?: string;
   finished_at?: string;
   started_by?: string;
-  baseline_version?: number;
+  /** The earlier version of the same profile it was compared with; null when there was none. */
+  baseline_version?: number | null;
   samples?: number;
   error?: string;
   gate?: { passed: boolean; failures: string[] };
@@ -494,7 +533,10 @@ export interface CalibrationDetails extends CalibrationState {
   failed_samples?: Record<string, string>;
   policy?: TriagePolicy;
   candidate?: { version: number; metrics: CalibrationMetrics };
-  baseline?: { version: number; metrics: CalibrationMetrics };
+  /** The earlier version of the same profile, rated on the same alerts (information only); null when none. */
+  baseline?: { version: number; metrics: CalibrationMetrics } | null;
+  /** The share of test alerts that must get the right category to pass. */
+  accuracy_floor?: number;
   steps?: Partial<Record<StepName, CalibrationStep>>;
   progress?: { done: number; total: number };
   alert_set?: AlertSet;
@@ -502,7 +544,7 @@ export interface CalibrationDetails extends CalibrationState {
   diagnostics?: GateDiagnostics;
   /** What to know before trusting the verdict (never changes it). */
   gate_notes?: string[];
-  category_changes?: CategoryChanges;
+  category_changes?: CategoryChanges | null;
   results?: { candidate: JevResult[]; baseline: JevResult[] };
 }
 
@@ -584,6 +626,8 @@ export interface ManualAlertInput {
   title: string;
   description?: string;
   severity?: string | null;
+  /** Optional dashboard or runbook link (http or https). */
+  url?: string;
 }
 
 /** The incident a ticket fed (GET /alerts?with_incident=true). */
@@ -663,6 +707,8 @@ export interface MaintenanceWindow {
   created_at: string;
   cancelled_at: string | null;
   cancelled_by: string | null;
+  /** Alerts it held back. */
+  suppressed?: number;
 }
 
 export interface MaintenanceWindowInput {
@@ -693,6 +739,8 @@ export interface UserAccount {
   last_sign_in_at?: string | null;
   disabled_at?: string | null;
   disabled_by?: string | null;
+  /** How a page would reach them right now. */
+  channels?: ("slack" | "email" | "sms")[];
 }
 
 export type InviteDelivery = "email" | "link";
@@ -753,6 +801,13 @@ export interface PersonBrief {
   name: string;
   email: string | null;
   active: boolean;
+  /** An active responder: only they are paged (an administrator left on a rota is skipped). */
+  pageable?: boolean;
+}
+
+/** Someone on a schedule, with how a page would reach them. */
+export interface OnCallPerson extends PersonBrief {
+  channels?: ("slack" | "email" | "sms")[];
 }
 
 export interface Shift {
@@ -783,8 +838,14 @@ export interface Schedule {
   starts_on: string;
   handover_time: string;
   members: PersonBrief[];
-  on_call_now: { person: PersonBrief | null; until: string | null; cover: boolean };
-  next: { person: PersonBrief | null; starts_at: string } | null;
+  on_call_now: {
+    person: OnCallPerson | null;
+    until: string | null;
+    cover: boolean;
+    /** Whose shift the cover stands in for. */
+    covering_for?: PersonBrief | null;
+  };
+  next: { person: OnCallPerson | null; starts_at: string } | null;
   shifts: Shift[];
   overrides: Cover[];
   updated_at?: string;
@@ -801,6 +862,8 @@ export interface ScheduleInput {
 
 export type StepTarget =
   | { kind: "schedule"; schedule_id: string }
+  | { kind: "responders" }
+  /** Saved before administrators stopped being paged: pages all responders. */
   | { kind: "admins" }
   | { kind: "user"; user_id: string };
 
@@ -849,6 +912,10 @@ export interface IncidentPaging {
     next_target: string | null;
     stopped_at: string | null;
     stopped_reason: string | null;
+    /** What the pages sent, all steps together. */
+    emailed?: number;
+    slacked?: number;
+    texted?: number;
   } | null;
   /** High or Critical and still open: it pages someone when paging is on. */
   pageable: boolean;
@@ -860,11 +927,20 @@ export interface MyOncall {
   shifts: { schedule_id: string; schedule: string; starts_at: string; ends_at: string; cover: boolean }[];
   paged: {
     incident_id: string;
+    number?: number | null;
     severity: string | null;
     service_id: string | null;
     alert: string | null;
     paged_at: string | null;
     next_at: string | null;
+    /** Who it was paged as ("Primary on-call"), the step, and the next step. */
+    target?: string | null;
+    step?: number | null;
+    steps?: number | null;
+    next_target?: string | null;
+    emailed?: number;
+    slacked?: number;
+    texted?: number;
   }[];
 }
 

@@ -64,6 +64,13 @@ class FakeServiceGraph:
         self._check()
         return [dict(s) for _, s in sorted(self.services.items()) if include_retired or not s["retired_at"]]
 
+    def dependency_counts(self) -> dict[str, dict[str, int]]:
+        self._check()
+        active = [e for e in self.edges if self._active(e)]
+        return {sid: {"depends_on": sum(e["src"] == sid for e in active),
+                      "used_by": sum(e["kind"] == "service" and e["dst"] == sid for e in active)}
+                for sid in self.services}
+
     def get_service(self, service_id: str) -> dict | None:
         self._check()
         s = self.services.get(service_id)

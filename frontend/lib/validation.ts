@@ -1,7 +1,10 @@
 import type { ManualAlertInput, ServiceFactsInput } from "./types";
 import { localInputToIso } from "./format";
 
-export type AlertErrors = Partial<Record<"service_id" | "title" | "description", string>>;
+export type AlertErrors = Partial<Record<"service_id" | "title" | "description" | "url", string>>;
+
+/** At least this much in "Symptoms & context", so triage has something to go on. */
+export const MIN_DETAILS = 10;
 
 /** Checks the manual alert form before sending (limits match the backend). */
 export function validateAlert(input: ManualAlertInput): AlertErrors {
@@ -12,7 +15,21 @@ export function validateAlert(input: ManualAlertInput): AlertErrors {
   const title = input.title.trim();
   if (!title) errors.title = "Describe the problem in a few words.";
   else if (title.length > 300) errors.title = "Keep the summary under 300 characters.";
-  if ((input.description ?? "").length > 8000) errors.description = "Keep the details under 8,000 characters.";
+  const details = (input.description ?? "").trim();
+  if (details.length < MIN_DETAILS) errors.description = "Describe what you saw in a few words.";
+  else if (details.length > 8000) errors.description = "Keep the details under 8,000 characters.";
+  const url = (input.url ?? "").trim();
+  if (url) {
+    let ok = false;
+    try {
+      const parsed = new URL(url);
+      ok = (parsed.protocol === "http:" || parsed.protocol === "https:") && !!parsed.host && !/\s/.test(url);
+    } catch {
+      ok = false;
+    }
+    if (!ok) errors.url = "Use a web address starting with http:// or https://.";
+    else if (url.length > 2000) errors.url = "Keep the link under 2,000 characters.";
+  }
   return errors;
 }
 

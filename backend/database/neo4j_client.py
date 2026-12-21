@@ -432,6 +432,21 @@ class Neo4jClient:
             return [_edge_dict(r) for r in session.run(query, id=service_id)]
 
     @_retry_reads
+    def dependency_counts(self) -> dict[str, dict[str, int]]:
+        """For every service, how many things it depends on and how many
+        services depend on it, counting active links only."""
+        query = """
+        MATCH (s:Service)
+        OPTIONAL MATCH (s)-[out:DEPENDS_ON]->() WHERE out.valid_to IS NULL
+        WITH s, count(out) AS depends_on
+        OPTIONAL MATCH (:Service)-[inc:DEPENDS_ON]->(s) WHERE inc.valid_to IS NULL
+        RETURN s.id AS id, depends_on, count(inc) AS used_by
+        """
+        with self.driver.session() as session:
+            return {r["id"]: {"depends_on": r["depends_on"], "used_by": r["used_by"]}
+                    for r in session.run(query)}
+
+    @_retry_reads
     def get_dependency_history(self, service_id: str) -> list[dict]:
         """Every dependency link the service ever had, newest first."""
         query = """

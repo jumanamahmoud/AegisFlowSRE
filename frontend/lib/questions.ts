@@ -152,9 +152,38 @@ export function calibrationRunning(set: Pick<QuestionSetSummary, "calibration">,
 }
 
 /** Did it pass the gate against the version that is active now? */
-export function gatePassed(set: Pick<QuestionSetSummary, "calibration">, activeVersion: number): boolean {
+/** Whether a version passed its calibration gate. The gate judges it on its own results, so it
+ * stays valid whichever version is active (``_activeVersion`` is kept for older callers). */
+export function gatePassed(set: Pick<QuestionSetSummary, "calibration">, _activeVersion?: number): boolean {
+  void _activeVersion;
   const cal = set.calibration;
-  return cal?.status === "completed" && !!cal.gate?.passed && cal.baseline_version === activeVersion;
+  return cal?.status === "completed" && !!cal.gate?.passed;
+}
+
+/** The version a new calibration compares with: the newest earlier version of the same system
+ * profile (or, without one, the newest earlier one without a profile) that was approved at some
+ * point. Null when there is none: then there is nothing to compare with. */
+export function comparisonVersion(
+  set: Pick<QuestionSetSummary, "version" | "profile_id">,
+  versions: Pick<QuestionSetSummary, "version" | "profile_id" | "status">[],
+): number | null {
+  const earlier = versions
+    .filter(
+      (v) =>
+        v.version > 0 &&
+        v.version < set.version &&
+        (v.profile_id ?? null) === (set.profile_id ?? null) &&
+        ["active", "approved", "retired"].includes(v.status),
+    )
+    .map((v) => v.version);
+  return earlier.length ? Math.max(...earlier) : null;
+}
+
+export const ACCURACY_FLOOR = 0.8;
+
+/** How many of ``total`` test alerts must get the right category. */
+export function accuracyNeeded(total: number, floor = ACCURACY_FLOOR): number {
+  return Math.ceil(floor * total - 1e-9);
 }
 
 /** One line on where a version's calibration stands. */

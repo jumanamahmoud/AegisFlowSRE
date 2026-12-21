@@ -4,7 +4,7 @@ backend/routers/oncall.py
 On-call schedules (FR-20), escalation policies (FR-21), paging and the
 dashboard's notifications.
 
-GET    /oncall/people                     viewer   people who can be on call (responders and admins)
+GET    /oncall/people                     viewer   people who can be on call (active responders)
 GET    /oncall/schedules?days=28          viewer   schedules, who is on call now and next, their shifts
 POST   /oncall/schedules                  admin    add a schedule
 PUT    /oncall/schedules/{id}             admin    change one (name, zone, handover, people in order)
@@ -41,11 +41,11 @@ from database.oncall_store import OncallStore
 from database.supabase_client import get_supabase
 from engine.oncall import parse_time, shifts, valid_zone, who_is_on_call
 from models.incident import AuditEventType
-from routers.admin import _emails_by_id
+from routers.admin import _emails_by_id, reach_channels
 from services.escalation import PAGEABLE_SEVERITIES, _missing_tables
 from services.notify import mail_configured
 from services.slack import SlackError, active as active_slack, socket_configured
-from services.sms import sms_configured
+from services.sms import sms_account_type, sms_configured
 
 router = APIRouter(tags=["on-call"])
 notifications_router = APIRouter(tags=["notifications"])
@@ -80,7 +80,8 @@ def _people(sb: Client) -> dict[str, dict]:
             "user_id": r["user_id"], "email": emails.get(r["user_id"]), "role": r.get("role"),
             "display_name": r.get("display_name"), "time_zone": r.get("time_zone"),
             "active": not r.get("disabled_at"),
-            "can_be_on_call": r.get("role") in ("responder", "admin") and not r.get("disabled_at"),
+            "can_be_on_call": r.get("role") == "responder" and not r.get("disabled_at"),
+            "slack_user_id": r.get("slack_user_id"), "texts": bool(r.get("sms_pages") and r.get("phone")),
         }
         for r in rows
     }
@@ -97,7 +98,9 @@ def _brief(people: dict[str, dict], user_id: str | None) -> dict | None:
         return None
     p = people.get(user_id)
     return {"user_id": user_id, "name": _name(p) or "Someone no longer here", "email": (p or {}).get("email"),
-            "active": bool(p and p["active"])}
+            "active": bool(p and p["active"]),
+            # Only active responders are paged; an administrator left on a rota is skipped.
+            "pageable": bool(p and p["can_be_on_call"])}
 
 
 @router.get("/oncall/people")
@@ -137,9 +140,22 @@ def _check_schedule(sb: Client, store: OncallStore, payload: ScheduleInput, sche
     people = _people(sb)
     for uid in payload.members:
         if not (people.get(uid) or {}).get("can_be_on_call"):
-            raise _problem(422, "Only active responders and administrators can be on call")
+            raise _problem(422, "Only active responders can be on call")
     return {"name": name, "time_zone": payload.time_zone, "starts_on": payload.starts_on.isoformat(),
             "handover_time": payload.handover_time, "members": payload.members}
+
+
+def _reach(people: dict[str, dict], user_id: str | None) -> list[str]:
+    """How a page would reach this person: "slack", "email", "sms" (only the ones set up)."""
+    p = people.get(user_id or "")
+    if not p or not p["can_be_on_call"]:
+        return []
+    return reach_channels(email=p.get("email"), slack_user_id=p.get("slack_user_id"), texts=p["texts"])
+
+
+def _on_call(people: dict[str, dict], user_id: str | None) -> dict | None:
+    brief = _brief(people, user_id)
+    return {**brief, "channels": _reach(people, user_id)} if brief else None
 
 
 def _schedule_view(row: dict, overrides: list[dict], people: dict[str, dict], now: datetime, days: int) -> dict:
@@ -150,9 +166,12 @@ def _schedule_view(row: dict, overrides: list[dict], people: dict[str, dict], no
         "id": row["id"], "name": row["name"], "time_zone": row["time_zone"],
         "starts_on": str(row["starts_on"])[:10], "handover_time": str(row["handover_time"])[:5],
         "members": [_brief(people, u) for u in row.get("members") or []],
-        "on_call_now": {"person": _brief(people, current["user_id"]), "until": current["until"],
-                        "cover": bool(current["override_id"])},
-        "next": {"person": _brief(people, nxt["user_id"]), "starts_at": nxt["starts_at"]} if nxt else None,
+        "on_call_now": {"person": _on_call(people, current["user_id"]), "until": current["until"],
+                        "cover": bool(current["override_id"]),
+                        # Whose shift the cover is standing in for.
+                        "covering_for": (_brief(people, who_is_on_call(row, [], now)["user_id"])
+                                         if current["override_id"] else None)},
+        "next": {"person": _on_call(people, nxt["user_id"]), "starts_at": nxt["starts_at"]} if nxt else None,
         "shifts": [{**s, "person": _brief(people, s["user_id"]), "cover": bool(s["override_id"])} for s in upcoming],
         "overrides": [{**o, "person": _brief(people, o["user_id"])} for o in overrides
                       if parse_time(o["ends_at"]) > now],
@@ -232,7 +251,7 @@ def add_override(schedule_id: str, payload: OverrideInput, sb: Client = Depends(
         raise _problem(422, "Cover can last up to 60 days; change the rotation for longer")
     people = _people(sb)
     if not (people.get(payload.user_id) or {}).get("can_be_on_call"):
-        raise _problem(422, "Only active responders and administrators can be on call")
+        raise _problem(422, "Only active responders can be on call")
     row = store.add_override({"schedule_id": schedule_id, "user_id": payload.user_id,
                               "starts_at": starts.isoformat(), "ends_at": ends.isoformat(),
                               "note": (payload.note or "").strip() or None}, user.actor)
@@ -259,7 +278,7 @@ def remove_override(override_id: str, sb: Client = Depends(get_supabase), user: 
 
 
 class StepTarget(BaseModel):
-    kind: Literal["schedule", "admins", "user"]
+    kind: Literal["schedule", "responders", "admins", "user"]  # "admins": old name for "responders"
     schedule_id: Optional[str] = None
     user_id: Optional[str] = None
 
@@ -283,8 +302,8 @@ def _step_label(target: dict, schedules: dict[str, dict], people: dict[str, dict
     if kind == "schedule":
         s = schedules.get(target.get("schedule_id") or "")
         return f"{s['name']} on-call" if s else "a deleted schedule"
-    if kind == "admins":
-        return "all administrators"
+    if kind in ("responders", "admins"):
+        return "all responders"
     return _name(people.get(target.get("user_id") or "")) or "someone no longer here"
 
 
@@ -315,10 +334,10 @@ def _check_policy(sb: Client, store: OncallStore, payload: PolicyInput, policy: 
             target = {"kind": "schedule", "schedule_id": t.schedule_id}
         elif t.kind == "user":
             if not (people.get(t.user_id or "") or {}).get("can_be_on_call"):
-                raise _problem(422, "A step pages someone who isn't an active responder or administrator")
+                raise _problem(422, "A step pages someone who isn't an active responder")
             target = {"kind": "user", "user_id": t.user_id}
         else:
-            target = {"kind": "admins"}
+            target = {"kind": "responders"}
         steps.append({"target": target, "wait_minutes": s.wait_minutes})
     is_default = bool(policy and policy.get("is_default"))
     services = [] if is_default else sorted({sid.strip() for sid in payload.service_ids if sid.strip()})
@@ -412,7 +431,19 @@ def _paging_view(page: dict | None, sb: Client, store: OncallStore, people: dict
         "started_at": page.get("started_at"), "last_paged_at": page.get("last_paged_at"),
         "next_at": page.get("next_due_at") if page["status"] == "active" else None, "next_target": nxt,
         "stopped_at": page.get("stopped_at"), "stopped_reason": page.get("stopped_reason"),
+        **_sent_totals(sb, page["incident_id"]),
     }
+
+
+def _sent_totals(sb: Client, incident_id: str) -> dict[str, int]:
+    """How many emails, Slack messages and texts the pages for an incident sent, all steps together."""
+    events = (sb.table("audit_events").select("payload").eq("incident_id", incident_id)
+              .eq("event_type", AuditEventType.INCIDENT_PAGED.value).execute().data or [])
+    totals = {"emailed": 0, "slacked": 0, "texted": 0}
+    for e in events:
+        for key in totals:
+            totals[key] += int((e.get("payload") or {}).get(key) or 0)
+    return totals
 
 
 @router.get("/oncall/incidents/{incident_id}")
@@ -460,11 +491,27 @@ def _my_oncall(sb: Client, user: Principal, days: int) -> dict:
     paging = [p for p in store.active_pages() if user.user_id in (p.get("paged_user_ids") or [])]
     incidents = IncidentStore(sb).get_many([p["incident_id"] for p in paging]) if paging else []
     by_id = {i["id"]: i for i in incidents}
-    paged = [{"incident_id": p["incident_id"], "severity": by_id.get(p["incident_id"], {}).get("severity"),
-              "service_id": by_id.get(p["incident_id"], {}).get("service_id"),
-              "alert": by_id.get(p["incident_id"], {}).get("alert"),
-              "paged_at": p.get("last_paged_at"), "next_at": p.get("next_due_at")}
-             for p in paging if p["incident_id"] in by_id]
+    # The latest "paged" event of each: who it was paged as and how it reached people.
+    latest: dict[str, dict] = {}
+    if paging:
+        events = (sb.table("audit_events").select("incident_id,payload,occurred_at")
+                  .eq("event_type", AuditEventType.INCIDENT_PAGED.value)
+                  .in_("incident_id", [p["incident_id"] for p in paging])
+                  .order("occurred_at", desc=True).execute().data or [])
+        for e in events:
+            latest.setdefault(e["incident_id"], e.get("payload") or {})
+    paged = []
+    for p in paging:
+        inc = by_id.get(p["incident_id"])
+        if not inc:
+            continue
+        ev = latest.get(p["incident_id"], {})
+        paged.append({"incident_id": p["incident_id"], "number": inc.get("number"), "severity": inc.get("severity"),
+                      "service_id": inc.get("service_id"), "alert": inc.get("alert"),
+                      "paged_at": p.get("last_paged_at"), "next_at": p.get("next_due_at"),
+                      "target": ev.get("target"), "step": ev.get("step"), "steps": ev.get("steps"),
+                      "next_target": ev.get("next_target"),
+                      "emailed": ev.get("emailed", 0), "slacked": ev.get("slacked", 0), "texted": ev.get("texted", 0)})
     return {"on_call_now": on_call_now, "shifts": sorted(mine, key=lambda s: s["starts_at"]),
             "paged": sorted(paged, key=lambda p: p["paged_at"] or "", reverse=True)}
 
@@ -481,6 +528,8 @@ def channels(user: Principal = Depends(viewer)) -> dict:
         "slack": {"configured": notifier is not None, "buttons": notifier is not None and socket_configured(),
                   "channel": bool(notifier and notifier.channel)},
         "sms": sms_configured(),
+        # "trial" or "full" from Twilio, or None when it can't be told (not set up, Twilio unreachable).
+        "sms_account": sms_account_type() if sms_configured() else None,
     }
 
 

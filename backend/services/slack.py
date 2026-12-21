@@ -16,7 +16,7 @@ in backend/.env (setup and the app manifest: docs/notifications.md):
     SLACK_LOOP=off    don't connect for buttons (e.g. a second copy of the backend)
 
 People are matched by email: a Slack member whose email is the one they sign
-in to AegisFlow with. Only active responders and administrators can use the
+in to AegisFlow with. Only active responders can use the
 buttons; what they do is on the incident's timeline as theirs, "from Slack".
 Without the tokens nothing is sent to Slack and the rest works as before.
 """
@@ -39,7 +39,7 @@ from database.incident_store import (
     IncidentNotFoundError,
     IncidentStore,
 )
-from models.incident import IncidentStatus, InvalidTransitionError
+from models.incident import IncidentStatus, InvalidTransitionError, incident_ref
 
 logger = logging.getLogger("aegisflow")
 
@@ -137,10 +137,13 @@ def incident_message(incident: dict, note: str | None = None) -> tuple[str, list
     service = incident.get("service_id") or "a service"
     summary = _escape(" ".join(str(incident.get("alert") or "").split())[:300])
     link = f"{dashboard_url()}/incidents/{incident['id']}"
-    text = f"{severity} incident on {service}: {_status_line(incident).replace('*', '')}"
+    ref = incident_ref(incident)
+    lead = f"{ref}: " if ref else ""
+    text = f"{lead}{severity} incident on {service}: {_status_line(incident).replace('*', '')}"
     blocks: list[dict] = [
         {"type": "section", "text": {"type": "mrkdwn",
-                                     "text": f"*{_escape(severity)}* incident on `{_escape(service)}`\n{summary}"}},
+                                     "text": f"{('*' + ref + '* · ') if ref else ''}*{_escape(severity)}* incident on "
+                                             f"`{_escape(service)}`\n{summary}"}},
         {"type": "context", "elements": [{"type": "mrkdwn", "text": f"{_status_line(incident)} · opened "
                                                                     f"{_when(incident.get('created_at'))}"}]},
     ]
@@ -353,9 +356,9 @@ class SlackActions:
             return NOT_LINKED
         if not person["active"]:
             return "Your AegisFlow account is switched off."
-        if person["role"] not in ("responder", "admin"):
-            return "Only responders and administrators can change incidents. You can still open it in AegisFlow."
-        from services.incident_actions import change_status
+        if person["role"] != "responder":
+            return "Only responders work on incidents. You can still open it in AegisFlow."
+        from services.incident_actions import NotOwnerError, change_status
 
         actor = person["email"] or f"user:{person['user_id']}"
         try:
@@ -363,6 +366,8 @@ class SlackActions:
                           actor=actor, note="From Slack")
         except IncidentNotFoundError:
             return "That incident no longer exists."
+        except NotOwnerError as exc:
+            return f"Nothing changed: {exc.owner or 'another responder'} is working on it. Only they can change it."
         except (InvalidTransitionError, ConcurrentUpdateError, DuplicateActiveIncidentError):
             try:
                 now = self.store.get_incident(incident_id)

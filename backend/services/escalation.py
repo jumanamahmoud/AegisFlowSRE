@@ -39,7 +39,7 @@ from supabase import Client
 from database.incident_store import IncidentStore
 from database.oncall_store import OncallStore
 from engine.oncall import parse_time, who_is_on_call, zone
-from models.incident import AuditEventType, IncidentStatus
+from models.incident import AuditEventType, IncidentStatus, incident_ref
 from services.notify import send_mail
 from services.slack import SlackNotifier
 from services.sms import Texter
@@ -256,9 +256,14 @@ class Escalator:
         if kind == "schedule":
             schedule = self.store.get_schedule(target.get("schedule_id", ""))
             return f"{schedule['name']} on-call" if schedule else "a deleted schedule"
-        if kind == "admins":
-            return "all administrators"
+        if kind in ("responders", "admins"):  # "admins": steps saved before administrators stopped being paged
+            return "all responders"
         return self._person(target.get("user_id", ""))["name"]
+
+    def _pageable(self, user_id: str | None) -> bool:
+        """Only active responders are paged: administrators don't work on incidents."""
+        p = self._person(user_id or "")
+        return bool(user_id) and p["active"] and p["role"] == "responder"
 
     def _targets(self, target: dict, now: datetime) -> tuple[str, list[str]]:
         """Who a step pages right now: (label, active user ids)."""
@@ -268,13 +273,12 @@ class Escalator:
             if not schedule:
                 return "a deleted schedule", []
             who = who_is_on_call(schedule, self.store.overrides(schedule["id"]), now)["user_id"]
-            users = [who] if who and self._person(who)["active"] else []
+            users = [who] if self._pageable(who) else []
             return f"{schedule['name']} on-call", users
-        if kind == "admins":
-            users = [u for u, p in self._people().items() if p["role"] == "admin" and p["active"]]
-            return "all administrators", sorted(users)
+        if kind in ("responders", "admins"):
+            return "all responders", sorted(u for u in self._people() if self._pageable(u))
         user = target.get("user_id", "")
-        return self._person(user)["name"], [user] if self._person(user)["active"] else []
+        return self._person(user)["name"], [user] if self._pageable(user) else []
 
     def _notify(self, incident: dict, users: list[str], label: str, step: int, steps: int, round_: int,
                 due: datetime, next_label: str | None) -> dict:
@@ -283,6 +287,7 @@ class Escalator:
         Slack direct messages and texts went out."""
         severity = incident.get("severity") or "Serious"
         service = incident.get("service_id") or "a service"
+        ref = f"{incident_ref(incident)} " if incident_ref(incident) else ""
         summary = " ".join(str(incident.get("alert") or "").split())[:300]
         link = f"{dashboard_url()}/incidents/{incident['id']}"
         again = f" (reminder {round_})" if round_ else ""
@@ -301,13 +306,13 @@ class Escalator:
             fmt = lambda d: d.astimezone(tz).strftime("%d %b %Y, %H:%M")  # noqa: E731
             then = (f"If nobody picks it up by {due.astimezone(tz).strftime('%H:%M')}, it goes to {next_label}."
                     if next_label else "This is the last step of the escalation policy.")
-            body = (f"A {severity} incident on {service} needs someone to pick it up{again}.\n\n"
+            body = (f"{ref.strip() + ': ' if ref else ''}A {severity} incident on {service} needs someone to pick it up{again}.\n\n"
                     f"{summary}\n\n"
                     f"Opened: {fmt(opened)} ({tz.key})\n"
                     f"You were paged as: {label} (step {step + 1} of {steps})\n"
                     f"{then}\n\n"
                     f"Pick it up (moves it to Mitigating and stops the escalation):\n{link}\n\n— AegisFlow")
-            if self._mail([person["email"]], f"[AegisFlow] {severity}: {service} needs someone", body):
+            if self._mail([person["email"]], f"[AegisFlow] {ref}{severity}: {service} needs someone", body):
                 emailed += 1
         slacked = 0
         if self.slack is not None:
@@ -319,7 +324,7 @@ class Escalator:
                 logger.exception("escalation: couldn't send to Slack")
         texted = 0
         if self._text is not None and severity in TEXTED_SEVERITIES:
-            sms = (f"AegisFlow: {severity} incident on {service} needs someone{again}. "
+            sms = (f"AegisFlow: {ref}{severity} incident on {service} needs someone{again}. "
                    f"You were paged as {label}. Pick it up: {link}")
             for u in users:
                 person = self._person(u)

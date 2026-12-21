@@ -1,11 +1,11 @@
 "use client";
 
-// The question wording form, shared by "New version" and "Edit this draft".
+// The question form, shared by "New question set", "Edit a copy" and "Edit questions".
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
-import { ProblemAlert, WordingDiff } from "@/components/question-sets";
+import { ProblemAlert } from "@/components/question-sets";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
@@ -21,7 +21,6 @@ import {
   toSpec,
   toWording,
   validateWording,
-  versionLabel,
   wordingChanges,
 } from "@/lib/questions";
 import type { QuestionSetDetail } from "@/lib/types";
@@ -36,23 +35,25 @@ export function QuestionEditor({
   builtin,
   requestedProfile = null,
   editing = false,
+  blank = false,
 }: {
   source: QuestionSetDetail;
   builtin: QuestionSetDetail;
   requestedProfile?: string | null;
   editing?: boolean;
+  /** A new set: every box starts empty, with the suggested text shown greyed out. */
+  blank?: boolean;
 }) {
   const { api } = useAuth();
   const router = useRouter();
   // Optional: the profile's own sample alerts are then part of the calibration.
   const profiles = useQuery("profiles", () => api.listProfiles());
-  const list = useQuery("question-sets", () => api.listQuestionSets());
-  const activeVersion = list.data?.active_version ?? 0;
-  const active = useQuery(`question-set:${activeVersion}`, () => api.getQuestionSet(activeVersion), {
-    enabled: activeVersion !== 0,
-  });
-
-  const [initial] = useState<Wording>(() => toWording(source.questions));
+  const suggested = toWording(builtin.questions);
+  const [initial] = useState<Wording>(() =>
+    blank
+      ? (Object.fromEntries(Object.keys(suggested).map((k) => [k, ""])) as Wording)
+      : toWording(source.questions),
+  );
   const [wording, setWording] = useState<Wording>(initial);
   const initialRationale = editing ? (source.rationale ?? "") : "";
   const [rationale, setRationale] = useState(initialRationale);
@@ -65,24 +66,15 @@ export function QuestionEditor({
     errors: string[];
   } | null>(null);
   const [saving, setSaving] = useState(false);
-  const [against, setAgainst] = useState<"source" | "builtin" | "active">("builtin");
 
-  const compare: Record<typeof against, Wording> = {
-    source: initial,
-    builtin: toWording(builtin.questions),
-    active: active.data ? toWording(active.data.questions) : toWording(builtin.questions),
-  };
-  const options: [typeof against, string][] = [["builtin", versionLabel(0)]];
-  if (active.data) options.push(["active", `Version ${activeVersion} (active)`]);
-  if (editing) options.push(["source", "Before your edits"]);
-  else if (source.version !== 0 && source.version !== activeVersion)
-    options.push(["source", versionLabel(source.version)]);
-  const changes = wordingChanges(compare[against], wording);
+  const emptyBoxes = (Object.keys(wording) as (keyof Wording)[]).filter((k) => !wording[k].trim());
   // Tying the same wording to another profile is a change too: its sample alerts join the calibration.
   const unchanged =
+    !blank &&
     wordingChanges(initial, wording).length === 0 &&
     profileId === sourceProfile &&
     (!editing || rationale.trim() === initialRationale.trim());
+  const missingDescription = !rationale.trim();
   // Editing a calibrated or approved draft clears its result: it was for the old wording.
   const willClear = editing
     ? [
@@ -95,6 +87,8 @@ export function QuestionEditor({
     event.preventDefault();
     setProblem(null);
     const found = validateWording(wording);
+    for (const k of emptyBoxes) found[k] = "Write this question (the grey text is only a suggestion).";
+    if (missingDescription) found.rationale = "Describe what this question set is for.";
     setErrors(found);
     if (Object.keys(found).length) {
       setProblem({
@@ -106,16 +100,13 @@ export function QuestionEditor({
     setSaving(true);
     try {
       if (editing) {
-        await api.editQuestionSet(source.version, {
-          questions: toSpec(wording),
-          ...(rationale.trim() ? { rationale: rationale.trim() } : {}),
-        });
+        await api.editQuestionSet(source.version, { questions: toSpec(wording), rationale: rationale.trim() });
         router.push(`/triage/questions/${source.version}`);
         return;
       }
       const created = await api.createQuestionSet({
         questions: toSpec(wording),
-        ...(rationale.trim() ? { rationale: rationale.trim() } : {}),
+        rationale: rationale.trim(),
         ...(profileId ? { profile_id: profileId } : {}),
       });
       router.push(`/triage/questions/${created.version}`);
@@ -141,7 +132,7 @@ export function QuestionEditor({
           <CardBody className="space-y-4">
             {group.fields.map((f) => {
               const value = wording[f.field];
-              const changed = value.trim() !== initial[f.field].trim();
+              const changed = !blank && value.trim() !== initial[f.field].trim();
               return (
                 <Field
                   key={f.field}
@@ -166,7 +157,9 @@ export function QuestionEditor({
                 >
                   <Textarea
                     id={f.field}
-                    className="min-h-16"
+                    className="min-h-16 placeholder:text-muted-foreground/60"
+                    placeholder={suggested[f.field]}
+                    required
                     value={value}
                     disabled={saving}
                     aria-invalid={!!errors[f.field]}
@@ -184,44 +177,27 @@ export function QuestionEditor({
       ))}
 
       <Card>
-        <CardHeader
-          title="Your changes"
-          description={`${changes.length} ${changes.length === 1 ? "field differs" : "fields differ"}`}
-          action={
-            options.length > 1 ? (
-              <Select
-                aria-label="Compare with"
-                className="w-auto"
-                value={against}
-                onChange={(e) => setAgainst(e.target.value as typeof against)}
-              >
-                {options.map(([value, label]) => (
-                  <option key={value} value={value}>
-                    {label}
-                  </option>
-                ))}
-              </Select>
-            ) : (
-              <span className="text-xs text-muted-foreground">Compared with the built-in</span>
-            )
-          }
-        />
-        <CardBody>
-          <WordingDiff changes={changes} emptyText="No changes yet." />
-        </CardBody>
-      </Card>
-
-      <Card>
         <CardHeader title="Save" />
         <CardBody className="space-y-4">
-          <Field label="Why this change? (optional)" htmlFor="rationale">
+          <Field
+            label="Description"
+            htmlFor="rationale"
+            error={errors.rationale}
+            hint="What this question set is for. It is shown under the version's name."
+          >
             <Textarea
               id="rationale"
-              className="min-h-16"
+              className="min-h-16 placeholder:text-muted-foreground/60"
+              placeholder="e.g. Questions for the ShopFast checkout system, with its payment and order services."
               value={rationale}
               maxLength={MAX_RATIONALE}
               disabled={saving}
-              onChange={(e) => setRationale(e.target.value)}
+              required
+              aria-invalid={!!errors.rationale}
+              onChange={(e) => {
+                setRationale(e.target.value);
+                setErrors((found) => ({ ...found, rationale: "" }));
+              }}
             />
           </Field>
           {editing ? (
@@ -256,7 +232,11 @@ export function QuestionEditor({
           <div className="flex items-center justify-end gap-3">
             {unchanged ? (
               <span className="text-xs text-muted-foreground">
-                {editing ? "Change some wording first" : "Change some wording or choose a profile first"}
+                {editing ? "Change some questions first" : "Change some questions or choose a profile first"}
+              </span>
+            ) : blank && emptyBoxes.length ? (
+              <span className="text-xs text-muted-foreground">
+                {emptyBoxes.length} {emptyBoxes.length === 1 ? "box is" : "boxes are"} still empty
               </span>
             ) : null}
             <Button type="submit" size="lg" disabled={saving || unchanged}>

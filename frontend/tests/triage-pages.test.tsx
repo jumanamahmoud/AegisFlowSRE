@@ -185,8 +185,10 @@ beforeEach(() => {
     uploadProfile: vi.fn(),
     draftQuestionSet: vi.fn(),
     getProfileTestAlerts: vi.fn(async () => TEST_ALERTS),
-    listServices: vi.fn(async () => [SERVICE]),
+    listServices: vi.fn(async () => [{ ...SERVICE, depends_on: 1, used_by: 1 }]),
     getService: vi.fn(async () => SERVICE),
+    serviceDependencies: vi.fn(async () => []),
+    listIncidents: vi.fn(async () => []),
     updateService: vi.fn(async () => SERVICE),
     health: vi.fn(async () => ({ neo4j: { healthy: true }, supabase: { healthy: true } })),
     summary: vi.fn(async () => ({ open: 0, mitigating: 0, resolved: 0, closed: 0, active: 0 })),
@@ -224,12 +226,13 @@ describe("question wording", () => {
     expect(other).toEqual(["questions: missing x"]);
   });
 
-  it("treats an old unfinished run as stopped, and a pass against another version as not passed", () => {
+  it("treats an old unfinished run as stopped; a pass stays a pass whichever version is active", () => {
     const cal = { status: "running" as const, started_at: "2026-12-02T10:00:00Z" };
     expect(calibrationRunning({ calibration: cal }, new Date("2026-12-02T10:05:00Z"))).toBe(true);
     expect(calibrationRunning({ calibration: cal }, new Date("2026-12-02T10:20:00Z"))).toBe(false);
     expect(gatePassed(draft(calibrated(true, 0)), 0)).toBe(true);
-    expect(gatePassed(draft(calibrated(true, 0)), 2)).toBe(false);
+    expect(gatePassed(draft(calibrated(true, 0)), 2)).toBe(true);
+    expect(gatePassed(draft(calibrated(false, 0)))).toBe(false);
   });
 
   it("reads the backend's message and list of problems", () => {
@@ -244,33 +247,84 @@ describe("question wording", () => {
 
 describe("navigation", () => {
   it.each([
-    [admin, ["Alerts & tickets", "Services", "Maintenance", "System profile", "Questions", "Admin"], []],
-    [viewer, ["Alerts & tickets", "Services", "Maintenance", "Questions"], ["System profile", "Admin", "Incidents"]],
-  ])("shows what the role may open", async (me, shown, hidden) => {
+    [admin, ["Alerts & tickets", "Services", "Maintenance", "Admin"], ["System profile", "Questions"], []],
+    [viewer, ["Alerts & tickets", "Services", "Maintenance"], [], ["Admin", "Incidents"]],
+    [responder, ["Alerts & tickets", "Services", "Maintenance"], [], ["Admin", "Incidents"]],
+  ])("shows what the role may open", async (me, shown, inMenu, hidden) => {
     auth.state.me = me;
     render(<AppShell>content</AppShell>);
-    const menu = screen.getByRole("navigation", { name: "Main" });
-    for (const name of shown) expect(within(menu).getByRole("link", { name })).toBeInTheDocument();
-    for (const name of hidden) expect(within(menu).queryByRole("link", { name })).toBeNull();
-    await waitFor(() => expect(auth.api.summary).toHaveBeenCalled());
+    const nav = screen.getByRole("navigation", { name: "Main" });
+    for (const name of shown) expect(within(nav).getByRole("link", { name })).toBeInTheDocument();
+    // Triage setup is a menu, for administrators only: its pages appear once it is opened.
+    expect(within(nav).queryByRole("link", { name: "Questions" })).toBeNull();
+    if (inMenu.length) {
+      await userEvent.click(within(nav).getByRole("button", { name: "Triage setup" }));
+      const menu = await screen.findByRole("menu");
+      expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(inMenu);
+    } else {
+      expect(within(nav).queryByRole("button", { name: "Triage setup" })).toBeNull();
+    }
+    for (const name of hidden) expect(screen.queryByRole("menuitem", { name })).toBeNull();
+    for (const name of hidden) expect(within(nav).queryByRole("link", { name })).toBeNull();
+    // File a ticket lives on the Alerts & tickets page, not in the top bar.
+    expect(screen.queryByRole("link", { name: "File a ticket" })).toBeNull();
+    await waitFor(() => expect(auth.api.health).toHaveBeenCalled());
+  });
+
+  it("links the menu's pages", async () => {
+    auth.state.me = admin;
+    render(<AppShell>content</AppShell>);
+    await userEvent.click(screen.getByRole("button", { name: "Triage setup" }));
+    expect(await screen.findByRole("menuitem", { name: "System profile" })).toHaveAttribute("href", "/triage/profiles");
+    expect(screen.getByRole("menuitem", { name: "Questions" })).toHaveAttribute("href", "/triage/questions");
+    await waitFor(() => expect(auth.api.health).toHaveBeenCalled());
+  });
+
+  it("shows who is signed in, a link to Settings, and an account menu", async () => {
+    auth.state.me = admin;
+    render(<AppShell>content</AppShell>);
+    const account = screen.getByRole("button", { name: "Account menu" });
+    expect(account.querySelector("svg")).not.toBeNull();
+    const settings = screen.getByRole("link", { name: "Settings" });
+    expect(settings).toHaveAttribute("href", "/settings");
+    // The bell, then settings, then the person.
+    const bell = screen.getByRole("button", { name: /Notifications/ });
+    expect(bell.compareDocumentPosition(settings) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(settings.compareDocumentPosition(account) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
+    expect(screen.queryByText(/active incident/)).toBeNull();
+
+    await userEvent.click(account);
+    const menu = within(await screen.findByRole("menu"));
+    expect(menu.getAllByRole("menuitem").map((i) => i.textContent)).toEqual(["My Profile", "Sign out"]);
+    expect(menu.getByRole("menuitem", { name: "My Profile" })).toHaveAttribute("href", "/account");
+    const signOut = menu.getByRole("menuitem", { name: "Sign out" });
+    expect(signOut).toHaveClass("text-destructive");
+    await userEvent.click(signOut);
+    expect(auth.signOut).toHaveBeenCalled();
+    await waitFor(() => expect(auth.api.health).toHaveBeenCalled());
   });
 });
 
 // --- versions ------------------------------------------------------------------------
 
 describe("Versions list", () => {
-  it("shows the active version and threshold, and nothing to change for viewers", async () => {
-    auth.state.me = viewer;
+  it.each([[viewer], [responder]])("is for administrators only", (me) => {
+    auth.state.me = me;
+    render(<QuestionSetsPage />);
+    expect(screen.getByText("Only administrators can use this page")).toBeInTheDocument();
+    expect(auth.api.listQuestionSets).not.toHaveBeenCalled();
+  });
+
+  it("shows the active version and threshold", async () => {
     render(<QuestionSetsPage />);
     expect(await screen.findByRole("link", { name: "Built-in (version 0)" })).toBeInTheDocument();
     expect(screen.getByText("0.24")).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "New version" })).toBeNull();
-    expect(screen.queryByRole("button", { name: /roll back/i })).toBeNull();
   });
 
   it("offers no rollback when the built-in is active", async () => {
     render(<QuestionSetsPage />);
-    expect(await screen.findByRole("link", { name: "New version" })).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "New question set" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /roll back/i })).toBeNull();
   });
 
@@ -312,7 +366,10 @@ describe("Version page", () => {
     auth.api.getQuestionSet.mockResolvedValue(draft(calibrated(false)));
     render(<QuestionSetPage />);
     expect(await screen.findByText("Why it failed")).toBeInTheDocument();
-    expect(screen.getAllByText(/serious alerts would skip the AI analysis: cal-09/)).toHaveLength(2);
+    expect(screen.getAllByText(/serious alerts would skip the AI analysis: cal-09/i)).toHaveLength(2);
+    // A one-line verdict in plain words, and how calibration works.
+    expect(screen.getByText(/^Didn't pass: 1 serious alert would skip the AI analysis/)).toBeInTheDocument();
+    expect(screen.getByText("How calibration works")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
     expect(screen.queryByText("Final review")).toBeNull();
     expect(screen.getByText("16 of 22")).toBeInTheDocument();
@@ -326,12 +383,12 @@ describe("Version page", () => {
     expect(auth.api.approveQuestionSet).toHaveBeenCalledWith(1);
   });
 
-  it("asks for a new calibration when another version is active", async () => {
+  it("keeps a pass valid when another version becomes active", async () => {
     auth.api.getQuestionSet.mockResolvedValue(draft(calibrated(true, 0)));
     auth.api.listQuestionSets.mockResolvedValue(setList(2, []));
     render(<QuestionSetPage />);
-    expect(await screen.findByText(/version 2 is active now/)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(await screen.findByRole("button", { name: "Approve" })).toBeInTheDocument();
+    expect(screen.queryByText(/is active now/)).toBeNull();
   });
 
   it("activates an approved version and shows a refusal", async () => {
@@ -394,21 +451,12 @@ describe("Version page", () => {
     ).toBeInTheDocument();
   });
 
-  it.each([[viewer], [responder]])(
-    "is read-only for other roles",
-    async (me) => {
-      auth.state.me = me;
-      auth.api.getQuestionSet.mockResolvedValue(draft(calibrated(true)));
-      render(<QuestionSetPage />);
-      expect(await screen.findByText("Passed the gate")).toBeInTheDocument();
-      for (const name of ["Approve", "Reject", "Run again", "Activate"]) {
-        expect(screen.queryByRole("button", { name })).toBeNull();
-      }
-      expect(
-        screen.queryByRole("link", { name: "New version from this" }),
-      ).toBeNull();
-    },
-  );
+  it.each([[viewer], [responder]])("is for administrators only", (me) => {
+    auth.state.me = me;
+    render(<QuestionSetPage />);
+    expect(screen.getByText("Only administrators can use this page")).toBeInTheDocument();
+    expect(auth.api.getQuestionSet).not.toHaveBeenCalled();
+  });
 
   // --- profile-matched calibration: process, gate, final review, failure explanation ---
 
@@ -542,17 +590,18 @@ describe("Version page", () => {
     auth.api.getQuestionSet.mockResolvedValue(draft(profileRun(true)));
     render(<QuestionSetPage />);
     expect(await screen.findByText("Final review")).toBeInTheDocument();
-    expect(screen.getAllByText("Passed the gate")).toHaveLength(1);
+    expect(screen.getByText(/^Passed: every serious test alert still gets an AI analysis/)).toBeInTheDocument();
     expect(screen.getByLabelText("Triage rule used")).toHaveTextContent("Escalation threshold 0.24");
     expect(screen.getByText(/Alerts tested \(2, matched to the profile\)/)).toBeInTheDocument();
     expect(screen.getByText("From the profile's services")).toBeInTheDocument();
     expect(screen.getByText(/Left out of the test \(1\)/)).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "Before you trust this result" })).toHaveTextContent(
+    expect(screen.getByRole("region", { name: "Compared with version 0" })).toHaveTextContent(
       /identical to the version in use/);
-    expect(screen.getByRole("link", { name: "Edit a copy" })).toHaveAttribute(
-      "href", "/triage/questions/new?from=1");
-    expect(screen.getByRole("link", { name: "Start again from the built-in" })).toHaveAttribute(
-      "href", "/triage/questions/new?from=0");
+    // The final review only reviews: no editing or starting again from there.
+    const review = screen.getByRole("region", { name: "Final review" });
+    expect(within(review).queryByRole("link")).toBeNull();
+    expect(review).toHaveTextContent("Approve itConfirms the set is ready.");
+    expect(screen.queryByRole("link", { name: "Start again from the built-in" })).toBeNull();
     expect(screen.queryByText("Why it failed")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Approve" }));
     await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Approve" }));
@@ -606,15 +655,6 @@ describe("Version page", () => {
     });
   });
 
-  it("viewers see the explanation but can't change or re-run anything", async () => {
-    auth.state.me = viewer;
-    auth.api.getQuestionSet.mockResolvedValue(draft(profileRun(false)));
-    render(<QuestionSetPage />);
-    expect(await screen.findByText("Why it failed")).toBeInTheDocument();
-    expect(screen.queryByLabelText("Leave out of the next run")).toBeNull();
-    expect(screen.queryByRole("button", { name: /Re-run/ })).toBeNull();
-  });
-
   it("rejects a version that isn't a number", () => {
     nav.params = { version: "abc" };
     render(<QuestionSetPage />);
@@ -625,6 +665,13 @@ describe("Version page", () => {
 
 // --- editor ------------------------------------------------------------------------
 
+/** Type each box's suggested (grey) text into it. */
+function fillSuggested() {
+  document.querySelectorAll<HTMLTextAreaElement>("textarea[required]").forEach((box) => {
+    if (box.id !== "rationale") fireEvent.change(box, { target: { value: box.placeholder } });
+  });
+}
+
 describe("Manual editor", () => {
   it("is for admins only", () => {
     auth.state.me = viewer;
@@ -633,28 +680,37 @@ describe("Manual editor", () => {
     expect(auth.api.getQuestionSet).not.toHaveBeenCalled();
   });
 
-  it("starts from the built-in, shows the difference and saves a draft", async () => {
+  it("starts empty, with the suggested text greyed out, and needs every box and a description", async () => {
     render(<NewQuestionSetPage />);
+    expect(screen.getByRole("heading", { name: "New question set" })).toBeInTheDocument();
     const field = await screen.findByLabelText("Database");
-    expect(screen.getByRole("button", { name: "Save draft" })).toBeDisabled();
+    expect(field).toHaveValue("");
+    expect(field).toHaveAttribute("placeholder", "Database issue.");
+    expect(screen.queryByText("Your changes")).toBeNull();
+    expect(screen.getByText(/boxes are still empty/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Save draft" }));
+    expect(auth.api.createQuestionSet).not.toHaveBeenCalled();
+    expect(screen.getAllByText("Write this question (the grey text is only a suggestion).").length).toBeGreaterThan(1);
+    expect(screen.getAllByText("Describe what this question set is for.").length).toBeGreaterThan(0);
+
+    fillSuggested();
     fireEvent.change(field, { target: { value: "orders-db lag." } });
-    expect(screen.getByText("1 field differs")).toBeInTheDocument();
-    expect(screen.getByText("Category: Database")).toBeInTheDocument();
-    await userEvent.type(screen.getByLabelText("Why this change? (optional)"), "Clearer");
+    await userEvent.type(screen.getByLabelText("Description"), "Clearer");
     await userEvent.click(screen.getByRole("button", { name: "Save draft" }));
     expect(auth.api.createQuestionSet).toHaveBeenCalledWith({ questions: EDITED, rationale: "Clearer" });
     expect(nav.push).toHaveBeenCalledWith("/triage/questions/1");
   });
 
-  it("starts from another version when asked", async () => {
+  it("starts from another version when copying one", async () => {
     nav.search = new URLSearchParams("from=1");
     render(<NewQuestionSetPage />);
     expect(await screen.findByLabelText("Database")).toHaveValue("orders-db lag.");
-    expect(screen.getByText("1 field differs")).toBeInTheDocument(); // from the built-in
+    expect(screen.getByRole("heading", { name: "Copy of version 1" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Save draft" })).toBeDisabled();
   });
 
-  it("saves unchanged wording tied to a profile", async () => {
+  it("saves a copy's unchanged wording tied to a profile", async () => {
+    nav.search = new URLSearchParams("from=1");
     auth.api.listProfiles.mockResolvedValue([
       {
         id: "p1", sha256: "a".repeat(64), filename: "shop.yaml", uploaded_by: "ana@example.com",
@@ -666,8 +722,9 @@ describe("Manual editor", () => {
     await screen.findByLabelText("Database");
     expect(screen.getByRole("button", { name: "Save draft" })).toBeDisabled();
     await userEvent.selectOptions(await screen.findByLabelText("System profile (optional)"), "p1");
+    await userEvent.type(screen.getByLabelText("Description"), "For Shop");
     await userEvent.click(screen.getByRole("button", { name: "Save draft" }));
-    expect(auth.api.createQuestionSet).toHaveBeenCalledWith({ questions: SPEC, profile_id: "p1" });
+    expect(auth.api.createQuestionSet).toHaveBeenCalledWith({ questions: EDITED, rationale: "For Shop", profile_id: "p1" });
   });
 
   it("stops on a local problem", async () => {
@@ -685,7 +742,10 @@ describe("Manual editor", () => {
       ]),
     );
     render(<NewQuestionSetPage />);
-    fireEvent.change(await screen.findByLabelText("Database"), { target: { value: "ghost-db" } });
+    await screen.findByLabelText("Database");
+    fillSuggested();
+    fireEvent.change(screen.getByLabelText("Database"), { target: { value: "ghost-db" } });
+    fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Ghosts" } });
     await userEvent.click(screen.getByRole("button", { name: "Save draft" }));
     expect(await screen.findByText("mentions services not in this system: ghost-db")).toBeInTheDocument();
     expect(nav.push).not.toHaveBeenCalled();
@@ -749,7 +809,7 @@ describe("Editing a draft", () => {
     expect(screen.queryByLabelText("Database")).toBeNull();
   });
 
-  it("offers 'Edit wording' on an editable version and shows who edited it", async () => {
+  it("offers 'Edit questions' on an editable version, with its description, date and profile", async () => {
     nav.params = { version: "1" };
     auth.api.getQuestionSet.mockImplementation(async (v: number) =>
       v === 0
@@ -759,6 +819,10 @@ describe("Editing a draft", () => {
             editable: true,
             edited_by: "ana@example.com",
             edited_at: "2026-12-09T09:00:00Z",
+            rationale: "Questions for the Shop system",
+            profile_id: "p1",
+            profile_name: "Shop",
+            approved_by: "ana@example.com",
             origin: {
               by: "ai",
               questions: { incident_category: "ai_edited", severity: "rubric", needs_escalation: "unchanged" },
@@ -766,9 +830,15 @@ describe("Editing a draft", () => {
           }),
     );
     render(<QuestionSetPage />);
-    expect(await screen.findByRole("link", { name: "Edit wording" })).toHaveAttribute("href", "/triage/questions/1/edit");
-    expect(screen.getByText(/AI draft, edited by hand/)).toBeInTheDocument();
-    expect(screen.getByText(/edited by ana@example.com/)).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "Edit questions" })).toHaveAttribute("href", "/triage/questions/1/edit");
+    expect(screen.getByText("Questions for the Shop system")).toBeInTheDocument();
+    expect(screen.getByText("2 Dec 2026")).toBeInTheDocument(); // only the date
+    expect(screen.getByRole("link", { name: "Shop" })).toHaveAttribute("href", "/triage/profiles/p1");
+    expect(screen.queryByRole("link", { name: "Its system profile" })).toBeNull();
+    expect(screen.getByText("Approved by ana@example.com")).toHaveClass("italic");
+    // The questions themselves, not a comparison with the built-in.
+    expect(screen.getByRole("heading", { name: "Questions" })).toBeInTheDocument();
+    expect(screen.queryByText("What changes")).toBeNull();
     expect(screen.getByText("Written by the AI, edited by hand")).toBeInTheDocument();
   });
 
@@ -834,7 +904,7 @@ describe("Calibration runs", () => {
     expect(history.getByText("Same wording, calibrated again after this run")).toBeInTheDocument();
     expect(history.getByText("category accuracy drops from 48 to 47 of 53")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Earlier calibration runs (1)" })).toBeInTheDocument();
-    expect(screen.getAllByRole("link", { name: "Edit wording" })[0]).toHaveAttribute("href", "/triage/questions/1/edit");
+    expect(screen.getByRole("link", { name: "Edit questions" })).toHaveAttribute("href", "/triage/questions/1/edit");
   });
 
   it("doesn't hold a run of older wording against the current one", async () => {
@@ -1198,11 +1268,70 @@ describe("Profile editing", () => {
 // --- services -----------------------------------------------------------------------------
 
 describe("Services", () => {
-  it("lists the facts", async () => {
+  const OTHER = {
+    id: "search-service", name: "Search", type: "service", tier: "low", purpose: "Finds products.",
+    known_failure_modes: [], retired_at: null, depends_on: 0, used_by: 2,
+  };
+
+  it("lists services with links and live status, and shows the first one's facts", async () => {
     auth.state.me = viewer;
+    auth.api.listServices.mockResolvedValue([{ ...SERVICE, depends_on: 1, used_by: 1 }, OTHER]);
+    auth.api.listIncidents.mockImplementation(async ({ status }: { status: string }) =>
+      status === "open"
+        ? [
+            { id: "i1", service_id: "payment-service", severity: "High" },
+            { id: "i2", service_id: "payment-service", severity: "Critical" },
+          ]
+        : [{ id: "i3", service_id: "search-service", severity: "Low" }],
+    );
     render(<ServicesPage />);
-    expect(await screen.findByRole("link", { name: "Payment Service" })).toHaveAttribute("href", "/services/payment-service");
-    expect(screen.getByText("pool exhausted")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Services & service map" })).toBeInTheDocument();
+    const rows = await screen.findAllByRole("row");
+    await waitFor(() => expect(rows[1]).toHaveTextContent("1 Critical"));
+    expect(rows[1]).toHaveTextContent("payment-serviceTakes card payments.Critical1 up · 1 down");
+    expect(rows[2]).toHaveTextContent("search-serviceFinds products.Low0 up · 2 downBeing fixed");
+    expect(rows[0]).toHaveTextContent("Open incidents");
+    const panel = await screen.findByRole("article", { name: "Payment Service facts" });
+    expect(within(panel).getByText("pool exhausted")).toBeInTheDocument();
+    expect(within(panel).getByText("payment-db (TCP)")).toBeInTheDocument();
+    expect(within(panel).getByRole("link", { name: /Open full page/ })).toHaveAttribute("href", "/services/payment-service");
+    expect(screen.queryByRole("link", { name: /Import from profile/ })).toBeNull();
+    expect(within(panel).queryByRole("button", { name: "Edit service facts" })).toBeNull();
+  });
+
+  it("filters by name and tier, and opens the service picked", async () => {
+    auth.api.listServices.mockResolvedValue([{ ...SERVICE, depends_on: 1, used_by: 1 }, OTHER]);
+    auth.api.getService.mockImplementation(async (id: string) =>
+      id === "search-service" ? { ...OTHER, dependencies: [], dependents: [], blast_radius: [] } : SERVICE,
+    );
+    render(<ServicesPage />);
+    expect(await screen.findByRole("link", { name: /Import from profile/ })).toHaveAttribute("href", "/triage/profiles");
+    await userEvent.click(await screen.findByRole("button", { name: /search-service/ }));
+    expect(await screen.findByRole("article", { name: "Search facts" })).toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText("Filter by tier"), "critical");
+    expect(screen.queryByRole("button", { name: /search-service/ })).toBeNull();
+    expect(await screen.findByRole("article", { name: "Payment Service facts" })).toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText("Filter by tier"), "all");
+    await userEvent.type(screen.getByLabelText("Filter services"), "nothing like it");
+    expect(screen.getByText("No services match.")).toBeInTheDocument();
+  });
+
+  it("shows a service's dependencies as of an earlier day", async () => {
+    auth.api.serviceDependencies.mockResolvedValue([
+      { id: "old-db", name: "old-db", type: "database", kind: "external", protocol: "TCP",
+        valid_from: "2026-11-01T10:00:00Z", valid_to: "2026-12-05T10:00:00Z" },
+    ]);
+    nav.params = { id: "payment-service" };
+    render(<ServicePage />);
+    fireEvent.change(await screen.findByLabelText("Dependencies as of"), { target: { value: "2026-12-01" } });
+    const list = await screen.findByRole("list", { name: "Dependencies on that day" });
+    expect(list).toHaveTextContent("old-db (TCP)");
+    expect(list).toHaveTextContent(/ended/);
+    const [id, at] = auth.api.serviceDependencies.mock.calls[0];
+    expect(id).toBe("payment-service");
+    expect(new Date(at).getTime()).toBe(new Date("2026-12-01T23:59:59").getTime());
+    await userEvent.click(screen.getByRole("button", { name: "Back to now" }));
+    expect(screen.queryByRole("list", { name: "Dependencies on that day" })).toBeNull();
   });
 
   it.each([[viewer], [responder]])("can't be edited by other roles", async (me) => {
@@ -1211,13 +1340,14 @@ describe("Services", () => {
     render(<ServicePage />);
     expect(await screen.findByText("Takes card payments.")).toBeInTheDocument();
     expect(screen.getByText("payment-db (TCP)")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit service facts" })).toBeNull();
   });
 
   it("lets an admin change the facts", async () => {
     nav.params = { id: "payment-service" };
     render(<ServicePage />);
-    await userEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Payment Service" })).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("button", { name: "Edit service facts" }));
     await userEvent.selectOptions(screen.getByLabelText("Tier"), "standard");
     fireEvent.change(screen.getByLabelText("Purpose"), { target: { value: "  " } });
     fireEvent.change(screen.getByLabelText("Known failure modes"), { target: { value: "a\n\n b \na" } });
@@ -1232,7 +1362,7 @@ describe("Services", () => {
     auth.api.updateService.mockRejectedValue(new ApiError(403, "Admins only"));
     nav.params = { id: "payment-service" };
     render(<ServicePage />);
-    await userEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Edit service facts" }));
     await userEvent.click(screen.getByRole("button", { name: "Save facts" }));
     expect(await screen.findByText("Admins only")).toBeInTheDocument();
     expect(screen.getByLabelText("Purpose")).toHaveValue("Takes card payments.");
@@ -1243,7 +1373,7 @@ describe("Services", () => {
     nav.params = { id: "payment-service" };
     render(<ServicePage />);
     expect(await screen.findByText(/This service is retired/)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit service facts" })).toBeNull();
   });
 });
 
@@ -1254,6 +1384,64 @@ describe("Triage setup steps", () => {
     summary: { system: "Shop", services: 1, dependencies: 0, sample_alerts: 1, notes_chars: 0 },
   };
   const step = (n: number) => screen.getByRole("heading", { name: new RegExp(`^Step ${n}:`) });
+
+  it("sums the steps up in a strip, with the version in use and a way back to the built-in", async () => {
+    auth.api.listProfiles.mockResolvedValue([{ ...row, current: true, summary: { ...row.summary, services: 12, notes_chars: 40 } }]);
+    auth.api.listQuestionSets.mockResolvedValue(
+      setList(3, [builtin(false), { ...draft({ version: 3, status: "active", active: true, profile_id: "p1" }) },
+        draft({ version: 5, profile_id: "p1", edited_by: "maya@example.com", drafted_by_model: "claude", ...calibrated(true, 3) })]),
+    );
+    auth.api.getQuestionSet.mockResolvedValue(
+      draft({ version: 5, profile_id: "p1", ...calibrated(true, 3), calibration_history: [
+        { status: "completed", ended_by: "rerun", gate: { passed: false, failures: ["x"] },
+          category_changes: { candidate: 14, baseline: 15, total: 22, gained: [], lost: ["a"], margin: 2, within_noise: true } },
+      ] }),
+    );
+    render(<ProfilesPage />);
+    expect(await screen.findByRole("heading", { level: 1, name: "Triage setup & calibration" })).toBeInTheDocument();
+    expect(await screen.findByText("Active: v3 · escalates at 24%")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Roll back to built-in" })).toBeInTheDocument();
+    const strip = within(screen.getByRole("region", { name: "Three-step triage setup" }));
+    const cards = strip.getAllByRole("link");
+    expect(cards.map((c) => c.getAttribute("href"))).toEqual(["#step-1", "#step-2", "#step-3"]);
+    expect(cards[0]).toHaveTextContent("Step 1 · System profileLoadedshop.yaml12 services, notes file attached.");
+    expect(cards[1]).toHaveTextContent("Draft v5");
+    expect(cards[1]).toHaveTextContent("Edited by maya@example.com.");
+    expect(cards[2]).toHaveTextContent("PassedVersion 5Ready to approve and switch on for live triage.");
+    expect(cards[2]).toHaveAttribute("aria-current", "step");
+
+    const gate = await screen.findByRole("article", { name: "Version 5 calibration gate" });
+    expect(gate).toHaveTextContent("Gate passed");
+    expect(gate).toHaveTextContent("Run #2 · compared with v3");
+    expect(gate).toHaveTextContent("Serious alerts that skip the AI0 of them");
+    expect(gate).toHaveTextContent(/Right category16 of \d+Rule 3: at least \d+ \(80%\) needed/);
+    expect(gate).toHaveTextContent(/Version 3, same profile15 of \d+Right categories with the previous version, for comparison only/);
+    expect(gate).toHaveTextContent("How calibration works");
+    const rows = screen.getAllByRole("row").slice(1).map((r) => r.textContent);
+    expect(rows).toEqual(["#216 vs 15Passed", "#114 vs 15 (noise)Failed"]);
+
+    await userEvent.click(within(gate).getByRole("button", { name: "Approve v5" }));
+    await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Approve" }));
+    expect(auth.api.approveQuestionSet).toHaveBeenCalledWith(5);
+    expect(auth.api.activateQuestionSet).not.toHaveBeenCalled();
+  });
+
+  it("shows why the gate failed and offers no approval", async () => {
+    auth.api.listProfiles.mockResolvedValue([{ ...row, current: true }]);
+    auth.api.listQuestionSets.mockResolvedValue(setList(0, [builtin(), draft({ profile_id: "p1", ...calibrated(false) })]));
+    auth.api.getQuestionSet.mockResolvedValue(draft({ profile_id: "p1", editable: true, ...calibrated(false) }));
+    render(<ProfilesPage />);
+    const gate = await screen.findByRole("article", { name: "Version 1 calibration gate" });
+    expect(gate).toHaveTextContent("Gate failed");
+    expect(gate).toHaveTextContent("Serious alerts that skip the AI1 of them");
+    expect(gate).toHaveTextContent(/Didn't pass: 1 serious alert would skip the AI analysis/);
+    expect(gate).toHaveTextContent("serious alerts would skip the AI analysis: cal-09");
+    expect(within(gate).queryByRole("button", { name: /Approve/ })).toBeNull();
+    expect(within(gate).getByRole("link", { name: "Edit wording (clears gate)" })).toHaveAttribute(
+      "href", "/triage/questions/1/edit",
+    );
+    expect(screen.queryByRole("button", { name: "Roll back to built-in" })).toBeNull();
+  });
 
   it("locks drafting and going live until there is a profile", async () => {
     render(<ProfilesPage />);
@@ -1412,7 +1600,6 @@ describe("Triage setup steps", () => {
     expect(await screen.findByText("Written by the AI for this system")).toBeInTheDocument();
     expect(screen.getByText("Standard severity rubric")).toBeInTheDocument();
     expect(screen.getByText("Unchanged from version 3")).toBeInTheDocument();
-    expect(screen.getByText(/AI draft from the Shop profile/)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Its system profile" })).toHaveAttribute("href", "/triage/profiles/p1");
+    expect(screen.getByRole("link", { name: "Shop" })).toHaveAttribute("href", "/triage/profiles/p1");
   });
 });

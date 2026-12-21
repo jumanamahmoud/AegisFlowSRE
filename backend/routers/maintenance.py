@@ -6,9 +6,11 @@ Planned maintenance windows (FR-4). Mounted at ``/maintenance-windows``.
 While a window is active for a service, its alerts are recorded (status
 ``suppressed``) but open no incident, run no analysis and notify nobody.
 
-GET  /maintenance-windows                 viewer     current and upcoming windows
-POST /maintenance-windows                 responder  schedule a window (audited)
-POST /maintenance-windows/{id}/cancel     responder  end/cancel a window early (audited)
+GET  /maintenance-windows                 viewer     current and upcoming windows, each with how many
+                                                     alerts it suppressed (?past_days=N adds windows that
+                                                     ended or were cancelled in the last N days)
+POST /maintenance-windows                 admin      schedule a window (audited)
+POST /maintenance-windows/{id}/cancel     admin      end/cancel a window early (audited)
 """
 
 from __future__ import annotations
@@ -63,6 +65,7 @@ class WindowResponse(BaseModel):
     created_at: str
     cancelled_at: Optional[str] = None
     cancelled_by: Optional[str] = None
+    suppressed: int = 0  # alerts it held back
 
 
 def get_alert_store(sb: Client = Depends(get_supabase)) -> AlertStore:
@@ -70,17 +73,24 @@ def get_alert_store(sb: Client = Depends(get_supabase)) -> AlertStore:
 
 
 def _window(row: dict) -> WindowResponse:
-    return WindowResponse(**{k: row.get(k) for k in WindowResponse.model_fields})
+    return WindowResponse(**{k: row[k] for k in WindowResponse.model_fields if k in row})
 
 
 @router.get("", response_model=list[WindowResponse])
 @router.get("/", response_model=list[WindowResponse], include_in_schema=False)
 def list_windows(
     service_id: Optional[str] = Query(default=None, max_length=200),
+    past_days: int = Query(default=0, ge=0, le=30,
+                           description="Also list windows that ended or were cancelled in the last N days"),
     store: AlertStore = Depends(get_alert_store),
     user: Principal = Depends(require_role(Role.VIEWER)),
 ) -> list[WindowResponse]:
-    return [_window(r) for r in store.list_windows(service_id=service_id)]
+    rows = store.list_windows(service_id=service_id)
+    if past_days:
+        since = datetime.now(timezone.utc) - timedelta(days=past_days)
+        rows += store.past_windows(since, service_id=service_id)
+    counts = store.suppressed_counts([r["id"] for r in rows])
+    return [_window({**r, "suppressed": counts.get(r["id"], 0)}) for r in rows]
 
 
 @router.post("", status_code=status.HTTP_201_CREATED, response_model=WindowResponse)
@@ -88,7 +98,7 @@ def list_windows(
 def create_window(
     payload: WindowCreateRequest,
     sb: Client = Depends(get_supabase),
-    user: Principal = Depends(require_role(Role.RESPONDER)),
+    user: Principal = Depends(require_role(Role.ADMIN)),
 ) -> WindowResponse:
     starts = payload.starts_at or datetime.now(timezone.utc)
     row = AlertStore(sb).create_window(payload.service_id, starts, payload.ends_at, payload.reason, user.actor)
@@ -106,7 +116,7 @@ def create_window(
 def cancel_window(
     window_id: str,
     sb: Client = Depends(get_supabase),
-    user: Principal = Depends(require_role(Role.RESPONDER)),
+    user: Principal = Depends(require_role(Role.ADMIN)),
 ) -> WindowResponse:
     try:
         row = AlertStore(sb).cancel_window(window_id, user.actor)

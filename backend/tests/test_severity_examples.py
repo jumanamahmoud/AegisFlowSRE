@@ -93,11 +93,9 @@ class TestNoDowngradeRule:
         # a: Critical -> High, lower than baseline: counted. c: already low in both. d: not serious.
         assert serious_downgrades(cand, base) == ["a"]
 
-    def test_gate_fails_on_downgrades(self):
+    def test_downgrades_never_fail_the_gate(self):
         m = evaluate([_r("a", 3, 2)], TriagePolicy())
-        gate = gate_check(m, m, ["a"])
-        assert not gate["passed"] and "rated lower than with the version in use: a" in gate["failures"][0]
-        assert gate_check(m, m, [])["passed"] and gate_check(m, m)["passed"]
+        assert gate_check(m, m, ["a"])["passed"] and gate_check(m)["passed"]
 
     def test_only_applies_when_the_severity_wording_changed(self):
         severity_draft = with_severity_examples(EXAMPLES, BUILTIN)
@@ -106,7 +104,7 @@ class TestNoDowngradeRule:
                                                                "instructions": "Which kind of fault is `alert`?"}}
         assert not severity_wording_changed(category_only, BUILTIN_SPEC)
 
-    def test_compare_question_sets_applies_the_rule(self):
+    def test_compare_question_sets_reports_downgrades(self):
         samples = [{"id": "a", "service_id": "payment-service", "alert": "boom", "expected_category": "application",
                     "expected_severity": 3}]
 
@@ -117,14 +115,14 @@ class TestNoDowngradeRule:
 
         draft = QuestionSet(1, with_severity_examples(EXAMPLES, BUILTIN))
         out = compare_question_sets(samples, draft, BUILTIN, TriagePolicy(), classify)
-        assert not out["gate"]["passed"]
-        assert any("rated lower" in f for f in out["gate"]["failures"])
+        assert out["gate"]["passed"]  # reported, not held against it
+        assert any("rated lower than with version 0: a" in n for n in out["gate_notes"])
         # The same answers when the severity wording didn't change are run-to-run noise: no failure.
         category_only = QuestionSet(2, {**BUILTIN_SPEC, "incident_category": {
             **BUILTIN_SPEC["incident_category"], "instructions": "Which kind of fault is `alert`?"}})
         out = compare_question_sets(samples, category_only, BUILTIN, TriagePolicy(), classify)
         assert out["candidate"]["metrics"]["severity_exact"] == 0  # it did rate it lower
-        assert not any("rated lower" in f for f in out["gate"]["failures"])
+        assert not any("rated lower" in n for n in out["gate_notes"])
 
 
 def test_severity_batch_scores_each_arm_against_its_runs_builtin():

@@ -21,7 +21,7 @@ PATCH  /{incident_id}/triage      — correct category/severity  responder
 POST   /{incident_id}/ai-analysis — run the AI analysis even   responder
                                     for a low-risk alert (FR-45, 202)
 PATCH  /{incident_id}/status      — lifecycle (FR-15)          responder
-POST   /{incident_id}/assign      — who works on it (FR-16)    responder
+POST   /{incident_id}/hand-over   — give it to another responder  its owner (FR-16)
 GET    /{incident_id}/analyses    — saved analyses             viewer
 GET    /{incident_id}/timeline    — audit timeline (FR-17)     viewer
 
@@ -45,7 +45,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from supabase import Client
 
-from core.auth import Principal, Role, require_role
+from core.auth import Principal, Role, require_responder, require_role
 from core.logging import request_id_var
 from database.incident_store import (
     AnalysisAlreadyPendingError,
@@ -58,9 +58,11 @@ from database.incident_store import (
 )
 from database.supabase_client import get_supabase
 from models.incident import IncidentStatus, InvalidTransitionError
-from routers.admin import assignable_people
+from database.oncall_store import OncallStore
+from routers.admin import _emails_by_id, assignable_people
+from services.escalation import _missing_tables
 from services.escalation import PAGEABLE_SEVERITIES, wake as wake_escalation
-from services.incident_actions import change_status
+from services.incident_actions import NotOwnerError, NotPickedUpError, change_status, hand_over
 from services.slack import refresh_later as refresh_slack_later
 from services.analysis_queue import AnalysisQueue, get_analysis_queue
 
@@ -76,7 +78,7 @@ def get_store(client: Client = Depends(get_supabase)) -> IncidentStore:
 
 
 viewer = require_role(Role.VIEWER)
-responder = require_role(Role.RESPONDER)
+responder = require_responder()  # administrators only look
 
 AnalysisStatus = Literal["none", "queued", "running", "completed", "failed"]
 
@@ -123,6 +125,8 @@ class IncidentResponse(BaseModel):
     """Shape of an incident record returned from Supabase."""
 
     id: str
+    #: Short running number, shown as INC-<n> (None until the migration is applied).
+    number: Optional[int] = None
     service_id: str
     alert: str
     metadata: dict
@@ -154,6 +158,8 @@ class IncidentResponse(BaseModel):
     triage_corrected_by: Optional[str] = None
     # Only with ?with_intake=true on the list
     intake: Optional[IntakeCountResponse] = None
+    #: On the list: who is being paged for it right now (names), if anyone.
+    paging: list[str] = []
 
 
 Category = Literal["infrastructure", "application", "database", "dependency", "security", "unknown"]
@@ -168,10 +174,10 @@ class TriageCorrectionRequest(BaseModel):
     note: Optional[str] = Field(default=None, max_length=2000)
 
 
-class AssignRequest(BaseModel):
-    """``user_id`` of a responder or admin, or null to unassign."""
+class HandOverRequest(BaseModel):
+    """``user_id`` of the active responder who takes the incident over."""
 
-    user_id: Optional[str] = Field(default=None, max_length=64)
+    user_id: str = Field(min_length=1, max_length=64)
 
 
 class StatusSummaryResponse(BaseModel):
@@ -180,6 +186,11 @@ class StatusSummaryResponse(BaseModel):
     resolved: int = 0
     closed: int = 0
     active: int = 0  # open + mitigating: still needs work
+    #: Waiting for a person to check the triage (the review queue).
+    needs_review: int = 0
+    #: Being paged right now, and how many of those are Critical.
+    paging: int = 0
+    paging_critical: int = 0
 
 
 class ReviewRequest(BaseModel):
@@ -246,6 +257,34 @@ def _incident(record: dict) -> IncidentResponse:
         "review_reasons": record.get("review_reasons") or [],
         "needs_review": bool(record.get("needs_review")),
     })
+
+
+def _paging_by_incident(store: IncidentStore) -> dict[str, list[str]]:
+    """Incidents being paged right now -> the user ids paged at the current step.
+    Empty when on-call isn't set up (its tables are missing)."""
+    try:
+        pages = OncallStore(store._sb).active_pages()
+    except Exception as exc:  # noqa: BLE001 - the dashboard works without on-call
+        if _missing_tables(exc):
+            return {}
+        raise
+    return {p["incident_id"]: list(p.get("paged_user_ids") or []) for p in pages}
+
+
+def _paged_names(store: IncidentStore, paging: dict[str, list[str]]) -> dict[str, list[str]]:
+    """The names of the people being paged for each incident."""
+    ids = {u for users in paging.values() for u in users}
+    if not ids:
+        return {}
+    rows = store._sb.table("user_roles").select("user_id,display_name").in_("user_id", list(ids)).execute().data or []
+    names = {r["user_id"]: r.get("display_name") for r in rows}
+    if not all(names.get(u) for u in ids):
+        try:
+            emails = _emails_by_id(store._sb)
+        except Exception:  # noqa: BLE001 - names are a nicety; never fail the list for them
+            emails = {}
+        names = {u: names.get(u) or emails.get(u) or "someone" for u in ids}
+    return {i: [names[u] for u in users if u in names] for i, users in paging.items()}
 
 
 def _is_uuid(value: str) -> bool:
@@ -340,6 +379,12 @@ def list_incidents(
         limit=limit,
     )
     out = [_incident(r) for r in rows]
+    paging = _paging_by_incident(store)
+    if paging:
+        names = _paged_names(store, {i.id: paging[i.id] for i in out if i.id in paging})
+        for inc in out:
+            if inc.id in names:
+                inc.paging = names[inc.id]
     if with_intake:
         counts = store.intake_counts([r["id"] for r in rows])
         for inc in out:
@@ -365,10 +410,15 @@ def incident_summary(
     """GET /incidents/summary — How many incidents are in each status."""
     counts = store.status_counts()
     mitigating = counts.get("mitigating", 0) + counts.get("acknowledged", 0)  # legacy rows
+    paging = _paging_by_incident(store)
+    critical = 0
+    if paging:
+        critical = sum(1 for i in store.get_many(list(paging)) if i.get("severity") == "Critical")
     return StatusSummaryResponse(
         open=counts.get("open", 0), mitigating=mitigating,
         resolved=counts.get("resolved", 0), closed=counts.get("closed", 0),
         active=counts.get("open", 0) + mitigating,
+        needs_review=store.review_count(), paging=len(paging), paging_critical=critical,
     )
 
 
@@ -485,14 +535,17 @@ def change_incident_status(
     """PATCH /incidents/{incident_id}/status — Lifecycle transition (FR-15).
 
     409 when the move is not allowed or the status changed concurrently.
-    Moving an unassigned incident to ``mitigating`` assigns it to the person
-    who did it: they are the one working on it (FR-16).
+    The first responder to change an unclaimed incident picks it up; after
+    that only they can change it (403 for anyone else) until they hand it over
+    (FR-16).
     """
     try:
         updated = change_status(store, incident_id, payload.status, user_id=user.user_id, email=user.email,
                                 actor=user.actor, note=payload.note)
     except IncidentNotFoundError:
         raise _not_found()
+    except NotOwnerError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
     except (InvalidTransitionError, ConcurrentUpdateError, DuplicateActiveIncidentError) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     if payload.status == IncidentStatus.MITIGATING:
@@ -501,32 +554,34 @@ def change_incident_status(
     return _incident(updated)
 
 
-@router.post("/{incident_id}/assign", response_model=IncidentResponse)
-def assign_incident(
+@router.post("/{incident_id}/hand-over", response_model=IncidentResponse)
+def hand_over_incident(
     incident_id: str,
-    payload: AssignRequest,
+    payload: HandOverRequest,
     store: IncidentStore = Depends(get_store),
     sb: Client = Depends(get_supabase),
     user: Principal = Depends(responder),
 ) -> IncidentResponse:
-    """POST /incidents/{incident_id}/assign — Set who is working on the
-    incident (FR-16), or ``{"user_id": null}`` to unassign. Only responders and
-    admins can be assigned. 409 if the incident is closed."""
-    email = None
-    if payload.user_id is not None:
-        person = next((p for p in assignable_people(sb) if p["user_id"] == payload.user_id), None)
-        if person is None:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="That person can't be assigned: they need the responder or admin role.",
-            )
-        email = person["email"]
+    """POST /incidents/{incident_id}/hand-over — The responder working on the
+    incident gives it to another active responder (FR-16). 403 for anyone but
+    its owner; 409 if nobody has picked it up or it is closed."""
+    person = next((p for p in assignable_people(sb) if p["user_id"] == payload.user_id), None)
+    if person is None:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            detail="Incidents can only be handed over to an active responder.")
     try:
-        return _incident(store.assign(incident_id, payload.user_id, email, user.actor))
+        updated = hand_over(store, incident_id, to_user_id=payload.user_id, to_email=person["email"],
+                            user_id=user.user_id, actor=user.actor)
     except IncidentNotFoundError:
         raise _not_found()
-    except (IncidentClosedError, ConcurrentUpdateError) as exc:
+    except NotOwnerError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+    except (NotPickedUpError, IncidentClosedError, ConcurrentUpdateError) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    refresh_slack_later(incident_id)  # the Slack messages show who has it
+    return _incident(updated)
 
 
 @router.get("/{incident_id}/analyses", response_model=list[AnalysisResponse])

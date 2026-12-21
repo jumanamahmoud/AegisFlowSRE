@@ -7,9 +7,14 @@ import type { ServiceDetail } from "@/lib/types";
 
 const TIER_TONES: Record<string, Tone> = { critical: "danger", standard: "info", low: "neutral" };
 
-export function TierBadge({ tier }: { tier: string | null | undefined }) {
+export function TierBadge({ tier, suffix = "" }: { tier: string | null | undefined; suffix?: string }) {
   if (!tier) return <span className="text-sm text-muted-foreground">Not set</span>;
-  return <Badge tone={TIER_TONES[tier.toLowerCase()] ?? "neutral"}>{humanize(tier)}</Badge>;
+  return (
+    <Badge tone={TIER_TONES[tier.toLowerCase()] ?? "neutral"}>
+      {humanize(tier)}
+      {suffix}
+    </Badge>
+  );
 }
 
 function Block({ label, children }: { label: string; children: React.ReactNode }) {

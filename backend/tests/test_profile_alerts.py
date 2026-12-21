@@ -325,13 +325,13 @@ class TestExplainGate:
         assert any("TimeoutError" in r for r in by_id["n"]["reasons"])
         assert ACTIONS["rerun"] in out["actions"] and ACTIONS["profile"] in out["actions"]
 
-    def test_category_regression(self):
+    def test_wrong_categories_below_the_floor(self):
         cand = [result("c", "payment-service", "database", 1, "application", 1, 0.1)]
-        base = [result("c", "payment-service", "database", 1, "database", 1, 0.1)]
-        out = explain_gate(calibration(cand, base, ["category accuracy drops from 5 to 4 of 5"], cat=(4, 5)),
-                           facts={"payment-service": {"tier": "critical"}})
-        assert out["alerts"][0]["kinds"] == ["category_regressed"]
-        assert "from database (right, with the reference wording) to application" in out["alerts"][0]["reasons"][0]
+        failure = "only 3 of 5 alerts were put in the right category; at least 4 (80%) are needed"
+        out = explain_gate(calibration(cand, [], [failure], cat=(3, 5)), facts={"payment-service": {"tier": "critical"}})
+        assert out["alerts"][0]["kinds"] == ["category_wrong"]
+        assert out["alerts"][0]["reasons"][0] == "Wrong category: filed as application instead of database."
+        assert out["alerts"][0]["baseline"] is None
 
     def test_passed_gate_has_nothing_to_explain(self):
         out = explain_gate(calibration([], [], []))

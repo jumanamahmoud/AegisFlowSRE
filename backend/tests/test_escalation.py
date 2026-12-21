@@ -74,7 +74,7 @@ def env():
     return e
 
 
-def test_pages_primary_then_secondary_then_admins_until_someone_picks_it_up(env):
+def test_pages_primary_then_secondary_then_all_responders_until_someone_picks_it_up(env):
     iid = env.incident()
     assert env.esc().tick()["started"] == 1
     paged = env.events(iid, "incident.paged")
@@ -92,12 +92,12 @@ def test_pages_primary_then_secondary_then_admins_until_someone_picks_it_up(env)
 
     env.clock.advance(0.1)  # 5 minutes: Secondary
     env.esc().tick()
-    env.clock.advance(10)  # 15 minutes: all administrators
+    env.clock.advance(10)  # 15 minutes: all responders (a step saved as "admins" before admins stopped being paged)
     env.esc().tick()
     assert [p["target"] for p in env.events(iid, "incident.paged")] == [
-        "Primary on-call", "Secondary on-call", "all administrators"]
+        "Primary on-call", "Secondary on-call", "all responders"]
     assert "(Asia/Kolkata)" in env.mail[1][2]
-    assert env.page(iid)["paged_user_ids"] == [ADA]
+    assert env.page(iid)["paged_user_ids"] == [ANA, BEN]  # never Ada: administrators aren't paged
 
     # Ana picks it up: paging stops.
     env.sb.table("incidents").update({"status": "mitigating", "acknowledged_at": _iso(env.clock.now),
@@ -117,8 +117,8 @@ def test_the_last_step_repeats_then_paging_stops(env):
         env.clock.advance(minutes)
         env.esc().tick()
     assert [(p["target"], p["round"]) for p in env.events(iid, "incident.paged")] == [
-        ("Primary on-call", 0), ("Secondary on-call", 0), ("all administrators", 0),
-        ("all administrators", 1), ("all administrators", 2)]
+        ("Primary on-call", 0), ("Secondary on-call", 0), ("all responders", 0),
+        ("all responders", 1), ("all responders", 2)]
     assert "(reminder 2)" in env.sb.tables["notifications"][-1]["title"]
     env.clock.advance(10)
     env.esc().tick()
@@ -161,7 +161,7 @@ def test_an_empty_step_is_skipped_but_the_next_one_waits_for_its_time(env):
     env.esc().tick()
     skipped = env.events(iid, "incident.page_skipped")
     assert skipped[0]["reason"] == "Nobody to page for Secondary on-call"
-    assert skipped[0]["next_target"] == "all administrators"
+    assert skipped[0]["next_target"] == "all responders"
     assert env.page(iid)["paged_user_ids"] == []
     assert [p["target"] for p in env.events(iid, "incident.paged")] == ["Primary on-call"]
 
@@ -170,13 +170,14 @@ def test_an_empty_step_is_skipped_but_the_next_one_waits_for_its_time(env):
     assert len(env.events(iid, "incident.paged")) == 1  # the administrators' time hasn't come
     env.clock.advance(0.1)  # 15 min, as the policy says
     env.esc().tick()
-    assert [p["target"] for p in env.events(iid, "incident.paged")] == ["Primary on-call", "all administrators"]
+    assert [p["target"] for p in env.events(iid, "incident.paged")] == ["Primary on-call", "all responders"]
 
 
 def test_when_nobody_at_all_can_be_paged_paging_ends_saying_so(env):
     for schedule in (env.primary, env.secondary):
         env.sb.table("oncall_schedules").update({"members": []}).eq("id", schedule["id"]).execute()
-    env.sb.table("user_roles").update({"disabled_at": _iso(T0)}).eq("user_id", ADA).execute()
+    for who in (ANA, BEN):
+        env.sb.table("user_roles").update({"disabled_at": _iso(T0)}).eq("user_id", who).execute()
     iid = env.incident()
     env.esc().tick()
     for minutes in (5, 10, 10, 10, 10):
@@ -186,6 +187,22 @@ def test_when_nobody_at_all_can_be_paged_paging_ends_saying_so(env):
     assert len(env.events(iid, "incident.page_skipped")) == 5
     assert env.page(iid)["status"] == "exhausted"
     assert env.page(iid)["stopped_reason"] == "Nobody could be paged"
+
+
+def test_administrators_are_never_paged(env):
+    """An administrator left on a rota, or named in a step, is skipped."""
+    env.sb.table("oncall_schedules").update({"members": [ADA]}).eq("id", env.primary["id"]).execute()
+    env.sb.table("escalation_policies").update({"steps": [
+        {"target": {"kind": "schedule", "schedule_id": env.primary["id"]}, "wait_minutes": 5},
+        {"target": {"kind": "user", "user_id": ADA}, "wait_minutes": 5},
+    ]}).eq("id", env.policy["id"]).execute()
+    iid = env.incident()
+    env.esc().tick()
+    env.clock.advance(5)
+    env.esc().tick()
+    assert env.events(iid, "incident.paged") == []
+    assert [s["target"] for s in env.events(iid, "incident.page_skipped")][:2] == ["Primary on-call", "Ada"]
+    assert env.mail == []
 
 
 def test_cover_and_switched_off_people(env):

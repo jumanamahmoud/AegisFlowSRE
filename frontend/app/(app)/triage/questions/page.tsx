@@ -8,17 +8,26 @@ import { buttonVariants } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { Alert } from "@/components/ui/field";
 import { hasRole, useAuth, useMe } from "@/lib/auth";
-import { formatDateTime } from "@/lib/format";
+import { formatDate } from "@/lib/format";
 import {
   calibrationRunning,
   calibrationText,
-  originText,
   versionLabel,
 } from "@/lib/questions";
 import type { QuestionSetList, TriagePolicy } from "@/lib/types";
 import { useQuery } from "@/lib/use-query";
+import { AdminOnly } from "@/components/admin-only";
 
 export default function QuestionSetsPage() {
+  // Triage setup is an administrator's job (and the backend refuses everyone else).
+  return (
+    <AdminOnly>
+      <QuestionSets />
+    </AdminOnly>
+  );
+}
+
+function QuestionSets() {
   const { api } = useAuth();
   const me = useMe();
   const admin = hasRole(me, "admin");
@@ -31,10 +40,10 @@ export default function QuestionSetsPage() {
     <div className="space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Triage questions</h1>
+          <h1 className="text-3xl font-bold tracking-tight">Triage questions</h1>
           <p className="max-w-2xl text-sm text-muted-foreground">
-            The wording used to rate every alert. A new version must pass calibration and be approved before it can be
-            activated.
+            The questions the quick triage uses to rate every alert. A new question set must pass calibration and be
+            approved before it can be activated.
           </p>
           {admin ? (
             <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
@@ -51,7 +60,7 @@ export default function QuestionSetsPage() {
             <RollbackButton activeVersion={data.active_version} onDone={() => void sets.refresh()} />
             <Link href="/triage/questions/new" className={buttonVariants()}>
               <Plus aria-hidden />
-              New version
+              New question set
             </Link>
           </div>
         ) : null}
@@ -89,13 +98,24 @@ export default function QuestionSetsPage() {
                         </Link>
                         <QuestionSetBadge status={v.status} active={v.active} />
                       </span>
-                      {v.rationale ? (
-                        <p className="mt-0.5 text-sm break-words text-muted-foreground">{v.rationale}</p>
-                      ) : null}
+                      {v.rationale ? <p className="mt-0.5 text-sm break-words">{v.rationale}</p> : null}
                       {v.created_at ? (
-                        <p className="text-xs text-muted-foreground">
-                          {formatDateTime(v.created_at)} · {v.created_by} · {originText(v)}
+                        <p className="text-xs text-muted-foreground">{formatDate(v.created_at)}</p>
+                      ) : null}
+                      {v.profile_id ? (
+                        <p className="text-xs">
+                          System profile:{" "}
+                          <Link
+                            href={`/triage/profiles/${v.profile_id}`}
+                            className="font-medium underline underline-offset-4"
+                          >
+                            {v.profile_name ?? "System profile"}
+                            {v.profile_label ? ` (${v.profile_label})` : ""}
+                          </Link>
                         </p>
+                      ) : null}
+                      {v.approved_by ? (
+                        <p className="text-xs text-muted-foreground/80 italic">Approved by {v.approved_by}</p>
                       ) : null}
                     </div>
                     <span className="text-sm text-muted-foreground">{calibrationText(v)}</span>

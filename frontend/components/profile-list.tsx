@@ -60,19 +60,22 @@ function provenance(p: ProfileRow, all: ProfileRow[]): string[] {
   return out;
 }
 
-/** Why this profile can't be deleted, or null when it can. */
-export function deleteBlocker(p: ProfileRow): string | null {
+/** Why this profile can't be deleted, or null when it can. Its question versions go with it,
+ * except the one triage uses now (`activeVersion`). */
+export function deleteBlocker(p: ProfileRow, activeVersion?: number | null): string | null {
   if (p.in_service_map) return "The service map was loaded from it";
-  const used = p.used_by_versions ?? [];
-  if (used.length)
-    return `Question ${used.length > 1 ? "versions" : "version"} ${used.join(", ")} came from it`;
+  if (activeVersion != null && (p.used_by_versions ?? []).includes(activeVersion))
+    return `Version ${activeVersion}, made from it, is the one triage uses: activate another version first`;
   return null;
 }
 
 export function ProfileList({
   profiles,
+  activeVersion,
   onChanged,
 }: {
+  /** The question version triage uses now: its profile can't be deleted. */
+  activeVersion?: number | null;
   profiles: ProfileRow[];
   onChanged: () => Promise<unknown> | void;
 }) {
@@ -105,7 +108,7 @@ export function ProfileList({
   function row(p: ProfileRow) {
     const name = profileName(p);
     const when = formatDateTime(p.uploaded_at);
-    const blocker = deleteBlocker(p);
+    const blocker = deleteBlocker(p, activeVersion);
     const off = busy === p.id;
     return (
       <li
@@ -205,7 +208,7 @@ export function ProfileList({
             disabled={off || !!blocker}
             title={
               blocker
-                ? `Can't delete: ${blocker.toLowerCase()}. ${p.in_service_map ? "" : "Archive it instead."}`
+                ? `Can't delete: ${blocker.charAt(0).toLowerCase()}${blocker.slice(1)}.`
                 : undefined
             }
             aria-label={`Delete ${name} from ${when}`}
@@ -320,28 +323,62 @@ function DeleteDialog({
   onCancel: () => void;
 }) {
   const name = profileName(profile);
+  const versions = profile.used_by_versions ?? [];
+  const [step, setStep] = useState<1 | 2>(1);
   const [typed, setTyped] = useState("");
   const ready = typed.trim().toLowerCase() === name.trim().toLowerCase();
+  if (step === 1) {
+    return (
+      <ConfirmDialog
+        open
+        destructive
+        title={`Delete the ${name} profile?`}
+        confirmLabel="Continue"
+        onConfirm={() => setStep(2)}
+        onCancel={onCancel}
+      >
+        <div className="space-y-2">
+          <p>
+            {profile.filename ? `${profile.filename}, ` : ""}uploaded {formatDateTime(profile.uploaded_at)} by{" "}
+            {profile.uploaded_by}.
+          </p>
+          <p>
+            {versions.length ? (
+              <>
+                Its question {versions.length === 1 ? "set" : "sets"}{" "}
+                <span className="font-medium text-foreground">({versionsText(versions)})</span>
+                , with{" "}
+                {versions.length === 1 ? "its" : "their"} calibration results, will be deleted too.
+              </>
+            ) : (
+              "No question sets were made from it."
+            )}{" "}
+            The service map doesn&apos;t change.
+          </p>
+        </div>
+      </ConfirmDialog>
+    );
+  }
   return (
     <ConfirmDialog
       open
       destructive
-      title={`Delete the ${name} profile for good?`}
-      confirmLabel="Delete profile"
+      title="This can't be undone"
+      confirmLabel={versions.length ? "Delete profile and question sets" : "Delete profile"}
       confirmDisabled={!ready}
       onConfirm={onConfirm}
       onCancel={onCancel}
     >
       <div className="space-y-3">
         <p>
-          {profile.filename ? `${profile.filename}, ` : ""}uploaded{" "}
-          {formatDateTime(profile.uploaded_at)} by {profile.uploaded_by}.{" "}
           <span className="font-medium text-foreground">
-            This can&apos;t be undone
-          </span>
-          : the file and its notes are removed from AegisFlow. The service map
-          and the question versions don&apos;t change. The deletion is recorded
-          on the audit trail.
+            The {name} profile
+            {versions.length
+              ? ` and its question set${versions.length === 1 ? "" : "s"} (${versionsText(versions)})`
+              : ""}{" "}
+            will be deleted for good.
+          </span>{" "}
+          There is no way to get {versions.length ? "them" : "it"} back. The deletion is recorded in History.
         </p>
         <Field label={`Type ${name} to confirm`} htmlFor="confirm-profile-name">
           <Input

@@ -62,15 +62,13 @@ describe("ApiClient", () => {
     );
   });
 
-  it("assigns and unassigns", async () => {
+  it("hands an incident over to another responder", async () => {
     const fetchMock = vi.fn(async () => jsonResponse({}));
-    await client(fetchMock).assign("inc-1", "u1");
-    await client(fetchMock).assign("inc-1", null);
+    await client(fetchMock).handOver("inc-1", "u1");
     const calls = fetchMock.mock.calls as unknown as [string, RequestInit][];
-    expect(calls[0][0]).toBe("http://api.test/incidents/inc-1/assign");
+    expect(calls[0][0]).toBe("http://api.test/incidents/inc-1/hand-over");
     expect(calls[0][1].method).toBe("POST");
     expect(JSON.parse(calls[0][1].body as string)).toEqual({ user_id: "u1" });
-    expect(JSON.parse(calls[1][1].body as string)).toEqual({ user_id: null });
   });
 
   it("reads the incident summary and the people list", async () => {

@@ -248,6 +248,20 @@ class TestAuthHttp:
             ("boss@example.com", "admin"), ("carol@example.com", "viewer"),
         ]
 
+    def test_people_list_says_how_each_person_gets_pages(self, monkeypatch):
+        _, admin_token = self.add_user("admin", "boss@example.com")
+        carol, _ = self.add_user("responder", "carol@example.com")
+        monkeypatch.setattr(admin_module, "active_slack", lambda: None)
+        monkeypatch.setattr(admin_module, "mail_configured", lambda: True)
+        monkeypatch.setattr(admin_module, "sms_configured", lambda: True)
+        self.db.table("user_roles").update({"phone": "+447700900123", "sms_pages": True}).eq("user_id", carol).execute()
+        listed = {u["email"]: u["channels"] for u in self.get("/admin/users", admin_token).json()}
+        assert listed == {"boss@example.com": ["email"], "carol@example.com": ["email", "sms"]}
+        monkeypatch.setattr(admin_module, "active_slack", lambda: object())
+        monkeypatch.setattr(admin_module, "mail_configured", lambda: False)
+        listed = {u["email"]: u["channels"] for u in self.get("/admin/users", admin_token).json()}
+        assert listed == {"boss@example.com": ["slack"], "carol@example.com": ["slack", "sms"]}
+
     @pytest.mark.parametrize("role", ["viewer", "responder"])
     def test_non_admin_cannot_list_users(self, role):
         _, token = self.add_user(role, "x@example.com")
@@ -470,6 +484,20 @@ class TestPeopleAdmin:
         assert self.call("POST", f"/admin/users/{uid}/invite", json={"redirect_to": WELCOME}).status_code == 409
         assert self.call("DELETE", f"/admin/users/{uid}").status_code == 409
 
+    @pytest.mark.parametrize("how", ["switch off", "make admin"])
+    def test_a_responder_who_stops_working_incidents_frees_theirs(self, how):
+        from database.incident_store import IncidentStore
+        carol_id, _ = self.add_user("responder", "carol@example.com")
+        store = IncidentStore(self.db)
+        inc = store.create_incident("payment-service", "Payments failing", actor="test")
+        store.assign(inc["id"], carol_id, "carol@example.com", "carol@example.com")
+        if how == "switch off":
+            assert self.call("POST", f"/admin/users/{carol_id}/disable").status_code == 200
+        else:
+            r = self.call("PUT", f"/admin/users/{carol_id}/role", json={"role": "admin", "password": RIGHT_PASSWORD})
+            assert r.status_code == 200, r.text
+        assert store.get_incident(inc["id"])["assigned_to"] is None  # free for another responder
+
     def test_switch_off_refuses_the_session_at_once_and_back_on(self):
         carol_id, carol = self.add_user("responder", "carol@example.com")
         assert self.get("/auth/me", carol).status_code == 200  # cached as allowed
@@ -665,3 +693,25 @@ class TestAccountAndAdminSafety:
         assert changes[0]["from"] == "viewer" and changes[0]["to"] == "admin"
         _, responder = self.add_user("responder", "r@example.com")
         assert self.call("GET", "/admin/admin-changes", responder).status_code == 403
+
+
+    def test_history_lists_setup_changes_in_plain_words(self):
+        """Admins see account and setup changes, not incident events, newest first."""
+        from database.incident_store import IncidentStore
+        from models.incident import AuditEventType as E
+        store = IncidentStore(self.db)
+        store.append_event(None, E.USER_ROLE_CHANGED, {"email": "ana@example.com", "from": "responder", "to": "admin",
+                                                       "admin_access": True}, actor="boss@example.com")
+        store.append_event(None, E.API_KEY_REVOKED, {"name": "Grafana"}, actor="boss@example.com")
+        store.append_event(None, E.TRIAGE_PROFILE_DELETED, {"system": "ShopFast", "deleted_versions": [2, 3]},
+                           actor="boss@example.com")
+        rows = self.call("GET", "/admin/history").json()
+        assert [r["summary"] for r in rows] == [
+            "Deleted the ShopFast profile, with question sets 2, 3",
+            "Revoked the API key Grafana",
+            "Changed ana@example.com from Responder to Administrator",
+        ]
+        assert rows[2]["area"] == "people" and rows[2]["admin_access"] is True
+        assert [r["area"] for r in self.call("GET", "/admin/history?area=keys").json()] == ["keys"]
+        _, responder = self.add_user("responder", "r2@example.com")
+        assert self.call("GET", "/admin/history", responder).status_code == 403

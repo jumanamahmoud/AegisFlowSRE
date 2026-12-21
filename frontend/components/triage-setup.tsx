@@ -308,7 +308,7 @@ export function TestAlertsPreview({ profileId }: { profileId: string }) {
             </summary>
             <div className="mt-2 overflow-x-auto">
               <table className="w-full min-w-2xl text-left text-xs">
-                <thead className="text-muted-foreground">
+                <thead className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
                   <tr className="border-b">
                     <th className="py-2 pr-3 font-medium">Alert</th>
                     <th className="py-2 pr-3 font-medium">Expected</th>

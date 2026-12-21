@@ -3,6 +3,8 @@
 
 import type {
   AdminChange,
+  HistoryArea,
+  HistoryEntry,
   AlertRecord,
   IntakeCounts,
   AlertOverride,
@@ -51,6 +53,7 @@ import type {
   Service,
   ServiceDetail,
   ServiceFactsInput,
+  ServiceLink,
   Severity,
   StatusSummary,
   UserAccount,
@@ -173,9 +176,9 @@ export class ApiClient {
     return this.request<Person[]>("/people");
   }
 
-  /** Set who is working on an incident; null unassigns it. */
-  assign(id: string, userId: string | null) {
-    return this.request<Incident>(`/incidents/${encodeURIComponent(id)}/assign`, {
+  /** The responder working on an incident gives it to another responder. */
+  handOver(id: string, userId: string) {
+    return this.request<Incident>(`/incidents/${encodeURIComponent(id)}/hand-over`, {
       method: "POST",
       body: JSON.stringify({ user_id: userId }),
     });
@@ -239,9 +242,9 @@ export class ApiClient {
 
   // --- maintenance windows (FR-4, FR-46) ---
 
-  /** Current and upcoming windows that haven't been cancelled. */
-  listMaintenanceWindows() {
-    return this.request<MaintenanceWindow[]>("/maintenance-windows");
+  /** Current and upcoming windows that haven't been cancelled, plus (with `pastDays`) recently ended ones. */
+  listMaintenanceWindows(pastDays = 0) {
+    return this.request<MaintenanceWindow[]>(`/maintenance-windows${pastDays ? `?past_days=${pastDays}` : ""}`);
   }
 
   createMaintenanceWindow(input: MaintenanceWindowInput) {
@@ -377,6 +380,10 @@ export class ApiClient {
     return this.request<AdminChange[]>("/admin/admin-changes");
   }
 
+  history(days = 30, area?: HistoryArea) {
+    return this.request<HistoryEntry[]>(`/admin/history?days=${days}${area ? `&area=${area}` : ""}`);
+  }
+
   /** The signed-in person has chosen their password from an invitation (FR-55). */
   acceptInvitation() {
     return this.request<void>("/auth/welcome", { method: "POST" });
@@ -441,6 +448,12 @@ export class ApiClient {
 
   getService(id: string) {
     return this.request<ServiceDetail>(`/services/${encodeURIComponent(id)}`);
+  }
+
+  /** A service's dependencies now, or as they were at `at` (ISO time with zone). */
+  serviceDependencies(id: string, at?: string) {
+    const query = at ? `?at=${encodeURIComponent(at)}` : "";
+    return this.request<ServiceLink[]>(`/services/${encodeURIComponent(id)}/dependencies${query}`);
   }
 
   updateService(id: string, facts: ServiceFactsInput) {
@@ -530,6 +543,11 @@ export class ApiClient {
     return this.request<QuestionSetList>("/triage/question-sets");
   }
 
+  /** The active triage version and escalation policy: all incident pages need (anyone may read it). */
+  activeQuestionSet() {
+    return this.request<Pick<QuestionSetList, "active_version" | "policy">>("/triage/question-sets/active");
+  }
+
   getQuestionSet(version: number) {
     return this.request<QuestionSetDetail>(`/triage/question-sets/${version}`);
   }
@@ -590,6 +608,7 @@ export class ApiClient {
       description: (input.description ?? "").trim(),
     };
     if (input.severity) body.severity = input.severity;
+    if (input.url?.trim()) body.url = input.url.trim();
     return this.request<IntakeResult>("/alerts", { method: "POST", body: JSON.stringify(body) });
   }
 }

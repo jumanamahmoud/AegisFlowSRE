@@ -291,6 +291,10 @@ class IncidentStore:
             return []
         return self._sb.table(INCIDENTS).select("*").in_("id", ids).execute().data
 
+    def review_count(self) -> int:
+        """How many incidents wait for a person to check their triage (the review queue)."""
+        return len(self._sb.table(INCIDENTS).select("id").eq("needs_review", True).execute().data or [])
+
     def status_counts(self) -> dict[str, int]:
         """How many incidents are in each status (for the dashboard header)."""
         counts = {s.value: 0 for s in IncidentStatus}
@@ -341,6 +345,14 @@ class IncidentStore:
             actor=actor,
         )
         return rows[0]
+
+    def is_active_responder(self, user_id: str | None) -> bool:
+        """Whether this person can work on incidents now: the responder role and
+        not switched off. An owner who no longer is leaves the incident free."""
+        if not user_id:
+            return False
+        rows = self._sb.table("user_roles").select("role, disabled_at").eq("user_id", user_id).execute().data
+        return bool(rows) and rows[0].get("role") == "responder" and not rows[0].get("disabled_at")
 
     def complete_review(self, incident_id: str, actor: str, note: str | None = None) -> dict:
         """Clear the needs-review flag (FR-14). Raises ``ReviewNotPendingError``

@@ -152,8 +152,9 @@ class TestDoneWhen:
         r = env.client.post("/triage/question-sets/1/calibrate")
         assert r.status_code == 202
         n = len(ALERT_SET["alerts"])
-        assert r.json() == {"version": 1, "status": "running", "baseline_version": 0, "samples": n,
-                            "jev_calls": 2 * n, "alert_counts": ALERT_SET["counts"],
+        # The first version of this profile: nothing earlier to compare with, one Jev call per alert.
+        assert r.json() == {"version": 1, "status": "running", "baseline_version": None, "samples": n,
+                            "jev_calls": n, "alert_counts": ALERT_SET["counts"],
                             "excluded": len(ALERT_SET["excluded"])}
         assert ALERT_SET["counts"]["standard"] == 3 and ALERT_SET["counts"]["profile"] == 2
         cal = env.client.get("/triage/question-sets/1").json()["calibration"]
@@ -216,17 +217,36 @@ class TestGate:
         r = env.client.post("/triage/question-sets/1/activate")
         assert r.status_code == 409 and "only approved or retired" in r.json()["detail"]
 
-    def test_must_recalibrate_if_the_active_version_changed(self, env):
+    def test_compared_only_with_an_earlier_approved_version_of_the_same_profile(self, env):
+        _activate_version(env)  # v1, from the profile, active
+        profile_id = QuestionSetStore(env.sb).get_set(1)["profile_id"]
+        env.draft(profile_id)  # v2
+        env.draft(profile_id)  # v3, made profile-less below
+        env.sb.table("triage_question_sets").update({"profile_id": None}).eq("version", 3).execute()
+        r = env.client.post("/triage/question-sets/2/calibrate")
+        n = r.json()["samples"]
+        assert r.json()["baseline_version"] == 1 and r.json()["jev_calls"] == 2 * n
+        cal = env.client.get("/triage/question-sets/2").json()["calibration_details"]
+        assert cal["baseline"]["version"] == 1 and cal["category_changes"] is not None
+        # v1 is another profile's, so a version without one has nothing to compare with.
+        r = env.client.post("/triage/question-sets/3/calibrate")
+        assert r.json()["baseline_version"] is None and r.json()["jev_calls"] == r.json()["samples"]
+        cal = env.client.get("/triage/question-sets/3").json()["calibration_details"]
+        assert cal["baseline"] is None and cal["category_changes"] is None and cal["gate_notes"] == []
+        # A draft of the same profile is never the reference: v4 compares with v1, not v2.
+        env.draft(profile_id)
+        assert env.client.post("/triage/question-sets/4/calibrate").json()["baseline_version"] == 1
+
+    def test_approving_doesnt_depend_on_the_active_version(self, env):
         _activate_version(env)  # v1 active
         profile = env.upload()
         env.draft(profile["id"])  # v2
         env.draft(profile["id"])  # v3
-        env.client.post("/triage/question-sets/2/calibrate")  # against v1
+        env.client.post("/triage/question-sets/2/calibrate")
         env.client.post("/triage/question-sets/3/calibrate")
         env.client.post("/triage/question-sets/3/approve")
         env.client.post("/triage/question-sets/3/activate")  # v3 active now
-        r = env.client.post("/triage/question-sets/2/approve")
-        assert r.status_code == 409 and "Run the calibration again" in r.json()["detail"]
+        assert env.client.post("/triage/question-sets/2/approve").json()["status"] == "approved"
 
     def test_failed_calibration_is_recorded(self, env):
         env.draft(env.upload()["id"])
@@ -271,14 +291,12 @@ class TestProfileMatchedCalibration:
         assert all(step["status"] == "completed" and step["at"] for step in cal["steps"].values())
         assert cal["steps"]["profile"]["detail"] == "ShopFast: 6 services"
         assert cal["alert_set"]["source"] == "profile" and cal["alert_set"]["profile_id"]
-        assert cal["progress"] == {"done": 2 * cal["samples"], "total": 2 * cal["samples"]}
+        assert cal["progress"] == {"done": cal["samples"], "total": cal["samples"]}  # nothing to compare with
         assert cal["diagnostics"] == {"passed": True, "failures": [], "alerts": [], "actions": []}
         assert cal["policy"]["escalation_threshold"] == 0.24
         assert any(facts and facts.get("tier") == "critical" for _, facts, _ in env.jev.calls)
-        # Both versions saw the same alerts with the same facts.
-        cand = [(s, f) for s, f, v in env.jev.calls if v == 1]
-        base = [(s, f) for s, f, v in env.jev.calls if v == 0]
-        assert cand == base and len(cand) == cal["samples"]
+        # Only this version ran: the first of its profile has nothing to compare with.
+        assert {v for _, _, v in env.jev.calls} == {1} and len(env.jev.calls) == cal["samples"]
 
     def test_failed_gate_explains_each_alert(self, env):
         env.jev.quality[1] = "bad"  # severity 0 for everything
@@ -292,7 +310,7 @@ class TestProfileMatchedCalibration:
         assert {a["id"] for a in missed} == set(cal["candidate"]["metrics"]["missed_serious"])
         first = missed[0]
         assert first["alert"] and first["service_id"] and first["expected"]["severity"] >= 2
-        assert first["candidate"]["run_ai"] is False and first["baseline"]["run_ai"] is True
+        assert first["candidate"]["run_ai"] is False and first["baseline"] is None  # no earlier version
         assert first["facts"] and first["reasons"] and first["actions"]
         assert diag["actions"]
 
@@ -450,9 +468,18 @@ class TestProfilesAndDrafts:
 
 
 class TestRoles:
-    def test_viewers_can_read_versions(self, env):
+    def test_only_admins_see_triage_setup(self, env):
         env.login(VIEWER)
+        assert env.client.get("/triage/question-sets").status_code == 403
+        assert env.client.get("/triage/question-sets/0").status_code == 403
+        # Incident pages still learn which version is active and the escalation policy.
+        active = env.client.get("/triage/question-sets/active")
+        assert active.status_code == 200
+        assert set(active.json()) == {"active_version", "policy"}
+        env.login(ADMIN)
         assert env.client.get("/triage/question-sets").status_code == 200
+        assert env.client.get("/triage/question-sets/active").json()["active_version"] == \
+            env.client.get("/triage/question-sets").json()["active_version"]
 
     @pytest.mark.parametrize("method,path", [
         ("post", "/triage/profiles"),
@@ -640,14 +667,12 @@ class TestCalibrationHistory:
     """A rerun or an edit no longer wipes out the run before it."""
 
     def test_a_failed_run_stays_visible_after_a_rerun_passes(self, env):
-        env.jev.quality = {0: "good", 1: "meh"}  # the draft misses one category the reference gets
+        env.jev.quality = {0: "good", 1: "bad"}  # the draft under-rates the serious alerts
         version = env.draft(env.upload()["id"])["version"]
         env.client.post(f"/triage/question-sets/{version}/calibrate")
         first = env.client.get(f"/triage/question-sets/{version}").json()
         assert first["calibration"]["gate"]["passed"] is False and first["calibration_history"] == []
-        changes = first["calibration_details"]["category_changes"]
-        assert changes["lost"] and changes["gained"] == [] and changes["within_noise"] is True
-        assert changes["candidate"] == changes["baseline"] - 1 and changes["margin"] == 2
+        missed = first["calibration_details"]["candidate"]["metrics"]["missed_serious"]
 
         env.jev.quality[1] = "good"  # the same wording, answered differently this time
         env.client.post(f"/triage/question-sets/{version}/calibrate")
@@ -655,9 +680,8 @@ class TestCalibrationHistory:
         assert body["calibration"]["gate"]["passed"] is True
         [earlier] = body["calibration_history"]
         assert earlier["ended_by"] == "rerun" and earlier["gate"]["passed"] is False
-        assert earlier["gate"]["failures"][0].startswith("category accuracy drops")
-        assert earlier["category_changes"]["lost"] == changes["lost"]
-        assert earlier["candidate"]["metrics"]["category_correct"] == changes["candidate"]
+        assert earlier["gate"]["failures"][0].startswith("serious alerts would skip the AI analysis")
+        assert earlier["candidate"]["metrics"]["missed_serious"] == missed
         assert earlier["diagnostics"]["alerts"] and "results" not in earlier and "alert_set" not in earlier
 
     def test_an_edit_keeps_the_run_it_replaces(self, env):
@@ -696,13 +720,26 @@ class TestArchivingAndDeletingProfiles:
         [ev] = [e for e in env.sb.tables["audit_events"] if e["event_type"] == "triage.profile_deleted"]
         assert ev["payload"]["system"] == "ShopFast" and ev["payload"]["sha256"] == profile["sha256"]
 
-    def test_a_profile_with_question_versions_can_only_be_archived(self, env):
+    def test_deleting_a_profile_deletes_its_question_versions_unless_one_is_live(self, env):
+        profile = env.upload()
+        live = env.draft(profile["id"])["version"]
+        other = env.draft(profile["id"])["version"]
+        env.sb.table("triage_question_sets").update({"status": "active"}).eq("version", live).execute()
+        r = env.client.delete(f"/triage/profiles/{profile['id']}")
+        assert r.status_code == 409
+        assert r.json()["detail"] == (f"Version {live}, made from this profile, is the one triage uses. "
+                                      "Activate another version first.")
+        env.sb.table("triage_question_sets").update({"status": "retired"}).eq("version", live).execute()
+        assert env.client.delete(f"/triage/profiles/{profile['id']}").status_code == 204
+        assert env.client.get(f"/triage/question-sets/{other}").status_code == 404
+        assert [r["version"] for r in env.sb.tables["triage_question_sets"]] == []
+        [ev] = [e for e in env.sb.tables["audit_events"] if e["event_type"] == "triage.profile_deleted"]
+        assert ev["payload"]["deleted_versions"] == [live, other]
+
+    def test_a_profile_can_be_archived_and_restored(self, env):
         profile = env.upload()
         version = env.draft(profile["id"])["version"]
         assert self.row(env, profile["id"])["used_by_versions"] == [version]
-        r = env.client.delete(f"/triage/profiles/{profile['id']}")
-        assert r.status_code == 409 and f"version {version} was made from this profile" in r.json()["detail"]
-        assert "Archive it instead" in r.json()["detail"]
 
         r = env.client.post(f"/triage/profiles/{profile['id']}/archive")
         assert r.status_code == 200 and r.json()["archived_by"] == ADMIN.actor

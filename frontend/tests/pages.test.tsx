@@ -181,12 +181,16 @@ beforeEach(() => {
     correctTriage: vi.fn(),
     completeReview: vi.fn(),
     requestAiAnalysis: vi.fn(async () => ({ incident_id: "inc-1", analysis_status: "queued" })),
-    assign: vi.fn(),
+    handOver: vi.fn(),
     listPeople: vi.fn(async () => [
       { user_id: "u1", email: "sam@example.com", role: "responder" },
-      { user_id: "u3", email: "ana@example.com", role: "admin" },
+      { user_id: "u3", email: "ana@example.com", role: "responder" },
     ]),
-    summary: vi.fn(async () => ({ open: 1, mitigating: 0, resolved: 0, closed: 0, active: 1 })),
+    summary: vi.fn(async () => ({ open: 1, mitigating: 0, resolved: 0, closed: 0, active: 1, needs_review: 0, paging: 0, paging_critical: 0 })),
+    activeQuestionSet: vi.fn(async () => ({
+      active_version: 4,
+      policy: { severity_threshold: 2, escalation_threshold: 0.24, min_category_confidence: 0.6, min_severity_confidence: 0.6 },
+    })),
   };
 });
 
@@ -223,17 +227,19 @@ describe("Triage details", () => {
       analysis({ incident_category: "security", severity: "Moderate", severity_confidence: 0.54 }),
     ]);
     render(<IncidentPage />);
-    expect(await screen.findByText("set by a person · triage said Moderate")).toBeInTheDocument();
-    expect(screen.getByText("Triage's severity confidence")).toBeInTheDocument();
-    expect(screen.getByText("Category confidence")).toBeInTheDocument(); // the category wasn't changed
-    expect(screen.getByText("Done by sam@example.com (asked for: Low severity confidence)")).toBeInTheDocument();
+    expect(await screen.findByText("triage said Moderate")).toBeInTheDocument();
+    expect(screen.queryByText(/triage said security/)).toBeNull(); // the category wasn't changed
+    // The confidence is triage's own, the lower of the two; both are on hover.
+    const badge = screen.getByText("54% confidence");
+    expect(badge.closest("[title]")).toHaveAttribute("title", "Category 87% · severity 54%");
+    expect(screen.getByText(/Checked by sam@example.com on 8 Dec 2026/)).toBeInTheDocument();
   });
 
   it("copes with older analyses and services that aren't in the map", async () => {
     auth.api.getAnalyses.mockResolvedValue([analysis({ question_set_version: null })]);
     auth.api.getService.mockRejectedValue(new ApiError(404, "Service not found: checkout-service"));
     render(<IncidentPage />);
-    expect(await screen.findByText("Not recorded")).toBeInTheDocument();
+    expect(await screen.findByText(/questions not recorded/)).toBeInTheDocument();
     expect(await screen.findByText(/isn't in the service map/)).toBeInTheDocument();
   });
 });
@@ -285,115 +291,61 @@ describe("Login page", () => {
 
 // --- incident list -------------------------------------------------------------
 
-/** [label, selectable] for each option of a select. */
-function optionStates(select: HTMLElement): [string, boolean][] {
-  return within(select)
-    .getAllByRole("option")
-    .map((o) => [o.textContent ?? "", !(o as HTMLOptionElement).disabled]);
-}
-
 describe("Incident list", () => {
-  it("lists incidents with readable names and no analysis column", async () => {
+  it("lists incidents with their number, source, service, severity and status", async () => {
+    auth.api.listIncidents.mockResolvedValue([incident({ number: 418, severity: "Critical", incident_category: "application" })]);
     render(<AlertsPage />);
     const link = await screen.findByRole("link", { name: "Checkout errors" });
     expect(link).toHaveAttribute("href", "/incidents/inc-1");
     const table = within(screen.getByRole("table"));
+    expect(table.getByText("INC-418")).toBeInTheDocument();
+    expect(table.getByText("Alert · Alertmanager")).toBeInTheDocument();
     expect(table.getAllByText("checkout-service").length).toBeGreaterThan(0);
-    expect(table.getByRole("combobox", { name: "Change status" })).toHaveValue("open");
+    expect(table.getByText("Application")).toBeInTheDocument();
+    expect(table.getByText("Critical")).toBeInTheDocument();
+    expect(table.getByText("Open")).toBeInTheDocument();
+    expect(table.getByRole("columnheader", { name: "Incident & source" })).toBeInTheDocument();
     expect(table.queryByRole("columnheader", { name: "Analysis" })).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Needs review only")).not.toBeInTheDocument();
   });
 
-  it("filters by status", async () => {
-    render(<AlertsPage />);
-    await screen.findByText("Checkout errors");
-    await userEvent.selectOptions(screen.getByLabelText("Filter by status"), "resolved");
-    await waitFor(() => expect(auth.api.listIncidents).toHaveBeenLastCalledWith({ status: "resolved", with_intake: true, limit: 200 }));
-  });
-
-  it("changes an incident's status from the list without opening it", async () => {
+  it("picks up an open incident from the list without opening it", async () => {
     auth.api.changeStatus.mockResolvedValue(incident({ status: "mitigating" }));
     render(<AlertsPage />);
     await screen.findByText("Checkout errors");
-    const select = screen.getByRole("combobox", { name: "Change status" });
-    // Every status is listed, but an open incident can only move on to mitigating.
-    expect(optionStates(select)).toEqual([
-      ["Open", true],
-      ["Mitigating", true],
-      ["Review", false],
-      ["Closed", false],
-    ]);
-    await userEvent.selectOptions(select, "mitigating");
+    const before = auth.api.listIncidents.mock.calls.length;
+    await userEvent.click(screen.getByRole("button", { name: "Pick up" }));
     await waitFor(() => expect(auth.api.changeStatus).toHaveBeenCalledWith("inc-1", "mitigating"));
     expect(nav.push).not.toHaveBeenCalled();
-    await waitFor(() => expect(auth.api.listIncidents).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(auth.api.listIncidents.mock.calls.length).toBeGreaterThan(before));
   });
 
-  it("shows why a status change was refused", async () => {
+  it("shows why a pick-up was refused", async () => {
     auth.api.changeStatus.mockRejectedValue(new ApiError(409, "Cannot move incident from 'open' to 'mitigating'."));
     render(<AlertsPage />);
     await screen.findByText("Checkout errors");
-    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Change status" }), "mitigating");
-    expect(await screen.findByRole("alert")).toHaveTextContent("Cannot move incident");
+    await userEvent.click(screen.getByRole("button", { name: "Pick up" }));
+    expect(await screen.findByText(/Cannot move incident/)).toBeInTheDocument();
   });
 
-  it("asks for confirmation in the page before closing an incident", async () => {
-    auth.api.listIncidents.mockResolvedValue([incident({ status: "resolved" })]);
-    auth.api.changeStatus.mockResolvedValue(incident({ status: "closed" }));
+  it.each([
+    [{ status: "mitigating" as const }, "Inspect", "/incidents/inc-1"],
+    [{ status: "mitigating" as const, needs_review: true }, "Confirm triage", "/incidents/inc-1#triage"],
+    [{ status: "closed" as const }, "View", "/incidents/inc-1"],
+  ])("offers the next step for %o", async (overrides, label, href) => {
+    auth.api.listIncidents.mockResolvedValue([incident(overrides)]);
     render(<AlertsPage />);
     await screen.findByText("Checkout errors");
-    const select = screen.getByRole("combobox", { name: "Change status" });
-    expect(optionStates(select)).toEqual([
-      ["Open", true],
-      ["Mitigating", false],
-      ["Review", true],
-      ["Closed", true],
-    ]);
-
-    // Cancelling leaves the incident as it was.
-    await userEvent.selectOptions(select, "closed");
-    const dialog = await screen.findByRole("alertdialog", { name: "Close this incident?" });
-    expect(dialog).toHaveTextContent("can't be reopened");
-    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
-    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
-    expect(auth.api.changeStatus).not.toHaveBeenCalled();
-
-    // Confirming closes it, without opening the incident.
-    await userEvent.selectOptions(select, "closed");
-    await userEvent.click(await screen.findByRole("button", { name: "Yes, close it" }));
-    await waitFor(() => expect(auth.api.changeStatus).toHaveBeenCalledWith("inc-1", "closed"));
-    expect(nav.push).not.toHaveBeenCalled();
-  });
-
-  it("closes the confirmation with Escape", async () => {
-    auth.api.listIncidents.mockResolvedValue([incident({ status: "resolved" })]);
-    render(<AlertsPage />);
-    await screen.findByText("Checkout errors");
-    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Change status" }), "closed");
-    await screen.findByRole("alertdialog");
-    await userEvent.keyboard("{Escape}");
-    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
-    expect(auth.api.changeStatus).not.toHaveBeenCalled();
-  });
-
-  it("lets a mitigating incident move on only to review", async () => {
-    auth.api.listIncidents.mockResolvedValue([incident({ status: "mitigating" })]);
-    render(<AlertsPage />);
-    await screen.findByText("Checkout errors");
-    const select = screen.getByRole("combobox", { name: "Change status" });
-    expect(optionStates(select)).toEqual([
-      ["Open", false],
-      ["Mitigating", true],
-      ["Review", true],
-      ["Closed", false],
-    ]);
+    expect(screen.queryByRole("button", { name: "Pick up" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: label }));
+    expect(nav.push).toHaveBeenCalledWith(href);
   });
 
   it("does not offer the old acknowledged status as a filter", () => {
     render(<AlertsPage />);
     const filter = screen.getByLabelText("Filter by status");
     expect(within(filter).getAllByRole("option").map((o) => o.textContent)).toEqual([
-      "All",
+      "All statuses",
       "Open",
       "Mitigating",
       "Review",
@@ -417,9 +369,23 @@ describe("Incident list", () => {
     expect(screen.getByText("No items match these filters.")).toBeInTheDocument();
   });
 
-  it("filters by service, severity and opened date and time", async () => {
+  it("searches by INC number", async () => {
+    auth.api.listIncidents.mockResolvedValue([
+      incident({ id: "a", number: 418, alert: "[alertmanager] InventoryDiskFull" }),
+      incident({ id: "b", number: 7, alert: "[cloudwatch] orders-queue-backlog" }),
+    ]);
+    render(<AlertsPage />);
+    await screen.findByText("Inventory disk full");
+    await userEvent.type(screen.getByLabelText("Search by name"), "inc-418");
+    expect(screen.queryByText("Orders queue backlog")).not.toBeInTheDocument();
+    expect(screen.getByText("Inventory disk full")).toBeInTheDocument();
+  });
+
+  it("filters by severity, and by service and opened time behind More filters", async () => {
     render(<AlertsPage />);
     await screen.findByText("Checkout errors");
+    expect(screen.queryByLabelText("Filter by service")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: /More filters/ }));
     await screen.findByRole("option", { name: "checkout-service" });
     await userEvent.selectOptions(screen.getByLabelText("Filter by service"), "checkout-service");
     await userEvent.selectOptions(screen.getByLabelText("Filter by severity"), "High");
@@ -439,44 +405,74 @@ describe("Incident list", () => {
     await waitFor(() => expect(auth.api.listIncidents).toHaveBeenLastCalledWith({ with_intake: true, limit: 200 }));
   });
 
-  it("shows opened and closed times in 24-hour format", async () => {
+  it("shows opened and closed times in your time zone, with the full date on hover", async () => {
     auth.api.listIncidents.mockResolvedValue([
       incident({ status: "closed", created_at: "2026-11-25T16:18:00", closed_at: "2026-11-26T07:05:00" }),
     ]);
     render(<AlertsPage />);
     await screen.findByText("Checkout errors");
     const table = within(screen.getByRole("table"));
-    expect(table.getByRole("columnheader", { name: "Opened · Closed" })).toBeInTheDocument();
-    expect(table.getAllByText(/25 Nov 2026, 16:18/).length).toBeGreaterThan(0);
-    expect(table.getByText("Closed 26 Nov 2026, 07:05")).toBeInTheDocument();
+    expect(table.getByRole("columnheader", { name: /^Opened/ })).toBeInTheDocument();
+    expect(table.getByTitle(/25 Nov 2026, 16:18/)).toHaveTextContent(/25 Nov.*16:18/);
+    expect(table.getByText(/closed 26 Nov.*07:05/)).toBeInTheDocument();
   });
 
-  it("shows and changes who is working on an incident", async () => {
-    auth.api.listIncidents.mockResolvedValue([incident({ assigned_to: "u3", assigned_to_email: "ana@example.com" })]);
-    auth.api.assign.mockResolvedValue(incident({ assigned_to: "u1", assigned_to_email: "sam@example.com" }));
-    render(<AlertsPage />);
-    const select = await screen.findByRole("combobox", { name: "Assigned to" });
-    await waitFor(() => expect(select).toHaveValue("u3"));
-    expect(within(select).getAllByRole("option").map((o) => o.textContent)).toEqual([
-      "Unassigned",
-      "sam (me)",
-      "ana",
+  it("says who is working on it, or who is being paged", async () => {
+    auth.api.listIncidents.mockResolvedValue([
+      incident({ assigned_to: "u3", assigned_to_email: "ana@example.com" }),
+      incident({ id: "inc-2", alert: "[alertmanager] DiskFull", paging: ["Maya"] }),
     ]);
-    await userEvent.selectOptions(select, "u1");
-    await waitFor(() => expect(auth.api.assign).toHaveBeenCalledWith("inc-1", "u1"));
-    expect(nav.push).not.toHaveBeenCalled();
-    await userEvent.selectOptions(select, "");
-    await waitFor(() => expect(auth.api.assign).toHaveBeenLastCalledWith("inc-1", null));
+    render(<AlertsPage />);
+    expect(await screen.findByText("ana")).toHaveAttribute("title", "ana@example.com");
+    expect(screen.getByText("Unassigned (Paging Maya)")).toBeInTheDocument();
   });
 
-  it("shows viewers the assignee's name only", async () => {
+  it("has summary cards that filter the list", async () => {
+    auth.api.summary.mockResolvedValue({ open: 3, mitigating: 4, resolved: 2, closed: 9, active: 7, needs_review: 2, paging: 1, paging_critical: 1 });
+    render(<AlertsPage />);
+    const cards = within(await screen.findByLabelText("Summary"));
+    expect(await cards.findByText("1 Critical paging now")).toBeInTheDocument();
+    expect(cards.getByRole("button", { name: /Needs triage review\s*2/ })).toBeInTheDocument();
+    await userEvent.click(cards.getByRole("button", { name: /^Mitigating/ }));
+    expect(nav.replace).toHaveBeenCalledWith(expect.stringMatching(/\?status=mitigating$/));
+    await userEvent.click(cards.getByRole("button", { name: /Needs triage review/ }));
+    expect(nav.replace).toHaveBeenLastCalledWith(expect.stringMatching(/\?review=1$/));
+  });
+
+  it("names the active triage version", async () => {
+    render(<AlertsPage />);
+    expect(await screen.findByText(/Triage v4 active/)).toBeInTheDocument();
+  });
+
+  it("shows who is working on each incident, by name only", async () => {
     auth.state = { status: "signed_in", me: viewer };
     auth.api.listIncidents.mockResolvedValue([incident({ assigned_to: "u3", assigned_to_email: "ana@example.com" })]);
     render(<AlertsPage />);
     await screen.findByText("Checkout errors");
     expect(screen.queryByRole("combobox", { name: "Assigned to" })).not.toBeInTheDocument();
     expect(screen.getByText("ana")).toHaveAttribute("title", "ana@example.com");
-    expect(auth.api.listPeople).not.toHaveBeenCalled();
+  });
+
+  it("offers Pick up only on incidents nobody else has", async () => {
+    auth.api.listIncidents.mockResolvedValue([
+      incident({ id: "free", alert: "Free one" }),
+      incident({ id: "anas", alert: "Ana's one", assigned_to: "u3", assigned_to_email: "ana@example.com" }),
+    ]);
+    render(<AlertsPage />);
+    await screen.findByText("Free one");
+    await waitFor(() => expect(auth.api.listPeople).toHaveBeenCalled());
+    const rows = screen.getAllByRole("row");
+    const free = rows.find((r) => r.textContent?.includes("Free one"))!;
+    const anas = rows.find((r) => r.textContent?.includes("Ana's one"))!;
+    expect(within(free).getByRole("button", { name: "Pick up" })).toBeInTheDocument();
+    await waitFor(() => expect(within(anas).queryByRole("button", { name: "Pick up" })).toBeNull());
+  });
+
+  it("administrators only look: no Pick up", async () => {
+    auth.state = { status: "signed_in", me: { user_id: "u9", email: "boss@example.com", role: "admin" } };
+    render(<AlertsPage />);
+    await screen.findByText("Checkout errors");
+    expect(screen.queryByRole("button", { name: "Pick up" })).toBeNull();
   });
 
   it("shows viewers the status without a dropdown", async () => {
@@ -515,7 +511,7 @@ describe("Incident detail", () => {
     expect(await screen.findByRole("heading", { name: "Checkout errors" })).toBeInTheDocument();
     expect(await screen.findByText("The payment API is failing.")).toBeInTheDocument();
     expect(screen.getByText("1) Likely root cause").tagName).toBe("STRONG");
-    expect(screen.getByText("87%")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Quick triage" })).toHaveTextContent("Chance it escalates58% (≥24%)");
     const picture = screen.getByRole("group", { name: "Services around this incident" });
     const deps = within(within(picture).getByRole("region", { name: "It depends on" }));
     expect(deps.getByText("Payment Service")).toBeInTheDocument();
@@ -525,23 +521,119 @@ describe("Incident detail", () => {
     expect(await screen.findByText("Incident opened")).toBeInTheDocument();
   });
 
-  it("shows who is working on it and when things happened", async () => {
+  it("has the mockup's header: number, badges, assignee and the next step", async () => {
     auth.api.getIncident.mockResolvedValue(
-      incident({
-        status: "mitigating",
-        created_at: "2026-11-25T16:18:00",
-        acknowledged_at: "2026-11-25T16:20:00",
-        assigned_to: "u1",
-        assigned_to_email: "sam@example.com",
-        assigned_at: "2026-11-25T16:20:00",
-      }),
+      incident({ number: 418, status: "mitigating", assigned_to: "u1", assigned_to_email: "sam@example.com" }),
     );
     render(<IncidentPage />);
-    const select = await screen.findByRole("combobox", { name: "Assigned to" });
-    await waitFor(() => expect(select).toHaveValue("u1"));
-    expect(screen.getByText("Picked up")).toBeInTheDocument();
-    expect(screen.getByText("Not yet")).toBeInTheDocument();
-    expect(screen.getAllByText("25 Nov 2026, 16:20").length).toBe(2);
+    const header = within((await screen.findByRole("heading", { name: "Checkout errors" })).closest("header")!);
+    expect(header.getByText("INC-418")).toBeInTheDocument();
+    expect(header.getByText("Mitigating")).toBeInTheDocument();
+    expect(header.getByRole("link", { name: /Back to Alerts & tickets/ })).toHaveAttribute("href", "/alerts");
+    await waitFor(() => expect(header.getByLabelText("Working on it")).toHaveTextContent("sam (you)"));
+    expect(header.queryByRole("combobox", { name: "Assigned to" })).toBeNull(); // no picker
+    expect(header.getByRole("button", { name: /Hand over/ })).toBeInTheDocument();
+    expect(header.getByRole("button", { name: "Move to Review" })).toBeInTheDocument();
+    expect(screen.queryByText("Who and when")).toBeNull();
+  });
+
+  it.each([
+    ["open", "Pick up incident", "mitigating"],
+    ["mitigating", "Move to Review", "resolved"],
+  ] as const)("moves a %s incident on with one button", async (status, label, target) => {
+    auth.api.getIncident.mockResolvedValue(incident({ status }));
+    auth.api.changeStatus.mockResolvedValue(incident({ status: target }));
+    render(<IncidentPage />);
+    await userEvent.click(await screen.findByRole("button", { name: label }));
+    await waitFor(() => expect(auth.api.changeStatus).toHaveBeenCalledWith("inc-1", target));
+  });
+
+  it("asks before closing, and offers reopening from Review in the menu", async () => {
+    auth.api.getIncident.mockResolvedValue(incident({ status: "resolved" }));
+    auth.api.changeStatus.mockResolvedValue(incident({ status: "open" }));
+    render(<IncidentPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Close incident" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Close this incident?" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(auth.api.changeStatus).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Other status changes" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Reopen (back to Open)" }));
+    await waitFor(() => expect(auth.api.changeStatus).toHaveBeenCalledWith("inc-1", "open"));
+  });
+
+  it.each([
+    ["viewers", { user_id: "u2", email: "vic@example.com", role: "viewer" }],
+    ["administrators", { user_id: "u9", email: "boss@example.com", role: "admin" }],
+  ] as const)("gives %s no status or hand-over controls", async (_, who) => {
+    auth.state = { status: "signed_in", me: who };
+    render(<IncidentPage />);
+    await screen.findByRole("heading", { name: "Checkout errors" });
+    expect(screen.getByLabelText("Working on it")).toHaveTextContent("Not picked up yet");
+    expect(screen.queryByRole("button", { name: "Pick up incident" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Hand over/ })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Assigned to" })).toBeNull();
+  });
+
+  it("only the responder working on it can change it", async () => {
+    auth.api.getIncident.mockResolvedValue(
+      incident({ status: "mitigating", assigned_to: "u3", assigned_to_email: "ana@example.com" }),
+    );
+    render(<IncidentPage />);
+    expect(await screen.findByText("Only ana can change its status.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Move to Review" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Hand over/ })).toBeNull();
+  });
+
+  it("hands it over to another responder after confirming", async () => {
+    const mine = incident({ status: "mitigating", assigned_to: "u1", assigned_to_email: "sam@example.com" });
+    auth.api.getIncident.mockResolvedValue(mine);
+    auth.api.handOver.mockResolvedValue({ ...mine, assigned_to: "u3", assigned_to_email: "ana@example.com" });
+    render(<IncidentPage />);
+    await userEvent.click(await screen.findByRole("button", { name: /Hand over/ }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "ana" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Hand this incident over to ana?" });
+    expect(auth.api.handOver).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Hand over" }));
+    await waitFor(() => expect(auth.api.handOver).toHaveBeenCalledWith("inc-1", "u3"));
+  });
+
+  it("shows triage as tiles, with the escalation threshold and service tier", async () => {
+    render(<IncidentPage />);
+    const card = within(await screen.findByRole("region", { name: "Quick triage" }));
+    expect(card.getByRole("heading", { name: "Quick triage" })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("region", { name: "Quick triage" })).toHaveTextContent("(≥24%)"));
+    // Severity and tier are coloured badges.
+    expect(screen.getByRole("region", { name: "Quick triage" })).toHaveTextContent("Service tierCritical");
+    expect(card.getByText("87% confidence")).toBeInTheDocument();
+  });
+
+  it("lists the alerts behind the incident, each opening to its full text", async () => {
+    render(<IncidentPage />);
+    const card = (await screen.findByRole("heading", { name: /behind this incident \(\d+\)/ })).closest("section")!;
+    expect(within(card).getByRole("list", { name: "What came in" })).toBeInTheDocument();
+  });
+
+  it("shows an API-made incident's own text when nothing came in", async () => {
+    auth.api.listIncidentIntake.mockResolvedValue([]);
+    render(<IncidentPage />);
+    expect(await screen.findByText("Made directly through the API. What it said:")).toBeInTheDocument();
+  });
+
+  it("shows the timeline newest first", async () => {
+    auth.api.getTimeline.mockResolvedValue([
+      { id: 1, incident_id: "inc-1", event_type: "incident.created", actor: "system", payload: {}, occurred_at: "2026-11-25T16:18:00", recorded_at: "2026-11-25T16:18:00" },
+      { id: 2, incident_id: "inc-1", event_type: "incident.status_changed", actor: "sam", payload: {}, occurred_at: "2026-11-25T16:20:00", recorded_at: "2026-11-25T16:20:00" },
+    ]);
+    render(<IncidentPage />);
+    // Closed at first, with a one-line summary; opening it shows the events.
+    const summary = await screen.findByText(/2 events · latest:/);
+    const details = summary.closest("details")!;
+    expect(details.open).toBe(false);
+    await userEvent.click(summary);
+    expect(details.open).toBe(true);
+    const items = within(screen.getByRole("list", { name: "Timeline events" })).getAllByRole("listitem");
+    expect(items[0]).toHaveTextContent("by sam");
+    expect(items[1]).toHaveTextContent("by system");
   });
 
   it("shows progress while the analysis runs", async () => {
@@ -558,8 +650,7 @@ describe("Incident detail", () => {
     );
     render(<IncidentPage />);
     expect(await screen.findByText("This incident needs a person to check it")).toBeInTheDocument();
-    expect(screen.getByText("The type of problem couldn't be identified")).toBeInTheDocument();
-    expect(screen.getByText("Unsure how serious this is")).toBeInTheDocument();
+    expect(screen.getByText(/The type of problem couldn't be identified; Unsure how serious this is/)).toBeInTheDocument();
   });
 
   it("says why an unsure low-risk incident has no AI analysis", async () => {
@@ -603,7 +694,7 @@ describe("Incident detail", () => {
     render(<IncidentPage />);
     await screen.findByRole("heading", { name: "Checkout errors" });
     const timelineCalls = auth.api.getTimeline.mock.calls.length;
-    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Change status" }), "mitigating");
+    await userEvent.click(screen.getByRole("button", { name: "Pick up incident" }));
     await waitFor(() => expect(auth.api.changeStatus).toHaveBeenCalledWith("inc-1", "mitigating"));
     await waitFor(() => expect(auth.api.getTimeline.mock.calls.length).toBeGreaterThan(timelineCalls));
   });
@@ -627,8 +718,9 @@ describe("Incident detail", () => {
     );
     auth.api.correctTriage.mockResolvedValue(incident({ incident_category: "dependency", severity: "High" }));
     render(<IncidentPage />);
-    const notice = (await screen.findByText("This incident needs a person to check it")).closest("[role]") ?? document.body;
-    const form = within(notice as HTMLElement);
+    const form = within(await screen.findByRole("region", { name: "Quick triage" }));
+    expect(form.getByText("This incident needs a person to check it")).toBeInTheDocument();
+    await userEvent.click(form.getByRole("button", { name: "Correct category or severity" }));
     expect(form.getByRole("button", { name: "Confirm it's right" })).toBeEnabled();
     await userEvent.selectOptions(form.getByLabelText("Category"), "dependency");
     await userEvent.selectOptions(form.getByLabelText("Severity"), "High");
@@ -648,7 +740,7 @@ describe("Incident detail", () => {
     auth.api.getIncident.mockResolvedValue(incident({ needs_review: true, review_reasons: ["low_severity_confidence"] }));
     auth.api.completeReview.mockResolvedValue(incident());
     render(<IncidentPage />);
-    await userEvent.click(await screen.findByRole("button", { name: "Confirm it's right" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Confirm triage" }));
     await waitFor(() => expect(auth.api.completeReview).toHaveBeenCalledWith("inc-1", ""));
     expect(auth.api.correctTriage).not.toHaveBeenCalled();
   });
@@ -660,7 +752,7 @@ describe("Incident detail", () => {
     auth.api.correctTriage.mockRejectedValue(new ApiError(409, "A closed incident can't be changed"));
     render(<IncidentPage />);
     expect(await screen.findByText(/Set by sam@example.com on 8 Dec 2026, 09:30/)).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Correct the category or severity" }));
+    await userEvent.click(screen.getByRole("button", { name: "Correct category or severity" }));
     expect(screen.getByRole("button", { name: "Confirm it's right" })).toBeDisabled(); // nothing changed yet
     await userEvent.selectOptions(screen.getByLabelText("Severity"), "Moderate");
     await userEvent.click(screen.getByRole("button", { name: "Save correction" }));
@@ -673,7 +765,7 @@ describe("Incident detail", () => {
     auth.api.getAnalyses.mockResolvedValue([analysis({ llm_reasoning: null, analysis_source: "skipped" })]);
     render(<IncidentPage />);
     expect(await screen.findByText(/rated this incident low risk/)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Correct the category or severity" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Correct category or severity" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Run the AI analysis/ })).not.toBeInTheDocument();
   });
 
@@ -726,16 +818,14 @@ describe("Alerts & tickets", () => {
     render(<AlertsPage />);
     await screen.findByText("Checkout errors");
     const [alertRow, ticketRow, apiRow] = screen.getAllByRole("row").slice(1);
-    expect(within(alertRow).getByText("Alert · Alertmanager")).toBeInTheDocument();
+    expect(within(alertRow).getByText("Alert · 2 grouped")).toBeInTheDocument();
     expect(within(ticketRow).getByText("Ticket")).toBeInTheDocument();
     expect(within(apiRow).getByText("API")).toBeInTheDocument();
     expect(ticketRow).toHaveAttribute("data-kind", "ticket");
     expect(ticketRow.firstElementChild).toHaveClass("border-l-violet-400");
     expect(alertRow.firstElementChild).not.toHaveClass("border-l-violet-400");
-    // Status, assignee, opened and closed are on every row.
-    expect(within(alertRow).getByRole("combobox", { name: "Change status" })).toBeInTheDocument();
-    expect(within(ticketRow).getByRole("combobox", { name: "Assigned to" })).toBeInTheDocument();
-    expect(within(ticketRow).getByText("Not closed")).toBeInTheDocument();
+    // Every row has its next step.
+    expect(within(alertRow).getByRole("button", { name: "Pick up" })).toBeInTheDocument();
     // What came in is summed up; an incident made through the API has nothing to show.
     expect(within(alertRow).getByRole("button", { name: "Show 2 alerts · 1 ticket" })).toBeInTheDocument();
     expect(within(apiRow).queryByRole("button", { name: /Show/ })).toBeNull();
@@ -766,9 +856,9 @@ describe("Alerts & tickets", () => {
 
   it("has tabs with counts that switch the list", async () => {
     render(<AlertsPage />);
-    expect(await screen.findByRole("tab", { name: /All\s*3/ })).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByRole("tab", { name: /Alerts\s*2/ })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("tab", { name: /Tickets\s*1/ }));
+    expect(await screen.findByRole("tab", { name: /All\s*\(3\)/ })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: /Alerts\s*\(2\)/ })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("tab", { name: /Tickets\s*\(1\)/ }));
     expect(nav.replace).toHaveBeenCalledWith(expect.stringMatching(/\?type=ticket$/));
   });
 
@@ -799,56 +889,90 @@ describe("File a ticket", () => {
     expect(screen.getByText("You can't file tickets")).toBeInTheDocument();
   });
 
-  it("offers active services from the service map", async () => {
+  async function fillIn(summary = "Checkout is down") {
+    await screen.findByRole("option", { name: /checkout-service/ });
+    await userEvent.selectOptions(screen.getByLabelText("Affected service"), "checkout-service");
+    await userEvent.type(screen.getByLabelText("Summary"), summary);
+    await userEvent.type(screen.getByLabelText("Symptoms & context"), "Three customers report declined cards");
+  }
+
+  it("offers active services from the service map, with their tier", async () => {
+    auth.api.listServices.mockResolvedValue([
+      { id: "checkout-service", name: "Checkout Service", type: "service", tier: "Critical", retired_at: null },
+      { id: "old-service", name: "Old", type: "service", tier: null, retired_at: "2026-01-01T00:00:00Z" },
+    ]);
     render(<NewTicketPage />);
-    expect(await screen.findByRole("option", { name: "Checkout Service (checkout-service)" })).toBeInTheDocument();
-    expect(screen.queryByRole("option", { name: /Old/ })).not.toBeInTheDocument();
+    expect(await screen.findByRole("option", { name: "checkout-service (critical tier)" })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /old-service/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Cancel" })).toHaveAttribute("href", "/alerts?type=ticket");
   });
 
   it("checks the form before sending", async () => {
     render(<NewTicketPage />);
-    await userEvent.click(screen.getByRole("button", { name: "File ticket" }));
+    await userEvent.type(screen.getByLabelText("Dashboard or runbook link (optional)"), "grafana/d/x");
+    await userEvent.click(screen.getByRole("button", { name: "Submit ticket" }));
     expect(await screen.findByText("Choose the affected service.")).toBeInTheDocument();
     expect(screen.getByText("Describe the problem in a few words.")).toBeInTheDocument();
+    expect(screen.getByText("Describe what you saw in a few words.")).toBeInTheDocument();
+    expect(screen.getByText(/starting with http/)).toBeInTheDocument();
     expect(auth.api.submitAlert).not.toHaveBeenCalled();
   });
 
-  it("submits and opens the resulting incident", async () => {
-    auth.api.submitAlert.mockResolvedValue({ disposition: "created", incident_id: "inc-7", service_id: "checkout-service" });
+  it("submits, shows the incident it opened, and clears the form", async () => {
+    auth.api.submitAlert.mockResolvedValue({
+      disposition: "created", incident_id: "inc-7", service_id: "checkout-service", analysis_queued: true,
+    });
+    auth.api.getIncident.mockResolvedValue(incident({ id: "inc-7", number: 419 }));
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
     render(<NewTicketPage />);
-    await screen.findByRole("option", { name: /Checkout Service/ });
-    await userEvent.selectOptions(screen.getByLabelText("Affected service"), "checkout-service");
-    await userEvent.type(screen.getByLabelText("Summary"), "Checkout is down");
-    await userEvent.selectOptions(screen.getByLabelText("How serious is it?"), "high");
-    await userEvent.click(screen.getByRole("button", { name: "File ticket" }));
-    await waitFor(() => expect(nav.push).toHaveBeenCalledWith("/incidents/inc-7?from=ticket&d=created"));
+    await fillIn();
+    await userEvent.selectOptions(screen.getByLabelText("Reported severity (fixed rubric)"), "high");
+    await userEvent.type(screen.getByLabelText("Dashboard or runbook link (optional)"), "https://grafana.example.com/d/c");
+    await userEvent.click(screen.getByRole("button", { name: "Submit ticket" }));
+    const banner = await screen.findByRole("status");
+    await waitFor(() => expect(banner).toHaveTextContent("Ticket filed: INC-419 opened and queued for triage."));
+    expect(within(banner).getByRole("link", { name: "INC-419" })).toHaveAttribute("href", "/incidents/inc-7");
+    expect(within(banner).getByRole("link", { name: "View queue" })).toHaveAttribute("href", "/alerts");
+    // The banner sits above the form, so the page scrolls up to it.
+    expect(scrolled).toHaveBeenCalledWith({ behavior: "smooth", block: "start" });
+    expect(scrolled.mock.contexts.at(-1)).toContainElement(banner);
     expect(auth.api.submitAlert).toHaveBeenCalledWith({
       service_id: "checkout-service",
       title: "Checkout is down",
-      description: "",
+      description: "Three customers report declined cards",
       severity: "high",
+      url: "https://grafana.example.com/d/c",
     });
+    expect(nav.push).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Summary")).toHaveValue("");
   });
 
-  it("explains an alert that opened no incident", async () => {
+  it("explains a ticket that joined an open incident", async () => {
+    auth.api.submitAlert.mockResolvedValue({ disposition: "deduplicated", incident_id: "inc-1", service_id: "checkout-service" });
+    render(<NewTicketPage />);
+    await fillIn();
+    await userEvent.click(screen.getByRole("button", { name: "Submit ticket" }));
+    expect(await screen.findByText("Ticket recorded")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /^Open / })).toHaveAttribute("href", "/incidents/inc-1");
+  });
+
+  it("explains a ticket that opened no incident", async () => {
     auth.api.submitAlert.mockResolvedValue({ disposition: "suppressed", incident_id: null, service_id: "checkout-service" });
     render(<NewTicketPage />);
-    await screen.findByRole("option", { name: /Checkout Service/ });
-    await userEvent.selectOptions(screen.getByLabelText("Affected service"), "checkout-service");
-    await userEvent.type(screen.getByLabelText("Summary"), "Planned restart");
-    await userEvent.click(screen.getByRole("button", { name: "File ticket" }));
+    await fillIn("Planned restart");
+    await userEvent.click(screen.getByRole("button", { name: "Submit ticket" }));
     expect(await screen.findByText(/is in a maintenance window/)).toBeInTheDocument();
     expect(nav.push).not.toHaveBeenCalled();
   });
 
-  it("shows the backend's error", async () => {
+  it("shows the backend's error and keeps what was typed", async () => {
     auth.api.submitAlert.mockRejectedValue(new ApiError(503, "Alert could not be stored; please retry"));
     render(<NewTicketPage />);
-    await screen.findByRole("option", { name: /Checkout Service/ });
-    await userEvent.selectOptions(screen.getByLabelText("Affected service"), "checkout-service");
-    await userEvent.type(screen.getByLabelText("Summary"), "Checkout is down");
-    await userEvent.click(screen.getByRole("button", { name: "File ticket" }));
+    await fillIn();
+    await userEvent.click(screen.getByRole("button", { name: "Submit ticket" }));
     expect(await screen.findByText("Alert could not be stored; please retry")).toBeInTheDocument();
+    expect(screen.getByLabelText("Summary")).toHaveValue("Checkout is down");
   });
 
   it("lets people type the service when the service map is down", async () => {
