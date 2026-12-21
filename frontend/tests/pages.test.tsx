@@ -181,15 +181,14 @@ beforeEach(() => {
     correctTriage: vi.fn(),
     completeReview: vi.fn(),
     requestAiAnalysis: vi.fn(async () => ({ incident_id: "inc-1", analysis_status: "queued" })),
-    assign: vi.fn(),
+    handOver: vi.fn(),
     listPeople: vi.fn(async () => [
       { user_id: "u1", email: "sam@example.com", role: "responder" },
-      { user_id: "u3", email: "ana@example.com", role: "admin" },
+      { user_id: "u3", email: "ana@example.com", role: "responder" },
     ]),
     summary: vi.fn(async () => ({ open: 1, mitigating: 0, resolved: 0, closed: 0, active: 1, needs_review: 0, paging: 0, paging_critical: 0 })),
-    listQuestionSets: vi.fn(async () => ({
+    activeQuestionSet: vi.fn(async () => ({
       active_version: 4,
-      versions: [],
       policy: { severity_threshold: 2, escalation_threshold: 0.24, min_category_confidence: 0.6, min_severity_confidence: 0.6 },
     })),
   };
@@ -445,14 +444,35 @@ describe("Incident list", () => {
     expect(await screen.findByText(/Triage v4 active/)).toBeInTheDocument();
   });
 
-  it("shows viewers the assignee's name only", async () => {
+  it("shows who is working on each incident, by name only", async () => {
     auth.state = { status: "signed_in", me: viewer };
     auth.api.listIncidents.mockResolvedValue([incident({ assigned_to: "u3", assigned_to_email: "ana@example.com" })]);
     render(<AlertsPage />);
     await screen.findByText("Checkout errors");
     expect(screen.queryByRole("combobox", { name: "Assigned to" })).not.toBeInTheDocument();
     expect(screen.getByText("ana")).toHaveAttribute("title", "ana@example.com");
-    expect(auth.api.listPeople).not.toHaveBeenCalled();
+  });
+
+  it("offers Pick up only on incidents nobody else has", async () => {
+    auth.api.listIncidents.mockResolvedValue([
+      incident({ id: "free", alert: "Free one" }),
+      incident({ id: "anas", alert: "Ana's one", assigned_to: "u3", assigned_to_email: "ana@example.com" }),
+    ]);
+    render(<AlertsPage />);
+    await screen.findByText("Free one");
+    await waitFor(() => expect(auth.api.listPeople).toHaveBeenCalled());
+    const rows = screen.getAllByRole("row");
+    const free = rows.find((r) => r.textContent?.includes("Free one"))!;
+    const anas = rows.find((r) => r.textContent?.includes("Ana's one"))!;
+    expect(within(free).getByRole("button", { name: "Pick up" })).toBeInTheDocument();
+    await waitFor(() => expect(within(anas).queryByRole("button", { name: "Pick up" })).toBeNull());
+  });
+
+  it("administrators only look: no Pick up", async () => {
+    auth.state = { status: "signed_in", me: { user_id: "u9", email: "boss@example.com", role: "admin" } };
+    render(<AlertsPage />);
+    await screen.findByText("Checkout errors");
+    expect(screen.queryByRole("button", { name: "Pick up" })).toBeNull();
   });
 
   it("shows viewers the status without a dropdown", async () => {
@@ -510,7 +530,9 @@ describe("Incident detail", () => {
     expect(header.getByText("INC-418")).toBeInTheDocument();
     expect(header.getByText("Mitigating")).toBeInTheDocument();
     expect(header.getByRole("link", { name: /Back to Alerts & tickets/ })).toHaveAttribute("href", "/alerts");
-    await waitFor(() => expect(header.getByRole("combobox", { name: "Assigned to" })).toHaveValue("u1"));
+    await waitFor(() => expect(header.getByLabelText("Working on it")).toHaveTextContent("sam (you)"));
+    expect(header.queryByRole("combobox", { name: "Assigned to" })).toBeNull(); // no picker
+    expect(header.getByRole("button", { name: /Hand over/ })).toBeInTheDocument();
     expect(header.getByRole("button", { name: "Move to Review" })).toBeInTheDocument();
     expect(screen.queryByText("Who and when")).toBeNull();
   });
@@ -539,20 +561,49 @@ describe("Incident detail", () => {
     await waitFor(() => expect(auth.api.changeStatus).toHaveBeenCalledWith("inc-1", "open"));
   });
 
-  it("gives viewers no status or assignee controls", async () => {
-    auth.state = { status: "signed_in", me: viewer };
+  it.each([
+    ["viewers", { user_id: "u2", email: "vic@example.com", role: "viewer" }],
+    ["administrators", { user_id: "u9", email: "boss@example.com", role: "admin" }],
+  ] as const)("gives %s no status or hand-over controls", async (_, who) => {
+    auth.state = { status: "signed_in", me: who };
     render(<IncidentPage />);
     await screen.findByRole("heading", { name: "Checkout errors" });
+    expect(screen.getByLabelText("Working on it")).toHaveTextContent("Not picked up yet");
     expect(screen.queryByRole("button", { name: "Pick up incident" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Hand over/ })).toBeNull();
     expect(screen.queryByRole("combobox", { name: "Assigned to" })).toBeNull();
+  });
+
+  it("only the responder working on it can change it", async () => {
+    auth.api.getIncident.mockResolvedValue(
+      incident({ status: "mitigating", assigned_to: "u3", assigned_to_email: "ana@example.com" }),
+    );
+    render(<IncidentPage />);
+    expect(await screen.findByText("Only ana can change its status.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Move to Review" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Hand over/ })).toBeNull();
+  });
+
+  it("hands it over to another responder after confirming", async () => {
+    const mine = incident({ status: "mitigating", assigned_to: "u1", assigned_to_email: "sam@example.com" });
+    auth.api.getIncident.mockResolvedValue(mine);
+    auth.api.handOver.mockResolvedValue({ ...mine, assigned_to: "u3", assigned_to_email: "ana@example.com" });
+    render(<IncidentPage />);
+    await userEvent.click(await screen.findByRole("button", { name: /Hand over/ }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "ana" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Hand this incident over to ana?" });
+    expect(auth.api.handOver).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Hand over" }));
+    await waitFor(() => expect(auth.api.handOver).toHaveBeenCalledWith("inc-1", "u3"));
   });
 
   it("shows triage as tiles, with the escalation threshold and service tier", async () => {
     render(<IncidentPage />);
     const card = within(await screen.findByRole("region", { name: "Quick triage" }));
-    expect(card.getByRole("heading", { name: "Quick triage (Jev)" })).toBeInTheDocument();
+    expect(card.getByRole("heading", { name: "Quick triage" })).toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole("region", { name: "Quick triage" })).toHaveTextContent("(≥24%)"));
-    expect(screen.getByRole("region", { name: "Quick triage" })).toHaveTextContent("Service tiercritical");
+    // Severity and tier are coloured badges.
+    expect(screen.getByRole("region", { name: "Quick triage" })).toHaveTextContent("Service tierCritical");
     expect(card.getByText("87% confidence")).toBeInTheDocument();
   });
 
@@ -574,7 +625,13 @@ describe("Incident detail", () => {
       { id: 2, incident_id: "inc-1", event_type: "incident.status_changed", actor: "sam", payload: {}, occurred_at: "2026-11-25T16:20:00", recorded_at: "2026-11-25T16:20:00" },
     ]);
     render(<IncidentPage />);
-    const items = within(await screen.findByRole("list", { name: "Timeline" })).getAllByRole("listitem");
+    // Closed at first, with a one-line summary; opening it shows the events.
+    const summary = await screen.findByText(/2 events · latest:/);
+    const details = summary.closest("details")!;
+    expect(details.open).toBe(false);
+    await userEvent.click(summary);
+    expect(details.open).toBe(true);
+    const items = within(screen.getByRole("list", { name: "Timeline events" })).getAllByRole("listitem");
     expect(items[0]).toHaveTextContent("by sam");
     expect(items[1]).toHaveTextContent("by system");
   });

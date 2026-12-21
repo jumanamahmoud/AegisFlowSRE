@@ -103,6 +103,10 @@ class QuestionSetStore:
     def delete_profile(self, profile_id: str) -> None:
         self._sb.table("system_profiles").delete().eq("id", profile_id).execute()
 
+    def delete_versions(self, versions: list[int]) -> None:
+        for v in versions:
+            self._sb.table("triage_question_sets").delete().eq("version", v).execute()
+
     def versions_using_profile(self, profile_id: str) -> list[int]:
         rows = self._sb.table("triage_question_sets").select("version").eq("profile_id", profile_id).execute().data
         return sorted(r["version"] for r in rows or [])
@@ -146,6 +150,19 @@ class QuestionSetStore:
         """The active version as a QuestionSet (version 0 when none is active)."""
         row = self.get_active()
         return QuestionSet(row["version"], row["questions"]) if row else BUILTIN
+
+    def previous_of_profile(self, version: int, profile_id: str | None) -> QuestionSet | None:
+        """The version to compare ``version`` with: the newest earlier one made
+        for the same system profile (or, without a profile, the newest earlier
+        one without one) that was approved at some point. None when there is
+        no such version: then there is nothing to compare with."""
+        rows = [r for r in self.list_sets()
+                if r["version"] < version and r.get("profile_id") == profile_id
+                and r["status"] in ("active", "approved", "retired")]
+        if not rows:
+            return None
+        row = max(rows, key=lambda r: r["version"])
+        return QuestionSet(row["version"], row["questions"])
 
     def create_draft(self, questions: dict, actor: str, *, rationale: str | None = None,
                      profile_id: str | None = None, based_on: int | None = None,

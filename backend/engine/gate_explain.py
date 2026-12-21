@@ -67,12 +67,10 @@ def explain_gate(calibration: dict, *, alerts: list[dict] | None = None, facts: 
         flagged.setdefault(i, []).append("missed_serious")
     for i in cm.get("unknown_not_reviewed") or []:
         flagged.setdefault(i, []).append("unknown_not_reviewed")
-    base_m = (calibration.get("baseline") or {}).get("metrics") or {}
-    if cm and base_m and cm.get("category_correct", 0) < base_m.get("category_correct", 0):
+    if any("right category" in f for f in gate.get("failures") or []):
         for i, c in cand.items():
-            b = base.get(i)
-            if b and b["incident_category"] == b["expected_category"] != c["incident_category"]:
-                flagged.setdefault(i, []).append("category_regressed")
+            if c["incident_category"] != c["expected_category"]:
+                flagged.setdefault(i, []).append("category_wrong")
     for i in calibration.get("failed_samples") or {}:
         flagged.setdefault(i, []).append("no_answer")
 
@@ -114,10 +112,15 @@ def explain_gate(calibration: dict, *, alerts: list[dict] | None = None, facts: 
                 reasons.append(f"The category criteria for {', '.join(named)} name {sid}, which may pull vague "
                                f"alerts on it into that category.")
             todo += ["wording", "alert_text"]
-        if c and "category_regressed" in kinds:
-            reasons.append(f"Category moved from {b['incident_category']} (right, with the reference wording) "
-                           f"to {c['incident_category']} with the new wording.")
-            todo.append("wording")
+        if c and "category_wrong" in kinds:
+            if b and b["incident_category"] == b["expected_category"]:
+                reasons.append(f"Wrong category: filed as {c['incident_category']} instead of "
+                               f"{c['expected_category']}; version {(calibration.get('baseline') or {}).get('version')} "
+                               f"got it right.")
+            else:
+                reasons.append(f"Wrong category: filed as {c['incident_category']} instead of "
+                               f"{c['expected_category']}.")
+            todo += ["wording", "relabel"]
         if a.get("source") == "derived":
             reasons.append(f"The label was derived automatically ({a.get('label_basis', 'rule-based')}); "
                            f"check it fits this system.")
@@ -135,7 +138,7 @@ def explain_gate(calibration: dict, *, alerts: list[dict] | None = None, facts: 
             "candidate": _answer(c, policy), "baseline": _answer(b, policy), "facts": facts.get(sid) if sid else None,
             "reasons": reasons, "actions": [ACTIONS[t] for t in todo],
         })
-    order = {"no_answer": 0, "missed_serious": 1, "unknown_not_reviewed": 2, "category_regressed": 3}
+    order = {"no_answer": 0, "missed_serious": 1, "unknown_not_reviewed": 2, "category_wrong": 3}
     explained.sort(key=lambda e: (min(order[k] for k in e["kinds"]), e["id"]))
     if not explained and not gate.get("passed", True):
         actions.append("wording")

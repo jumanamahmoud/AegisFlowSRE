@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Alert, Field, Input, Select, Textarea } from "@/components/ui/field";
 import { ApiError } from "@/lib/api";
-import { hasRole, useAuth, useMe } from "@/lib/auth";
+import { useAuth, useMe, worksIncidents } from "@/lib/auth";
 import { dispositionMessage, incidentRef } from "@/lib/format";
 import type { IntakeResult, ManualAlertInput } from "@/lib/types";
 import { useQuery } from "@/lib/use-query";
@@ -28,11 +28,11 @@ type Filed = { result: IntakeResult; ref: string | null };
 
 export default function NewTicketPage() {
   const me = useMe();
-  if (!hasRole(me, "responder")) {
+  if (!worksIncidents(me)) {
     return (
       <Alert tone="warning" title="You can't file tickets">
-        Your role is <strong>{me.role}</strong>. Filing tickets needs the responder role. Ask an administrator if you
-        need it.
+        Your role is <strong>{me.role}</strong>. Tickets are filed and worked on by responders. Ask an administrator
+        if you need the responder role.
       </Alert>
     );
   }

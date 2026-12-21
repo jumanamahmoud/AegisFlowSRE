@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from engine import question_sets as qs
-from engine.calibration import JevUnavailableError, Metrics, compare_question_sets, gate_check
+from engine.calibration import JevUnavailableError, Metrics, accuracy_needed, compare_question_sets, gate_check
 from engine.question_sets import (
     BUILTIN,
     BUILTIN_SPEC,
@@ -238,21 +238,23 @@ def _metrics(**kw) -> Metrics:
 
 class TestGate:
     def test_passes(self):
-        assert gate_check(_metrics(category_correct=8), _metrics()) == {"passed": True, "failures": []}
+        assert gate_check(_metrics(category_correct=8)) == {"passed": True, "failures": []}
 
-    def test_equal_accuracy_passes(self):
-        assert gate_check(_metrics(), _metrics())["passed"]
+    def test_judged_on_its_own_results_not_against_another_version(self):
+        # 8 of 10 is the floor, whatever an earlier version scored
+        assert gate_check(_metrics(category_correct=8), _metrics(category_correct=10))["passed"]
 
     def test_missed_serious_fails(self):
-        g = gate_check(_metrics(missed_serious=["cal-09"]), _metrics())
+        g = gate_check(_metrics(category_correct=9, missed_serious=["cal-09"]))
         assert not g["passed"] and "cal-09" in g["failures"][0]
 
     def test_unknown_not_reviewed_fails(self):
         assert not gate_check(_metrics(unknown_not_reviewed=["cal-19"]), _metrics())["passed"]
 
-    def test_worse_category_accuracy_fails(self):
-        g = gate_check(_metrics(category_correct=6), _metrics(category_correct=7))
-        assert g["failures"] == ["category accuracy drops from 7 to 6 of 10"]
+    def test_accuracy_below_the_floor_fails(self):
+        g = gate_check(_metrics(category_correct=7))
+        assert g["failures"] == ["only 7 of 10 alerts were put in the right category; at least 8 (80%) are needed"]
+        assert accuracy_needed(47) == 38 and accuracy_needed(5) == 4 and accuracy_needed(10) == 8
 
     def test_compare_runs_both_versions_on_the_same_samples(self):
         samples = [

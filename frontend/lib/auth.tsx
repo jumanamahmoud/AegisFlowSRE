@@ -39,6 +39,35 @@ export function hasRole(me: Me | null | undefined, minimum: Role): boolean {
   return !!me && ROLE_RANK[me.role] >= ROLE_RANK[minimum];
 }
 
+/** Only responders work on incidents: administrators set AegisFlow up and, like viewers, only look. */
+export function worksIncidents(me: Me | null | undefined): boolean {
+  return me?.role === "responder";
+}
+
+/**
+ * Who an incident belongs to now: its assignee, unless we know they are no longer an
+ * active responder (`responders` is GET /people), which leaves it free to pick up.
+ */
+export function incidentOwner(
+  incident: { assigned_to: string | null },
+  responders: { user_id: string }[] | undefined,
+): string | null {
+  const owner = incident.assigned_to;
+  if (!owner) return null;
+  return !responders || responders.some((p) => p.user_id === owner) ? owner : null;
+}
+
+/** Whether `me` may change this incident's status: a responder, and it's theirs or nobody's. */
+export function canChangeIncident(
+  me: Me | null | undefined,
+  incident: { assigned_to: string | null; status: string },
+  responders: { user_id: string }[] | undefined,
+): boolean {
+  if (!worksIncidents(me) || incident.status === "closed") return false;
+  const owner = incidentOwner(incident, responders);
+  return !owner || owner === me!.user_id;
+}
+
 async function currentToken(): Promise<string | null> {
   // getSession refreshes an expiring token on its own.
   const { data } = await getSupabase().auth.getSession();

@@ -37,7 +37,8 @@ from tests.fakes import FakeSupabase
 
 ANA, BEN, ADA, VIC = ("00000000-0000-4000-8000-00000000000" + c for c in "1234")
 EMAILS = {ANA: "ana@example.com", BEN: "ben@example.com", ADA: "ada@example.com", VIC: "vic@example.com"}
-SLACK_IDS = {"ana@example.com": "UANA", "ada@example.com": "UADA", "vic@example.com": "UVIC"}
+SLACK_IDS = {"ana@example.com": "UANA", "ben@example.com": "UBEN", "ada@example.com": "UADA",
+             "vic@example.com": "UVIC"}
 T0 = datetime(2026, 12, 18, 10, 0, tzinfo=timezone.utc)
 
 
@@ -219,13 +220,14 @@ def test_a_critical_page_goes_to_slack_and_texts_people_who_asked(paging):
     kinds = sorted(m["kind"] for m in sb.tables["slack_messages"])
     assert kinds == ["channel", "dm"]
 
-    # 5 minutes on: administrators get DMs; the channel message is updated, not posted again.
+    # 5 minutes on: every responder gets a DM (never Ada, an administrator); the channel
+    # message is updated, not posted again.
     paging["clock"]["now"] = T0 + timedelta(minutes=5)
     paging["esc"]().tick()
-    assert [m["channel"] for m in fake.methods("chat.postMessage")] == ["DUANA", "CINC", "DUADA"]
+    assert [m["channel"] for m in fake.methods("chat.postMessage")] == ["DUANA", "CINC", "DUANA", "DUBEN"]
     assert fake.methods("chat.update")[-1]["channel"] == "CINC"
-    assert "Paged Ada as all administrators" in json.dumps(fake.methods("chat.update")[-1]["blocks"])
-    assert paged_events(sb, iid)[1]["texted"] == 0  # Ada didn't ask for texts
+    assert "as all responders" in json.dumps(fake.methods("chat.update")[-1]["blocks"])
+    assert paged_events(sb, iid)[1]["texted"] == 1  # Ana asked for texts; Ben didn't
 
 
 def test_high_incidents_dont_text(paging):
@@ -293,7 +295,8 @@ def test_pick_up_from_slack_assigns_it_stops_paging_and_updates_every_message(bu
 def test_who_may_use_the_buttons(buttons):
     sb = buttons["sb"]
     iid = make_incident(sb)["id"]
-    assert buttons["actions"].handle(click(PICK_UP, iid, "UVIC")).startswith("Only responders and administrators")
+    assert buttons["actions"].handle(click(PICK_UP, iid, "UVIC")).startswith("Only responders work on incidents")
+    assert buttons["actions"].handle(click(PICK_UP, iid, "UADA")).startswith("Only responders work on incidents")
     assert buttons["actions"].handle(click(PICK_UP, iid, "USTRANGER")) == NOT_LINKED
     sb.table("user_roles").update({"disabled_at": _iso(T0)}).eq("user_id", ANA).execute()
     assert buttons["actions"].handle(click(PICK_UP, iid)) == "Your AegisFlow account is switched off."
@@ -303,8 +306,8 @@ def test_who_may_use_the_buttons(buttons):
 def test_a_second_click_says_who_already_has_it(buttons):
     iid = make_incident(buttons["sb"])["id"]
     buttons["actions"].handle(click(PICK_UP, iid))
-    reply = buttons["actions"].handle(click(PICK_UP, iid, "UADA"))
-    assert reply == "Nothing changed: the incident is already Mitigating (ana@example.com)."
+    reply = buttons["actions"].handle(click(PICK_UP, iid, "UBEN"))
+    assert reply == "Nothing changed: ana@example.com is working on it. Only they can change it."
 
 
 def test_the_link_button_and_other_events_do_nothing(buttons):
@@ -451,7 +454,7 @@ def test_your_on_call_says_how_the_page_reached_you(api, paging):
     paging["esc"]().tick()
     page = c.get("/oncall/me").json()["paged"][0]
     assert page["incident_id"] == iid and page["number"]
-    assert (page["target"], page["step"], page["steps"], page["next_target"]) == ("Primary on-call", 1, 2, "all administrators")
+    assert (page["target"], page["step"], page["steps"], page["next_target"]) == ("Primary on-call", 1, 2, "all responders")
     assert (page["emailed"], page["slacked"], page["texted"]) == (1, 1, 1)
 
 

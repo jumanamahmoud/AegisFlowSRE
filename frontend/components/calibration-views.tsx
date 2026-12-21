@@ -14,8 +14,8 @@ import { useState } from "react";
 import { CategoryComparison, EarlierFailuresNotice } from "@/components/calibration-history";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { GateVerdict, HowCalibrationWorks } from "@/components/gate-explainer";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
-import { Alert } from "@/components/ui/field";
 import { type Tone, formatDateTime } from "@/lib/format";
 import { CATEGORY_IDS, LEVEL_NAMES, calibrationRunning } from "@/lib/questions";
 import type {
@@ -178,7 +178,7 @@ export function MetricsTable({
   threshold,
 }: {
   candidate: { version: number; metrics: CalibrationMetrics };
-  baseline: { version: number; metrics: CalibrationMetrics };
+  baseline?: { version: number; metrics: CalibrationMetrics } | null;
   threshold: number | undefined;
 }) {
   const rows: [string, (m: CalibrationMetrics) => string][] = [
@@ -198,7 +198,7 @@ export function MetricsTable({
               {threshold === undefined ? "Measure" : `At escalation threshold ${threshold}`}
             </th>
             <th className="py-2 pr-4 font-medium">Version {candidate.version}</th>
-            <th className="py-2 font-medium">Version {baseline.version} (reference)</th>
+            {baseline ? <th className="py-2 font-medium">Version {baseline.version} (for comparison)</th> : null}
           </tr>
         </thead>
         <tbody className="divide-y">
@@ -208,7 +208,7 @@ export function MetricsTable({
                 {label}
               </th>
               <td className="py-2 pr-4">{value(candidate.metrics)}</td>
-              <td className="py-2">{value(baseline.metrics)}</td>
+              {baseline ? <td className="py-2">{value(baseline.metrics)}</td> : null}
             </tr>
           ))}
         </tbody>
@@ -235,20 +235,23 @@ export function GateResults({ cal }: { cal: CalibrationDetails }) {
   const base = new Map((cal.results?.baseline ?? []).map((r) => [r.id, r]));
   return (
     <div className="space-y-4">
-      {cal.gate?.passed ? (
-        <Alert tone="success" title="Passed the gate" />
-      ) : (
-        <Alert tone="danger" title="Didn't pass the gate, so it can't be approved">
-          <ul className="list-disc pl-5">
-            {(cal.gate?.failures ?? []).map((f) => (
-              <li key={f}>{f}</li>
+      <GateVerdict cal={cal} />
+      {!cal.gate?.passed && cal.gate?.failures.length ? (
+        <section aria-label="Why it didn't pass" className="text-sm">
+          <h4 className="font-medium">Why it didn&apos;t pass</h4>
+          <ul className="mt-1 list-disc space-y-0.5 pl-5 text-muted-foreground">
+            {cal.gate.failures.map((f) => (
+              <li key={f} className="break-words">
+                {f.charAt(0).toUpperCase() + f.slice(1)}
+              </li>
             ))}
           </ul>
-        </Alert>
-      )}
+        </section>
+      ) : null}
+      <HowCalibrationWorks floor={cal.accuracy_floor} />
       {cal.gate_notes?.length ? (
-        <section aria-label="Before you trust this result" className="text-sm">
-          <h4 className="font-medium">Before you trust this result</h4>
+        <section aria-label={`Compared with version ${cal.baseline?.version ?? ""}`} className="text-sm">
+          <h4 className="font-medium">Compared with version {cal.baseline?.version} (information only)</h4>
           <ul className="mt-1 list-disc space-y-0.5 pl-5 text-muted-foreground">
             {cal.gate_notes.map((n) => (
               <li key={n}>{n}</li>
@@ -274,14 +277,14 @@ export function GateResults({ cal }: { cal: CalibrationDetails }) {
           </div>
         </dl>
       ) : null}
-      {cal.candidate && cal.baseline ? (
+      {cal.candidate ? (
         <MetricsTable candidate={cal.candidate} baseline={cal.baseline} threshold={p?.escalation_threshold} />
       ) : null}
       {cal.category_changes ? (
         <CategoryComparison
           changes={cal.category_changes}
           version={cal.candidate?.version ?? 0}
-          baselineVersion={cal.baseline_version}
+          baselineVersion={cal.baseline_version ?? undefined}
         />
       ) : null}
       {set ? (
@@ -297,7 +300,7 @@ export function GateResults({ cal }: { cal: CalibrationDetails }) {
                   <th className="py-2 pr-3 font-medium">Alert</th>
                   <th className="py-2 pr-3 font-medium">Expected</th>
                   <th className="py-2 pr-3 font-medium">Version {cal.candidate?.version ?? ""}</th>
-                  <th className="py-2 font-medium">Reference</th>
+                  {cal.baseline ? <th className="py-2 font-medium">Version {cal.baseline.version}</th> : null}
                 </tr>
               </thead>
               <tbody className="divide-y align-top">
@@ -312,7 +315,7 @@ export function GateResults({ cal }: { cal: CalibrationDetails }) {
                       {a.expected_category}, {levelName(a.expected_severity)}
                     </td>
                     <td className="py-2 pr-3">{answerText(cand.get(a.id))}</td>
-                    <td className="py-2">{answerText(base.get(a.id))}</td>
+                    {cal.baseline ? <td className="py-2">{answerText(base.get(a.id))}</td> : null}
                   </tr>
                 ))}
               </tbody>
@@ -351,48 +354,62 @@ export function FinalReview({
   admin: boolean;
   actions: React.ReactNode;
 }) {
+  const approved = set.status === "approved";
+  const steps: { title: string; text: string; done: boolean }[] = [
+    {
+      title: "Read the questions",
+      text: set.editable
+        ? "Check the questions below one last time. Editing them now clears this result, and the set is tested again."
+        : "Check the questions below one last time.",
+      done: approved,
+    },
+    {
+      title: "Approve it",
+      text: "Confirms the set is ready. Approving doesn't change triage yet.",
+      done: approved,
+    },
+    {
+      title: "Activate it",
+      text: "New alerts are rated with this set straight away. The set in use now is retired and can be activated again later.",
+      done: false,
+    },
+  ];
   return (
-    <Card>
-      <CardHeader
-        title="Final review"
-        description="It passed the gate. Read the wording one last time, then approve and activate it"
-      />
-      <CardBody className="space-y-4 text-sm">
-        <EarlierFailuresNotice set={set} />
-        <ol className="list-decimal space-y-2 pl-5">
-          <li>
-            <span className="font-medium">Review the wording</span> below.{" "}
-            {set.editable
-              ? "You can still edit it: that clears this result, and it is calibrated again before it can be approved."
-              : "To change it, edit a copy: that makes a new version, which is calibrated before it can be approved."}
-            {admin ? (
-              <span className="mt-2 flex flex-wrap gap-2">
-                <Link
-                  href={set.editable ? `/triage/questions/${set.version}/edit` : `/triage/questions/new?from=${set.version}`}
-                  className={cn(buttonVariants({ variant: "outline", size: "sm" }))}
-                >
-                  {set.editable ? "Edit wording" : "Edit a copy"}
-                </Link>
-                <Link
-                  href="/triage/questions/new?from=0"
-                  className={cn(buttonVariants({ variant: "ghost", size: "sm" }))}
-                >
-                  Start again from the built-in
-                </Link>
+    <section
+      aria-label="Final review"
+      className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-5 shadow-xs dark:border-emerald-900 dark:bg-emerald-950/20"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-semibold tracking-tight">Final review</h2>
+          <p className="text-sm text-muted-foreground">It passed calibration. Three steps to put it into use:</p>
+        </div>
+        {admin ? <div className="flex flex-wrap gap-2">{actions}</div> : null}
+      </div>
+      <EarlierFailuresNotice set={set} />
+      <ol className="mt-4 grid gap-3 sm:grid-cols-3">
+        {steps.map((step, i) => (
+          <li key={step.title} className="rounded-lg border bg-card p-3 text-sm">
+            <span className="flex items-center gap-2 font-medium">
+              <span
+                className={cn(
+                  "flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold",
+                  step.done
+                    ? "bg-emerald-600 text-white"
+                    : "bg-muted text-muted-foreground",
+                )}
+                aria-hidden
+              >
+                {i + 1}
               </span>
-            ) : null}
+              {step.title}
+              {step.done ? <span className="sr-only">(done)</span> : null}
+            </span>
+            <p className="mt-1 text-muted-foreground">{step.text}</p>
           </li>
-          <li>
-            <span className="font-medium">Approve</span> it. Approving doesn&apos;t change triage yet.
-          </li>
-          <li>
-            <span className="font-medium">Activate</span> it. New alerts use it straight away; you can roll back to the
-            built-in wording at any time.
-          </li>
-        </ol>
-        {admin ? <div className="flex flex-wrap justify-end gap-2">{actions}</div> : null}
-      </CardBody>
-    </Card>
+        ))}
+      </ol>
+    </section>
   );
 }
 
@@ -401,6 +418,7 @@ export function FinalReview({
 const KIND_LABELS: Record<FailureKind, string> = {
   missed_serious: "Serious alert skipped the AI",
   unknown_not_reviewed: "Unclear alert not sent to review",
+  category_wrong: "Wrong category",
   category_regressed: "Category got worse",
   no_answer: "Jev didn't answer",
 };
@@ -547,11 +565,11 @@ export function FailureExplanation({
           </ul>
         </section>
 
-        {cal?.category_changes && failures.some((f) => f.startsWith("category accuracy")) ? (
+        {cal?.category_changes && failures.some((f) => f.includes("right category")) ? (
           <CategoryComparison
             changes={cal.category_changes}
             version={set.version}
-            baselineVersion={cal.baseline_version}
+            baselineVersion={cal.baseline_version ?? undefined}
           />
         ) : null}
 
@@ -594,7 +612,9 @@ export function FailureExplanation({
                       </dd>
                     </div>
                     <Answer label={`Version ${set.version}`} a={a.candidate} />
-                    <Answer label="Reference" a={a.baseline} />
+                    {a.baseline ? (
+                      <Answer label={`Version ${cal?.baseline?.version ?? ""}`.trim()} a={a.baseline} />
+                    ) : null}
                   </dl>
                   <Facts facts={a.facts} />
                   <div>

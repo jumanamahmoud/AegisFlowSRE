@@ -17,11 +17,12 @@ POST /triage/profiles/{id}/upload-again           admin    an older profile uplo
 GET  /triage/profiles/{id}                        admin    one profile, also as YAML to edit and upload again
 POST /triage/profiles/{id}/archive                admin    hide it from the list and from new drafts
 POST /triage/profiles/{id}/restore                admin    bring an archived profile back
-DELETE /triage/profiles/{id}                      admin    delete it, when no question version was made
-                                                           from it and the service map wasn't loaded from it
+DELETE /triage/profiles/{id}                      admin    delete it and its question versions, unless one is live
+                                                           (and the service map wasn't loaded from it)
 GET  /triage/profiles/{id}/test-alerts            admin    the labelled alerts calibration would use for it
-GET  /triage/question-sets                        viewer   every version and which one is active
-GET  /triage/question-sets/{version}              viewer   one version, with what it changes vs the active one
+GET  /triage/question-sets/active                 viewer   the active version and escalation policy
+GET  /triage/question-sets                        admin    every version and which one is active
+GET  /triage/question-sets/{version}              admin    one version, with what it changes vs the active one
 POST /triage/question-sets                        admin    save a hand-written draft
 POST /triage/question-sets/draft                  admin    draft a version from a profile with the AI
 POST /triage/question-sets/{version}/calibrate    admin    run the calibration gate (in the background);
@@ -545,26 +546,26 @@ def restore_profile(profile_id: str, sb: Client = Depends(get_supabase), user: P
 
 @router.delete("/profiles/{profile_id}", status_code=status.HTTP_204_NO_CONTENT, response_model=None)
 def delete_profile(profile_id: str, sb: Client = Depends(get_supabase), user: Principal = Depends(admin)) -> Response:
-    """For good. Refused while anything depends on it: question versions made
-    from it (their calibration history points at it) or the service map loaded
-    from it. Deleting never changes the service map."""
+    """For good, together with the question versions made from it. Refused
+    while one of those versions is the one triage uses, or while the service map
+    was loaded from it. Deleting never changes the service map."""
     store = QuestionSetStore(sb)
     row, _ = _load_profile(store, profile_id)
     versions = store.versions_using_profile(profile_id)
-    if versions:
-        listed = ", ".join(str(v) for v in versions)
+    live = [r["version"] for r in store.list_sets() if r["status"] == "active" and r["version"] in versions]
+    if live:
         raise _problem(status.HTTP_409_CONFLICT,
-                       f"Question version{'s' if len(versions) > 1 else ''} {listed} "
-                       f"{'were' if len(versions) > 1 else 'was'} made from this profile, so it can't be deleted. "
-                       "Archive it instead.")
+                       f"Version {live[0]}, made from this profile, is the one triage uses. "
+                       "Activate another version first.")
     if store.service_map_profile_id() == profile_id:
         raise _problem(status.HTTP_409_CONFLICT,
                        "The service map was loaded from this profile, so it can't be deleted. "
                        "Load another profile first.")
+    store.delete_versions(versions)
     store.delete_profile(profile_id)
     _audit(sb, AuditEventType.TRIAGE_PROFILE_DELETED,
            {"profile_id": profile_id, "system": _profile_name(row), "sha256": row.get("sha256"),
-            "filename": row.get("filename")}, user.actor)
+            "filename": row.get("filename"), "deleted_versions": versions}, user.actor)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -598,8 +599,17 @@ def profile_test_alerts(profile_id: str, sb: Client = Depends(get_supabase),
 # ---------------------------------------------------------------------------
 
 
+@router.get("/question-sets/active")
+def active_question_set(sb: Client = Depends(get_supabase), user: Principal = Depends(viewer)) -> dict:
+    """Which question set triage uses now, and the escalation policy: all that
+    incident pages need. Everything else about triage setup is for administrators."""
+    active = next((r["version"] for r in QuestionSetStore(sb).list_sets() if r["status"] == "active"),
+                  BUILTIN_VERSION)
+    return {"active_version": active, "policy": asdict(TriagePolicy.from_env())}
+
+
 @router.get("/question-sets")
-def list_question_sets(sb: Client = Depends(get_supabase), user: Principal = Depends(viewer)) -> dict:
+def list_question_sets(sb: Client = Depends(get_supabase), user: Principal = Depends(admin)) -> dict:
     store = QuestionSetStore(sb)
     rows = store.list_sets()
     active = next((r["version"] for r in rows if r["status"] == "active"), BUILTIN_VERSION)
@@ -612,7 +622,7 @@ def list_question_sets(sb: Client = Depends(get_supabase), user: Principal = Dep
 
 
 @router.get("/question-sets/{version}")
-def get_question_set(version: int, sb: Client = Depends(get_supabase), user: Principal = Depends(viewer)) -> dict:
+def get_question_set(version: int, sb: Client = Depends(get_supabase), user: Principal = Depends(admin)) -> dict:
     store = QuestionSetStore(sb)
     active = store.active_question_set()
     if version == BUILTIN_VERSION:
@@ -794,13 +804,14 @@ def _facts_fn(graph):
 PROGRESS_EVERY = 5
 
 
-def run_calibration(sb: Client, version: int, candidate: QuestionSet, baseline: QuestionSet,
+def run_calibration(sb: Client, version: int, candidate: QuestionSet, baseline: QuestionSet | None,
                     samples: list[dict], classify_fn, facts_fn, actor: str,
                     profile_services: set[str] | None = None) -> None:
-    """Runs in the background: both versions on every sample (2 Jev calls each)."""
+    """Runs in the background: the version on every sample, and the earlier
+    version it is compared with (if any) too."""
     store = QuestionSetStore(sb)
     started = (store.get_set(version) or {}).get("calibration") or {}
-    total = 2 * len(samples)
+    total = _jev_calls(len(samples), baseline)
     done = {"n": 0}
 
     def on_result(*_):
@@ -834,9 +845,14 @@ def run_calibration(sb: Client, version: int, candidate: QuestionSet, baseline: 
     store.set_calibration(version, calibration)
     gate = calibration.get("gate") or {}
     _audit(sb, AuditEventType.QUESTION_SET_CALIBRATED, {
-        "version": version, "baseline_version": baseline.version, "status": calibration["status"],
+        "version": version, "baseline_version": baseline.version if baseline else None,
+        "status": calibration["status"],
         "passed": gate.get("passed"), "failures": gate.get("failures"), "samples": calibration.get("samples"),
     }, actor)
+
+
+def _jev_calls(samples: int, baseline: QuestionSet | None) -> int:
+    return samples * (2 if baseline is not None else 1)
 
 
 def _calibration_running(cal: dict | None) -> bool:
@@ -872,12 +888,14 @@ def calibrate(
     if _calibration_running(row.get("calibration")):
         raise _problem(status.HTTP_409_CONFLICT, "A calibration of this version is already running")
 
-    baseline = store.active_question_set()
-    if baseline.version == version:
+    if row["status"] == "active":
         raise _problem(status.HTTP_409_CONFLICT, "This version is already active")
+    # Compared only with an earlier version of the same system profile, as information.
+    baseline = store.previous_of_profile(version, row.get("profile_id"))
     _archive_run(store, row, "rerun")  # the run this one replaces stays visible
     started_at = _now()
-    record: dict = {"status": "running", "started_at": started_at, "baseline_version": baseline.version,
+    record: dict = {"status": "running", "started_at": started_at,
+                    "baseline_version": baseline.version if baseline else None,
                     "started_by": user.actor, "steps": {},
                     "alert_overrides": [o.model_dump(exclude_none=True) for o in payload.alert_overrides]}
     profile_id = row.get("profile_id")
@@ -919,15 +937,15 @@ def calibrate(
         alert_set["facts"] = {sid: facts_for_jev(facts_fn(sid)) if facts_fn else None
                               for sid in alert_set["services"]}
     record["steps"]["alerts"] = _step("completed", _alert_summary(alert_set))
-    record["steps"]["evaluation"] = _step("running", f"{2 * len(all_samples)} Jev calls")
-    record.update(samples=len(all_samples), alert_set=alert_set,
-                  progress={"done": 0, "total": 2 * len(all_samples)})
+    calls = _jev_calls(len(all_samples), baseline)
+    record["steps"]["evaluation"] = _step("running", f"{calls} Jev calls")
+    record.update(samples=len(all_samples), alert_set=alert_set, progress={"done": 0, "total": calls})
     store.set_calibration(version, record)
     candidate = QuestionSet(version, row["questions"])
     background.add_task(run_calibration, sb, version, candidate, baseline, all_samples, classify_fn,
                         facts_fn, user.actor, profile_services)
-    return {"version": version, "status": "running", "baseline_version": baseline.version,
-            "samples": len(all_samples), "jev_calls": 2 * len(all_samples),
+    return {"version": version, "status": "running", "baseline_version": baseline.version if baseline else None,
+            "samples": len(all_samples), "jev_calls": calls,
             "alert_counts": alert_set["counts"], "excluded": len(alert_set["excluded"])}
 
 
@@ -961,10 +979,6 @@ def approve(version: int, payload: NoteRequest | None = None, sb: Client = Depen
     if cal.get("status") != "completed":
         raise _problem(status.HTTP_409_CONFLICT, "Run the calibration first and wait for it to finish")
     active = store.active_question_set()
-    if cal.get("baseline_version") != active.version:
-        raise _problem(status.HTTP_409_CONFLICT,
-                       f"It was calibrated against version {cal.get('baseline_version')}, but version "
-                       f"{active.version} is active now. Run the calibration again.")
     gate = cal.get("gate") or {}
     if not gate.get("passed"):
         raise _problem(status.HTTP_409_CONFLICT, "This version didn't pass the calibration gate",

@@ -140,3 +140,33 @@ class OncallStore:
                 return 0
             q = q.in_("id", ids)
         return len(q.execute().data or [])
+
+
+def leave_oncall(store: OncallStore, user_id: str, actor: str, now_iso: str) -> dict:
+    """Take someone off on-call when they stop being a responder (on-call is for
+    responders only): out of every rotation, their cover shifts that haven't
+    ended cancelled, and policy steps that page them removed. A policy left with
+    no steps pages all responders instead. Returns what changed, by name."""
+    out = {"schedules": [], "empty_schedules": [], "overrides": 0, "policies": []}
+    for s in store.schedules():
+        members = list(s.get("members") or [])
+        if user_id in members:
+            left = [m for m in members if m != user_id]
+            store.update_schedule(s["id"], {"members": left}, actor)
+            out["schedules"].append(s["name"])
+            if not left:
+                out["empty_schedules"].append(s["name"])
+    for o in store.overrides(ending_after=now_iso):
+        if o.get("user_id") == user_id:
+            store.delete_override(o["id"])
+            out["overrides"] += 1
+    for p in store.policies():
+        steps = p.get("steps") or []
+        kept = [st for st in steps if not ((st.get("target") or {}).get("kind") == "user"
+                                           and (st["target"].get("user_id") == user_id))]
+        if len(kept) != len(steps):
+            if not kept:
+                kept = [{"target": {"kind": "responders"}, "wait_minutes": 5}]
+            store.update_policy(p["id"], {"steps": kept}, actor)
+            out["policies"].append(p["name"])
+    return out

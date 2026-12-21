@@ -14,6 +14,8 @@ admin endpoint and verified by the real ``get_machine_principal``.
 
 from __future__ import annotations
 
+import uuid
+
 import base64
 import json
 from datetime import datetime, timedelta, timezone
@@ -477,12 +479,12 @@ def _iso(minutes: int) -> str:
 
 class TestMaintenanceWindows:
     def test_window_suppresses_webhook_alerts_end_to_end(self, env):
-        env.login(RESPONDER)
+        env.login(ADMIN)
         resp = env.client.post("/maintenance-windows", json={
             "service_id": "payment-service", "ends_at": _iso(60), "reason": "DB upgrade"})
         assert resp.status_code == 201, resp.text
         window = resp.json()
-        assert window["created_by"] == "alice@example.com"
+        assert window["created_by"] == "admin@example.com"
 
         key = env.new_key()
         [r] = env.post("alertmanager", sample_bytes("alertmanager"), key).json()["results"]
@@ -490,7 +492,7 @@ class TestMaintenanceWindows:
         assert env.db.tables["incidents"] == []
 
         # cancel early: alerts open incidents again
-        env.login(RESPONDER)
+        env.login(ADMIN)
         assert env.client.post(f"/maintenance-windows/{window['id']}/cancel").status_code == 200
         [r2] = env.post("alertmanager", sample_bytes("alertmanager"), key).json()["results"]
         assert r2["disposition"] == "created"
@@ -500,7 +502,7 @@ class TestMaintenanceWindows:
         assert "alert.suppressed" in types
 
     def test_list_shows_current_and_future_only(self, env):
-        env.login(RESPONDER)
+        env.login(ADMIN)
         env.client.post("/maintenance-windows", json={"service_id": "a", "ends_at": _iso(60)})
         env.client.post("/maintenance-windows", json={"service_id": "b", "starts_at": _iso(60), "ends_at": _iso(120)})
         cancelled = env.client.post("/maintenance-windows", json={"service_id": "c", "ends_at": _iso(60)}).json()
@@ -511,13 +513,13 @@ class TestMaintenanceWindows:
         assert [w["service_id"] for w in env.client.get("/maintenance-windows", params={"service_id": "b"}).json()] == ["b"]
 
     def test_list_counts_suppressed_alerts_and_can_add_past_windows(self, env):
-        env.login(RESPONDER)
+        env.login(ADMIN)
         live = env.client.post("/maintenance-windows", json={"service_id": "payment-service",
                                                               "ends_at": _iso(60)}).json()
         key = env.new_key()
         env.post("alertmanager", sample_bytes("alertmanager"), key)
         env.post("alertmanager", sample_bytes("alertmanager"), key)
-        env.login(RESPONDER)
+        env.login(ADMIN)
         upcoming = env.client.post("/maintenance-windows", json={
             "service_id": "b", "starts_at": _iso(60), "ends_at": _iso(120)}).json()
         env.client.post(f"/maintenance-windows/{upcoming['id']}/cancel")
@@ -534,7 +536,7 @@ class TestMaintenanceWindows:
         assert [(w["service_id"], w["suppressed"]) for w in now_only] == [("payment-service", 2)]
         listed = env.client.get("/maintenance-windows", params={"past_days": 7}).json()
         assert [w["service_id"] for w in listed] == ["payment-service", "b", "done"]
-        assert listed[1]["cancelled_by"] == "alice@example.com"
+        assert listed[1]["cancelled_by"] == "admin@example.com"
         assert live["id"] == listed[0]["id"]
         assert env.client.get("/maintenance-windows", params={"past_days": 31}).status_code == 422
 
@@ -546,18 +548,20 @@ class TestMaintenanceWindows:
         {"service_id": "", "ends_at": "2099-01-01T00:00:00Z"},
     ])
     def test_invalid_windows(self, env, body):
-        env.login(RESPONDER)
+        env.login(ADMIN)
         assert env.client.post("/maintenance-windows", json=body).status_code == 422
 
     def test_roles(self, env):
-        env.login(VIEWER)
-        assert env.client.post("/maintenance-windows", json={"service_id": "s", "ends_at": _iso(5)}).status_code == 403
-        assert env.client.get("/maintenance-windows").status_code == 200
+        for who in (VIEWER, RESPONDER):  # planning maintenance is an administrator's job
+            env.login(who)
+            assert env.client.post("/maintenance-windows", json={"service_id": "s", "ends_at": _iso(5)}).status_code == 403
+            assert env.client.post(f"/maintenance-windows/{uuid.uuid4()}/cancel").status_code == 403
+            assert env.client.get("/maintenance-windows").status_code == 200
         env.login(None)
         assert env.client.get("/maintenance-windows").status_code == 401
 
     def test_cancel_unknown_and_twice(self, env):
-        env.login(RESPONDER)
+        env.login(ADMIN)
         assert env.client.post("/maintenance-windows/junk/cancel").status_code == 404
         w = env.client.post("/maintenance-windows", json={"service_id": "s", "ends_at": _iso(5)}).json()
         assert env.client.post(f"/maintenance-windows/{w['id']}/cancel").status_code == 200

@@ -28,6 +28,19 @@ export interface Channels {
 }
 
 /** Someone gaining or losing administrator rights (GET /admin/admin-changes). */
+export type HistoryArea = "people" | "keys" | "oncall" | "maintenance" | "services" | "triage";
+
+/** One setup or account change, for Settings › History. */
+export interface HistoryEntry {
+  occurred_at: string;
+  event_type: string;
+  area: HistoryArea;
+  actor: string | null;
+  summary: string;
+  /** Gave or took away administrator rights. */
+  admin_access: boolean;
+}
+
 export interface AdminChange {
   occurred_at: string;
   event_type:
@@ -103,10 +116,11 @@ export const SEVERITIES = ["Low", "Moderate", "High", "Critical"] as const;
 export type Severity = (typeof SEVERITIES)[number];
 
 /** Someone an incident can be assigned to (a responder or admin). */
+/** An active responder (GET /people): who works on incidents. */
 export interface Person {
   user_id: string;
   email: string | null;
-  role: "responder" | "admin";
+  role: "responder";
   /** Optional name set when the person was invited (FR-55). */
   display_name?: string | null;
 }
@@ -336,7 +350,8 @@ export interface Gate {
 
 export interface CalibrationState {
   status?: "running" | "completed" | "failed";
-  baseline_version?: number;
+  /** The earlier version of the same profile it was compared with; null when there was none. */
+  baseline_version?: number | null;
   gate?: Gate;
   error?: string;
   started_at?: string;
@@ -447,7 +462,13 @@ export interface AlertAnswer {
   decision: string;
 }
 
-export type FailureKind = "missed_serious" | "unknown_not_reviewed" | "category_regressed" | "no_answer";
+export type FailureKind =
+  | "missed_serious"
+  | "unknown_not_reviewed"
+  | "category_wrong"
+  /** From runs before the gate judged a version on its own. */
+  | "category_regressed"
+  | "no_answer";
 
 export interface ExplainedAlert {
   id: string;
@@ -493,7 +514,8 @@ export interface CalibrationRun {
   started_at?: string;
   finished_at?: string;
   started_by?: string;
-  baseline_version?: number;
+  /** The earlier version of the same profile it was compared with; null when there was none. */
+  baseline_version?: number | null;
   samples?: number;
   error?: string;
   gate?: { passed: boolean; failures: string[] };
@@ -511,7 +533,10 @@ export interface CalibrationDetails extends CalibrationState {
   failed_samples?: Record<string, string>;
   policy?: TriagePolicy;
   candidate?: { version: number; metrics: CalibrationMetrics };
-  baseline?: { version: number; metrics: CalibrationMetrics };
+  /** The earlier version of the same profile, rated on the same alerts (information only); null when none. */
+  baseline?: { version: number; metrics: CalibrationMetrics } | null;
+  /** The share of test alerts that must get the right category to pass. */
+  accuracy_floor?: number;
   steps?: Partial<Record<StepName, CalibrationStep>>;
   progress?: { done: number; total: number };
   alert_set?: AlertSet;
@@ -519,7 +544,7 @@ export interface CalibrationDetails extends CalibrationState {
   diagnostics?: GateDiagnostics;
   /** What to know before trusting the verdict (never changes it). */
   gate_notes?: string[];
-  category_changes?: CategoryChanges;
+  category_changes?: CategoryChanges | null;
   results?: { candidate: JevResult[]; baseline: JevResult[] };
 }
 
@@ -776,6 +801,8 @@ export interface PersonBrief {
   name: string;
   email: string | null;
   active: boolean;
+  /** An active responder: only they are paged (an administrator left on a rota is skipped). */
+  pageable?: boolean;
 }
 
 /** Someone on a schedule, with how a page would reach them. */
@@ -835,6 +862,8 @@ export interface ScheduleInput {
 
 export type StepTarget =
   | { kind: "schedule"; schedule_id: string }
+  | { kind: "responders" }
+  /** Saved before administrators stopped being paged: pages all responders. */
   | { kind: "admins" }
   | { kind: "user"; user_id: string };
 

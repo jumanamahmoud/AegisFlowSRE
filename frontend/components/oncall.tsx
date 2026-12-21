@@ -10,7 +10,7 @@ import { useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
 import { Alert } from "@/components/ui/field";
-import { hasRole, useAuth, useMe } from "@/lib/auth";
+import { useAuth, useMe, worksIncidents } from "@/lib/auth";
 import { agoText, formatDateTime, formatTimeShort, incidentRef } from "@/lib/format";
 import type { IncidentPaging, PersonBrief } from "@/lib/types";
 import { useQuery } from "@/lib/use-query";
@@ -69,7 +69,7 @@ function useNow(enabled: boolean, everyMs = 1000): Date {
 export function MyOncallCard() {
   const { api } = useAuth();
   const me = useMe();
-  const responder = hasRole(me, "responder");
+  const responder = worksIncidents(me);
   const mine = useQuery("oncall-me", () => api.myOncall(), { intervalMs: 15_000, enabled: responder });
   const unassigned = useQuery("summary-unassigned", () => api.listIncidents({ status: "open", assigned_to: "none", limit: 200 }), {
     intervalMs: 15_000,

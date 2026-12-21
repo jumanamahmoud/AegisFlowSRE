@@ -5,6 +5,7 @@ import { CircleCheck, CircleX, Loader2 } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 
+import { GateVerdict, HowCalibrationWorks } from "@/components/gate-explainer";
 import { ProblemAlert } from "@/components/question-sets";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -13,7 +14,7 @@ import { Alert } from "@/components/ui/field";
 import { ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { formatDateTime, type Tone } from "@/lib/format";
-import { calibrationRunning, gatePassed } from "@/lib/questions";
+import { accuracyNeeded, calibrationRunning, gatePassed } from "@/lib/questions";
 import type {
   CalibrationDetails,
   CalibrationRun,
@@ -42,7 +43,8 @@ export interface GateLook {
 }
 
 /** One pill for where a version's calibration stands. */
-export function gateLook(v: QuestionSetSummary | null, activeVersion: number): GateLook {
+export function gateLook(v: QuestionSetSummary | null, _activeVersion?: number): GateLook {
+  void _activeVersion; // the gate no longer depends on the version in use
   if (!v) return { text: "Nothing to test", tone: "neutral" };
   if (v.active) return { text: "Live", tone: "success" };
   const cal = v.calibration;
@@ -50,7 +52,6 @@ export function gateLook(v: QuestionSetSummary | null, activeVersion: number): G
   if (!cal?.status) return { text: "Not calibrated", tone: "neutral" };
   if (cal.status !== "completed") return { text: "Calibration failed", tone: "danger" };
   if (!cal.gate?.passed) return { text: "Failed", tone: "danger" };
-  if (cal.baseline_version !== activeVersion) return { text: "Out of date", tone: "warning" };
   return { text: v.status === "approved" ? "Approved" : "Passed", tone: "success" };
 }
 
@@ -171,7 +172,7 @@ export function SetupStrip({
                   : "Ready to approve and switch on for live triage."
                 : tested.calibration?.status === "completed"
                   ? "Fix the wording or the test alerts, then run it again."
-                  : "Run its calibration against the version in use."
+                  : "Run its calibration on the test alerts."
         }
         current={current === 3}
       />
@@ -199,17 +200,10 @@ function Tile({ name, value, note, good }: { name: string; value: string; note: 
   );
 }
 
-const DOWNGRADE = "serious alerts rated lower than with the version in use: ";
-
-function downgrades(failures: string[] | undefined): string[] {
-  const line = (failures ?? []).find((f) => f.startsWith(DOWNGRADE));
-  return line ? line.slice(DOWNGRADE.length).split(", ").filter(Boolean) : [];
-}
-
-function categoryText(c: CategoryChanges | undefined, cal: Pick<CalibrationDetails, "candidate" | "baseline">) {
+function categoryText(c: CategoryChanges | null | undefined, cal: Pick<CalibrationDetails, "candidate" | "baseline">) {
   const cand = c?.candidate ?? cal.candidate?.metrics.category_correct;
   const base = c?.baseline ?? cal.baseline?.metrics.category_correct;
-  if (cand === undefined || base === undefined) return null;
+  if (cand === undefined) return null;
   return { cand, base, total: c?.total ?? cal.candidate?.metrics.total, margin: c?.margin, noise: c?.within_noise };
 }
 
@@ -217,45 +211,43 @@ function GateTiles({ cal }: { cal: CalibrationDetails }) {
   const m = cal.candidate?.metrics;
   const unknownAlerts = (cal.alert_set?.alerts ?? []).filter((a) => a.expected_category === "unknown").length;
   const notRouted = m?.unknown_not_reviewed.length ?? 0;
-  const cat = categoryText(cal.category_changes, cal);
-  const down = downgrades(cal.gate?.failures);
+  const needed = m ? accuracyNeeded(m.total, cal.accuracy_floor) : 0;
+  const base = cal.baseline;
   return (
     <div className="grid gap-3 sm:grid-cols-2">
       <Tile
-        name="Missed serious alerts"
-        value={`${m?.missed_serious.length ?? 0} missed`}
-        note="Safety target: 0"
+        name="Serious alerts that skip the AI"
+        value={`${m?.missed_serious.length ?? 0} of them`}
+        note="Rule 1: must be 0. High and Critical alerts always get the AI analysis."
         good={(m?.missed_serious.length ?? 0) === 0}
       />
       <Tile
-        name={'"Unknown" alerts sent to a person'}
-        value={notRouted ? `${notRouted} not sent` : "100% sent"}
+        name="Unclear alerts sent to a person"
+        value={notRouted ? `${notRouted} not sent` : "All sent"}
         note={
           notRouted
-            ? `${notRouted} of ${unknownAlerts || notRouted} would skip review`
+            ? `Rule 2: ${notRouted} of ${unknownAlerts || notRouted} "unknown" alerts would not be checked by a person`
             : unknownAlerts
-              ? `All ${unknownAlerts} flagged for a person`
-              : "No unknown alerts in this test"
+              ? `Rule 2: all ${unknownAlerts} "unknown" alerts are flagged for a person`
+              : "Rule 2: no unclear alerts in this test"
         }
         good={notRouted === 0}
       />
       <Tile
-        name={`Category accuracy vs v${cal.baseline_version ?? 0}`}
-        value={cat ? `${cat.cand} / ${cat.base}` : "–"}
-        note={
-          !cat
-            ? "Not measured"
-            : cat.margin
-              ? `Out of ${cat.total}; runs vary by up to ±${cat.margin}`
-              : `Right out of ${cat.total}, this version vs the one in use`
-        }
-        good={cat ? cat.cand >= cat.base : null}
+        name="Right category"
+        value={m ? `${m.category_correct} of ${m.total}` : "–"}
+        note={m ? `Rule 3: at least ${needed} (${Math.round((cal.accuracy_floor ?? 0.8) * 100)}%) needed` : "Not measured"}
+        good={m ? m.category_correct >= needed : null}
       />
       <Tile
-        name="Serious alerts rated lower"
-        value={`${down.length} ${down.length === 1 ? "alert" : "alerts"}`}
-        note="Checked against the fixed severity rubric"
-        good={down.length === 0}
+        name={base ? `Version ${base.version}, same profile` : "Earlier version"}
+        value={base ? `${base.metrics.category_correct} of ${base.metrics.total}` : "None"}
+        note={
+          base
+            ? "Right categories with the previous version, for comparison only"
+            : "No earlier approved version of this profile to compare with"
+        }
+        good={null}
       />
     </div>
   );
@@ -272,7 +264,8 @@ const CONFIRM: Record<Action, { title: string; label: string; body: (v: number) 
   activate: {
     title: "Activate this version?",
     label: "Activate",
-    body: (v) => `New alerts are triaged with version ${v} straight away. You can roll back to the built-in at any time.`,
+    body: (v) =>
+      `New alerts are rated with version ${v}'s questions straight away. The version in use now is retired: it is kept and can be activated again at any time. Incidents already triaged keep their ratings.`,
   },
 };
 
@@ -288,7 +281,11 @@ function historyRows(set: QuestionSetDetail): HistoryRow[] {
   const rows: HistoryRow[] = [];
   const cal = set.calibration_details;
   const text = (c: ReturnType<typeof categoryText>) =>
-    c ? `${c.cand} vs ${c.base}${c.noise && c.cand !== c.base ? " (noise)" : ""}` : "–";
+    !c
+      ? "–"
+      : c.base === undefined
+        ? `${c.cand} of ${c.total ?? "?"}`
+        : `${c.cand} vs ${c.base}${c.noise && c.cand !== c.base ? " (noise)" : ""}`;
   const verdict = (status: string | undefined, passed: boolean | undefined): GateLook =>
     status === "running"
       ? { text: "Running", tone: "info" }
@@ -391,7 +388,7 @@ export function GateCard({
             <h3 className="text-lg font-semibold tracking-tight">Version {version} calibration gate</h3>
             <p className="font-mono text-xs text-muted-foreground tabular-nums">
               {cal?.status
-                ? `Run #${(data.calibration_history?.length ?? 0) + 1} · compared side by side with v${cal.baseline_version ?? 0}`
+                ? `Run #${(data.calibration_history?.length ?? 0) + 1}${cal.baseline_version ? ` · compared with v${cal.baseline_version}` : ""}`
                 : "Not calibrated yet"}
               {cal?.samples ? ` · ${cal.samples} labelled test alerts` : ""}
             </p>
@@ -412,6 +409,7 @@ export function GateCard({
 
         {cal?.status === "completed" && cal.candidate ? (
           <>
+            <GateVerdict cal={cal} />
             <GateTiles cal={cal} />
             {!cal.gate?.passed && cal.gate?.failures.length ? (
               <ul className="list-disc space-y-0.5 pl-5 text-sm text-destructive">
@@ -422,12 +420,7 @@ export function GateCard({
                 ))}
               </ul>
             ) : null}
-            {cal.baseline_version !== activeVersion && !data.active ? (
-              <Alert tone="warning">
-                It was compared with version {cal.baseline_version}, but version {activeVersion} is active now. Run the
-                calibration again before approving.
-              </Alert>
-            ) : null}
+            <HowCalibrationWorks floor={cal.accuracy_floor} />
           </>
         ) : running ? (
           <p className="text-sm text-muted-foreground">
@@ -442,8 +435,8 @@ export function GateCard({
           <p className="text-sm text-muted-foreground">This version is in use for live triage.</p>
         ) : (
           <p className="text-sm text-muted-foreground">
-            Open the version and run its calibration: every test alert is rated with this wording and with the version
-            in use, side by side.
+            Open the version and run its calibration: every test alert is rated with this wording and checked against
+            the three rules of the gate.
           </p>
         )}
 

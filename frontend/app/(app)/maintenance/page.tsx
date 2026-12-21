@@ -2,7 +2,7 @@
 
 // Planned maintenance (FR-4, FR-46). While a window is active, alerts for that
 // service are recorded but open no incident and disturb nobody. Everyone can
-// see the windows; responders and admins can plan one or end it early.
+// see the windows; administrators plan them and end them early.
 
 import { cn } from "cn";
 import { useCallback, useState } from "react";
@@ -15,12 +15,15 @@ import { ApiError } from "@/lib/api";
 import { hasRole, useAuth, useMe } from "@/lib/auth";
 import {
   type Tone,
+  clockText,
   dateToLocalInput,
   formatDateTime,
   localInputToIso,
   windowState,
   zoneAbbreviation,
+  zonedParts,
 } from "@/lib/format";
+import { getPreferences } from "@/lib/preferences";
 import type { MaintenanceWindow } from "@/lib/types";
 import { useQuery } from "@/lib/use-query";
 import { validateWindow, type WindowErrors } from "@/lib/validation";
@@ -42,21 +45,27 @@ function windowLook(w: MaintenanceWindow, now: Date = new Date()): WindowLook {
   return { text: "Ended", tone: "success", past: true };
 }
 
-const time = (d: Date) => d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+const time = (d: Date) => {
+  const p = zonedParts(d);
+  return clockText(p.hour, p.minute);
+};
 
 function sameDay(a: Date, b: Date) {
-  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  const x = zonedParts(a);
+  const y = zonedParts(b);
+  return x.year === y.year && x.month === y.month && x.day === y.day;
 }
 
 /** "" today, "Sun" within a week either way, else "17 Dec". */
 function dayLabel(d: Date, now: Date) {
   if (sameDay(d, now)) return "";
   const days = Math.abs(d.getTime() - now.getTime()) / 86_400_000;
-  if (days < 6) return d.toLocaleDateString("en-GB", { weekday: "short" });
-  return d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+  const zone = getPreferences().timeZone ?? undefined;
+  if (days < 6) return d.toLocaleDateString("en-GB", { weekday: "short", timeZone: zone });
+  return d.toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: zone });
 }
 
-/** "14:00 – 16:00", "Sun 02:00 – 03:30" or "17 Dec 04:00 – 18 Dec 01:00", in the browser's time zone. */
+/** "14:00 – 16:00", "Sun 02:00 – 03:30" or "17 Dec 04:00 – 18 Dec 01:00", in the viewer's time zone. */
 function windowText(w: { starts_at: string; ends_at: string }, now: Date = new Date()): string {
   const s = new Date(w.starts_at);
   const e = new Date(w.ends_at);
@@ -71,7 +80,7 @@ export default function MaintenancePage() {
   const windows = useQuery("maintenance-windows", () => api.listMaintenanceWindows(PAST_DAYS), {
     intervalMs: () => 30_000,
   });
-  const canEdit = hasRole(me, "responder");
+  const canEdit = hasRole(me, "admin"); // planning maintenance is an administrator's job
   const zone = zoneAbbreviation();
 
   return (

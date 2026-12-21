@@ -256,9 +256,14 @@ class Escalator:
         if kind == "schedule":
             schedule = self.store.get_schedule(target.get("schedule_id", ""))
             return f"{schedule['name']} on-call" if schedule else "a deleted schedule"
-        if kind == "admins":
-            return "all administrators"
+        if kind in ("responders", "admins"):  # "admins": steps saved before administrators stopped being paged
+            return "all responders"
         return self._person(target.get("user_id", ""))["name"]
+
+    def _pageable(self, user_id: str | None) -> bool:
+        """Only active responders are paged: administrators don't work on incidents."""
+        p = self._person(user_id or "")
+        return bool(user_id) and p["active"] and p["role"] == "responder"
 
     def _targets(self, target: dict, now: datetime) -> tuple[str, list[str]]:
         """Who a step pages right now: (label, active user ids)."""
@@ -268,13 +273,12 @@ class Escalator:
             if not schedule:
                 return "a deleted schedule", []
             who = who_is_on_call(schedule, self.store.overrides(schedule["id"]), now)["user_id"]
-            users = [who] if who and self._person(who)["active"] else []
+            users = [who] if self._pageable(who) else []
             return f"{schedule['name']} on-call", users
-        if kind == "admins":
-            users = [u for u, p in self._people().items() if p["role"] == "admin" and p["active"]]
-            return "all administrators", sorted(users)
+        if kind in ("responders", "admins"):
+            return "all responders", sorted(u for u in self._people() if self._pageable(u))
         user = target.get("user_id", "")
-        return self._person(user)["name"], [user] if self._person(user)["active"] else []
+        return self._person(user)["name"], [user] if self._pageable(user) else []
 
     def _notify(self, incident: dict, users: list[str], label: str, step: int, steps: int, round_: int,
                 due: datetime, next_label: str | None) -> dict:

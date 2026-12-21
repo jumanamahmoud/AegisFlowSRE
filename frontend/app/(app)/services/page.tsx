@@ -24,7 +24,7 @@ interface ServiceState {
 
 /**
  * What a service is going through right now, from its current incidents:
- * the worst Open one ("1 Critical"), else "Mitigating", else "Healthy".
+ * the worst Open one ("1 Critical"), else "Being fixed" (Mitigating), else "None".
  */
 function serviceState(open: Incident[], mitigating: Incident[]): ServiceState {
   if (open.length) {
@@ -34,8 +34,8 @@ function serviceState(open: Incident[], mitigating: Incident[]): ServiceState {
     const severity = atWorst[0].severity ?? "";
     return { label: `${atWorst.length} ${severity}`, tone: severityTone(severity) };
   }
-  if (mitigating.length) return { label: "Mitigating", tone: "info" };
-  return { label: "Healthy", tone: "success" };
+  if (mitigating.length) return { label: "Being fixed", tone: "info" };
+  return { label: "None", tone: "success" };
 }
 
 function byService(list: Incident[] | undefined): Map<string, Incident[]> {
@@ -159,8 +159,12 @@ export default function ServicesPage() {
                     <th scope="col" className="px-4 py-2.5">
                       Dependencies
                     </th>
-                    <th scope="col" className="px-4 py-2.5">
-                      Status
+                    <th
+                      scope="col"
+                      className="px-4 py-2.5"
+                      title="This service's active incidents: the most severe one still waiting to be picked up, or Being fixed"
+                    >
+                      Open incidents
                     </th>
                   </tr>
                 </thead>

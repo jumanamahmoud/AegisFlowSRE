@@ -33,7 +33,7 @@ from pydantic import BaseModel, Field, field_validator
 from supabase import Client
 
 from core.api_keys import MachinePrincipal, get_machine_principal
-from core.auth import Principal, Role, require_role
+from core.auth import Principal, Role, require_responder, require_role
 from core.logging import request_id_var
 from database.alert_store import AlertNotFoundError, AlertStore
 from database.incident_store import IncidentStore
@@ -312,7 +312,7 @@ def _handle_sns_control(payload: dict, machine: MachinePrincipal, sb: Client, co
 def submit_manual_alert(
     payload: ManualAlertRequest,
     intake: AlertIntake = Depends(get_alert_intake),
-    user: Principal = Depends(require_role(Role.RESPONDER)),
+    user: Principal = Depends(require_responder()),
 ) -> IntakeResultResponse:
     """Enter an alert by hand (FR-2). Same rules as webhooks: repeats attach to
     the open incident, and maintenance windows are respected."""

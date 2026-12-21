@@ -214,6 +214,23 @@ def get_current_user(
     return Principal(user_id=user_id, email=claims.get("email"), role=role)
 
 
+def require_responder() -> Callable[..., Principal]:
+    """Dependency: the caller must have the responder role itself. Administrators
+    set AegisFlow up (people, triage, maintenance, services) but don't work on
+    incidents, so they don't pass this even though they outrank responders."""
+
+    def dependency(user: Principal = Depends(get_current_user)) -> Principal:
+        if user.role != Role.RESPONDER:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Only responders work on incidents (you are '{user.role.value}')",
+            )
+        return user
+
+    dependency.__name__ = "require_responder_only"
+    return dependency
+
+
 def require_role(minimum: Role) -> Callable[..., Principal]:
     """Dependency factory: the caller must be signed in with at least ``minimum``."""
 

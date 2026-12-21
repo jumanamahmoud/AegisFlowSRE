@@ -22,6 +22,7 @@ What "better" means, in priority order:
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import asdict, dataclass
 from itertools import product
 
@@ -210,6 +211,9 @@ def render_report(results: list[dict], current: TriagePolicy, ranked: list[tuple
 #: a measurable gain or loss. Kept at the larger figure seen.
 NOISE_MARGIN = 2
 
+#: The share of test alerts a question set must put in the right category to pass the gate.
+ACCURACY_FLOOR = 0.8
+
 
 def answer_breakdown(results: list[dict]) -> dict:
     """Wrong categories split into cautious ("unknown": a person looks at
@@ -304,27 +308,32 @@ def severity_wording_changed(candidate_spec: dict | None, baseline_spec: dict | 
     return not _same_wording({"s": candidate_spec.get("severity")}, {"s": baseline_spec.get("severity")})
 
 
-def gate_check(candidate: Metrics, baseline: Metrics, downgrades: list[str] | None = None) -> dict:
-    """May the candidate question set be approved?
+def gate_check(candidate: Metrics, baseline: Metrics | None = None, downgrades: list[str] | None = None) -> dict:
+    """May the candidate question set be approved? Judged on its own results:
 
-    1. no serious alert would skip the AI analysis (can't be overridden)
+    1. no serious alert would skip the AI analysis
     2. every alert labelled "unknown" still goes to review
-    3. category accuracy is no worse than the version in use
-    4. when the severity wording changed: no serious alert is rated lower
-       than the version in use rates it, and below its label
-       (``downgrades``, from ``serious_downgrades``)
+    3. it puts at least ``ACCURACY_FLOOR`` of the test alerts in the right category
+
+    ``baseline`` and ``downgrades`` (the comparison with an earlier version of
+    the same profile) are accepted for older callers but never change the
+    verdict: the comparison is shown as information only (``gate_notes``).
     """
     failures = []
     if candidate.missed_serious:
         failures.append("serious alerts would skip the AI analysis: " + ", ".join(candidate.missed_serious))
     if candidate.unknown_not_reviewed:
         failures.append("'unknown' alerts would not be sent to review: " + ", ".join(candidate.unknown_not_reviewed))
-    if candidate.category_correct < baseline.category_correct:
-        failures.append(f"category accuracy drops from {baseline.category_correct} to "
-                        f"{candidate.category_correct} of {candidate.total}")
-    if downgrades:
-        failures.append("serious alerts rated lower than with the version in use: " + ", ".join(downgrades))
+    if candidate.total and candidate.category_correct < accuracy_needed(candidate.total):
+        failures.append(f"only {candidate.category_correct} of {candidate.total} alerts were put in the right "
+                        f"category; at least {accuracy_needed(candidate.total)} "
+                        f"({round(ACCURACY_FLOOR * 100)}%) are needed")
     return {"passed": not failures, "failures": failures}
+
+
+def accuracy_needed(total: int) -> int:
+    """How many of ``total`` test alerts must get the right category."""
+    return math.ceil(ACCURACY_FLOOR * total - 1e-9)
 
 
 def _downgrades_if_severity_changed(candidate, baseline, cand_results, base_results) -> list[str] | None:
@@ -413,24 +422,29 @@ def _without_mode(facts: dict, mode: str) -> dict | None:
 
 def compare_question_sets(samples: list[dict], candidate, baseline, policy: TriagePolicy,
                           classify_fn, facts_fn=None, **collect_kw) -> dict:
-    """Run both question sets on the same samples and apply the gate.
+    """Run the candidate on the samples and apply the gate, which judges it on
+    its own results. With a ``baseline`` (an earlier version of the same
+    profile) that runs on the same samples too, and the comparison is reported
+    as information that never changes the verdict. Without one there is no
+    comparison: ``baseline``, ``category_changes`` and ``gate_notes`` are empty.
 
     A sample that failed for either version is left out of both, so they are
     still compared on the same alerts, and the gate fails: an incomplete
     calibration can never approve a version.
     """
     cand_results, cand_failed = collect_results(samples, classify_fn, candidate, facts_fn, **collect_kw)
-    base_results, base_failed = collect_results(samples, classify_fn, baseline, facts_fn, **collect_kw)
+    base_results, base_failed = (collect_results(samples, classify_fn, baseline, facts_fn, **collect_kw)
+                                 if baseline is not None else ([], {}))
     failed = {**base_failed, **cand_failed}
     cand_results = [r for r in cand_results if r["id"] not in failed]
     base_results = [r for r in base_results if r["id"] not in failed]
-    cand, base = evaluate(cand_results, policy), evaluate(base_results, policy)
-    gate = gate_check(cand, base, _downgrades_if_severity_changed(candidate, baseline, cand_results, base_results))
+    cand = evaluate(cand_results, policy)
+    gate = gate_check(cand)
     if failed:
         gate = {"passed": False, "failures": [
             f"{len(failed)} of {len(samples)} alerts couldn't be classified (is Jev slow or down?): "
             + ", ".join(sorted(failed)) + "; calibrate again"] + gate["failures"]}
-    return {
+    out = {
         "samples": len(samples),
         "failed_samples": failed,
         "policy": {
@@ -439,15 +453,32 @@ def compare_question_sets(samples: list[dict], candidate, baseline, policy: Tria
             "min_category_confidence": policy.min_category_confidence,
             "min_severity_confidence": policy.min_severity_confidence,
         },
+        "accuracy_floor": ACCURACY_FLOOR,
         "candidate": {"version": candidate.version, "metrics": cand.as_dict()},
-        "baseline": {"version": baseline.version, "metrics": base.as_dict()},
+        "baseline": None,
         "gate": gate,
-        "gate_notes": gate_notes(cand, base, cand_results, base_results,
-                                 getattr(candidate, "spec", None), getattr(baseline, "spec", None)),
-        "answers": {"candidate": answer_breakdown(cand_results), "baseline": answer_breakdown(base_results)},
+        "gate_notes": [],
+        "answers": {"candidate": answer_breakdown(cand_results), "baseline": None},
+        "category_changes": None,
+        "results": {"candidate": cand_results, "baseline": []},
+    }
+    if baseline is None:
+        return out
+    base = evaluate(base_results, policy)
+    notes = gate_notes(cand, base, cand_results, base_results,
+                       getattr(candidate, "spec", None), getattr(baseline, "spec", None))
+    downgrades = _downgrades_if_severity_changed(candidate, baseline, cand_results, base_results)
+    if downgrades:
+        notes.append(f"Serious alerts rated lower than with version {baseline.version}: " + ", ".join(downgrades)
+                     + " (worth a look, not part of the gate).")
+    out.update({
+        "baseline": {"version": baseline.version, "metrics": base.as_dict()},
+        "gate_notes": notes,
+        "answers": {"candidate": out["answers"]["candidate"], "baseline": answer_breakdown(base_results)},
         "category_changes": category_changes(cand_results, base_results),
         "results": {"candidate": cand_results, "baseline": base_results},
-    }
+    })
+    return out
 
 
 def compare_many(samples: list[dict], candidates: dict, baseline, policy: TriagePolicy, classify_fn,
@@ -471,8 +502,7 @@ def compare_many(samples: list[dict], candidates: dict, baseline, policy: Triage
            "candidates": {}}
     for name, results in cand_results.items():
         metrics = evaluate(keep(results), policy)
-        gate = gate_check(metrics, base, _downgrades_if_severity_changed(
-            candidates[name], baseline, keep(results), keep(base_results)))
+        gate = gate_check(metrics)
         if failed:
             gate = {"passed": False, "failures": [
                 f"{len(failed)} of {len(samples)} alerts couldn't be classified: "

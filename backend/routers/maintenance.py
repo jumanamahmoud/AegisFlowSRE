@@ -9,8 +9,8 @@ While a window is active for a service, its alerts are recorded (status
 GET  /maintenance-windows                 viewer     current and upcoming windows, each with how many
                                                      alerts it suppressed (?past_days=N adds windows that
                                                      ended or were cancelled in the last N days)
-POST /maintenance-windows                 responder  schedule a window (audited)
-POST /maintenance-windows/{id}/cancel     responder  end/cancel a window early (audited)
+POST /maintenance-windows                 admin      schedule a window (audited)
+POST /maintenance-windows/{id}/cancel     admin      end/cancel a window early (audited)
 """
 
 from __future__ import annotations
@@ -98,7 +98,7 @@ def list_windows(
 def create_window(
     payload: WindowCreateRequest,
     sb: Client = Depends(get_supabase),
-    user: Principal = Depends(require_role(Role.RESPONDER)),
+    user: Principal = Depends(require_role(Role.ADMIN)),
 ) -> WindowResponse:
     starts = payload.starts_at or datetime.now(timezone.utc)
     row = AlertStore(sb).create_window(payload.service_id, starts, payload.ends_at, payload.reason, user.actor)
@@ -116,7 +116,7 @@ def create_window(
 def cancel_window(
     window_id: str,
     sb: Client = Depends(get_supabase),
-    user: Principal = Depends(require_role(Role.RESPONDER)),
+    user: Principal = Depends(require_role(Role.ADMIN)),
 ) -> WindowResponse:
     try:
         row = AlertStore(sb).cancel_window(window_id, user.actor)

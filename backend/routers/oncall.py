@@ -4,7 +4,7 @@ backend/routers/oncall.py
 On-call schedules (FR-20), escalation policies (FR-21), paging and the
 dashboard's notifications.
 
-GET    /oncall/people                     viewer   people who can be on call (responders and admins)
+GET    /oncall/people                     viewer   people who can be on call (active responders)
 GET    /oncall/schedules?days=28          viewer   schedules, who is on call now and next, their shifts
 POST   /oncall/schedules                  admin    add a schedule
 PUT    /oncall/schedules/{id}             admin    change one (name, zone, handover, people in order)
@@ -80,7 +80,7 @@ def _people(sb: Client) -> dict[str, dict]:
             "user_id": r["user_id"], "email": emails.get(r["user_id"]), "role": r.get("role"),
             "display_name": r.get("display_name"), "time_zone": r.get("time_zone"),
             "active": not r.get("disabled_at"),
-            "can_be_on_call": r.get("role") in ("responder", "admin") and not r.get("disabled_at"),
+            "can_be_on_call": r.get("role") == "responder" and not r.get("disabled_at"),
             "slack_user_id": r.get("slack_user_id"), "texts": bool(r.get("sms_pages") and r.get("phone")),
         }
         for r in rows
@@ -98,7 +98,9 @@ def _brief(people: dict[str, dict], user_id: str | None) -> dict | None:
         return None
     p = people.get(user_id)
     return {"user_id": user_id, "name": _name(p) or "Someone no longer here", "email": (p or {}).get("email"),
-            "active": bool(p and p["active"])}
+            "active": bool(p and p["active"]),
+            # Only active responders are paged; an administrator left on a rota is skipped.
+            "pageable": bool(p and p["can_be_on_call"])}
 
 
 @router.get("/oncall/people")
@@ -138,7 +140,7 @@ def _check_schedule(sb: Client, store: OncallStore, payload: ScheduleInput, sche
     people = _people(sb)
     for uid in payload.members:
         if not (people.get(uid) or {}).get("can_be_on_call"):
-            raise _problem(422, "Only active responders and administrators can be on call")
+            raise _problem(422, "Only active responders can be on call")
     return {"name": name, "time_zone": payload.time_zone, "starts_on": payload.starts_on.isoformat(),
             "handover_time": payload.handover_time, "members": payload.members}
 
@@ -146,7 +148,7 @@ def _check_schedule(sb: Client, store: OncallStore, payload: ScheduleInput, sche
 def _reach(people: dict[str, dict], user_id: str | None) -> list[str]:
     """How a page would reach this person: "slack", "email", "sms" (only the ones set up)."""
     p = people.get(user_id or "")
-    if not p:
+    if not p or not p["can_be_on_call"]:
         return []
     return reach_channels(email=p.get("email"), slack_user_id=p.get("slack_user_id"), texts=p["texts"])
 
@@ -249,7 +251,7 @@ def add_override(schedule_id: str, payload: OverrideInput, sb: Client = Depends(
         raise _problem(422, "Cover can last up to 60 days; change the rotation for longer")
     people = _people(sb)
     if not (people.get(payload.user_id) or {}).get("can_be_on_call"):
-        raise _problem(422, "Only active responders and administrators can be on call")
+        raise _problem(422, "Only active responders can be on call")
     row = store.add_override({"schedule_id": schedule_id, "user_id": payload.user_id,
                               "starts_at": starts.isoformat(), "ends_at": ends.isoformat(),
                               "note": (payload.note or "").strip() or None}, user.actor)
@@ -276,7 +278,7 @@ def remove_override(override_id: str, sb: Client = Depends(get_supabase), user: 
 
 
 class StepTarget(BaseModel):
-    kind: Literal["schedule", "admins", "user"]
+    kind: Literal["schedule", "responders", "admins", "user"]  # "admins": old name for "responders"
     schedule_id: Optional[str] = None
     user_id: Optional[str] = None
 
@@ -300,8 +302,8 @@ def _step_label(target: dict, schedules: dict[str, dict], people: dict[str, dict
     if kind == "schedule":
         s = schedules.get(target.get("schedule_id") or "")
         return f"{s['name']} on-call" if s else "a deleted schedule"
-    if kind == "admins":
-        return "all administrators"
+    if kind in ("responders", "admins"):
+        return "all responders"
     return _name(people.get(target.get("user_id") or "")) or "someone no longer here"
 
 
@@ -332,10 +334,10 @@ def _check_policy(sb: Client, store: OncallStore, payload: PolicyInput, policy: 
             target = {"kind": "schedule", "schedule_id": t.schedule_id}
         elif t.kind == "user":
             if not (people.get(t.user_id or "") or {}).get("can_be_on_call"):
-                raise _problem(422, "A step pages someone who isn't an active responder or administrator")
+                raise _problem(422, "A step pages someone who isn't an active responder")
             target = {"kind": "user", "user_id": t.user_id}
         else:
-            target = {"kind": "admins"}
+            target = {"kind": "responders"}
         steps.append({"target": target, "wait_minutes": s.wait_minutes})
     is_default = bool(policy and policy.get("is_default"))
     services = [] if is_default else sorted({sid.strip() for sid in payload.service_ids if sid.strip()})

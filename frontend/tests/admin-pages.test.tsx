@@ -136,6 +136,9 @@ describe("maintenance helpers", () => {
 
 describe("Maintenance page", () => {
   const rows = () => screen.getAllByRole("row").slice(1);
+  beforeEach(() => {
+    auth.state.me = admin; // planning maintenance is an administrator's job
+  });
 
   it("lists current, upcoming and recently ended windows with what each suppressed", async () => {
     auth.api.listMaintenanceWindows.mockResolvedValue([
@@ -156,17 +159,20 @@ describe("Maintenance page", () => {
     expect(early).toHaveTextContent("Ended early by ana@example.com");
     expect(early).toHaveTextContent("Ended early0 alertsArchived");
     expect(within(ended).queryByRole("button")).toBeNull();
-    // Same day: only times.
-    expect(within(active).getByText(/^\d\d:\d\d – \d\d:\d\d$/)).toBeInTheDocument();
+    // Same day: only times (near midnight the end falls on the next day, which then gets its day).
+    expect(within(active).getByText(/^\d\d:\d\d – ([A-Z][a-z]{2} )?\d\d:\d\d$/)).toBeInTheDocument();
   });
 
-  it("shows viewers the windows without the form or buttons", async () => {
-    auth.state.me = viewer;
-    render(<MaintenancePage />);
-    expect(await screen.findByText("Active now")).toBeInTheDocument();
-    expect(screen.queryByRole("form", { name: "Plan a window" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "End early" })).toBeNull();
-  });
+  it.each([["viewers", viewer], ["responders", responder]])(
+    "shows %s the windows without the form or buttons",
+    async (_, who) => {
+      auth.state.me = who;
+      render(<MaintenancePage />);
+      expect(await screen.findByText("Active now")).toBeInTheDocument();
+      expect(screen.queryByRole("form", { name: "Plan a window" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "End early" })).toBeNull();
+    },
+  );
 
   it("says when nothing is planned", async () => {
     auth.api.listMaintenanceWindows.mockResolvedValue([]);
@@ -235,10 +241,9 @@ async function pick(item: string) {
   await userEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: item }));
 }
 
-async function invite(fields: { email?: string; name?: string; role?: string }) {
+async function invite(fields: { email?: string; role?: string }) {
   const form = await screen.findByRole("form", { name: "Invite a person" });
   if (fields.email) await userEvent.type(within(form).getByLabelText("Email"), fields.email);
-  if (fields.name) await userEvent.type(within(form).getByLabelText("Name (optional)"), fields.name);
   if (fields.role) await userEvent.selectOptions(within(form).getByLabelText("Role"), fields.role);
   return form;
 }
@@ -285,17 +290,18 @@ describe("Adding people (FR-55)", () => {
     expect(within(ana).getByText("Last signed in 14 Dec 2026, 08:00")).toBeInTheDocument();
   });
 
-  it("invites a person by email with a name and role", async () => {
+  it("invites a person by email and role, with no name field", async () => {
     render(<AdminPage />);
     const form = await invite({});
     await userEvent.click(within(form).getByRole("button", { name: "Invite person" }));
     expect(within(form).getByText("Enter an email address, e.g. name@company.com.")).toBeInTheDocument();
     expect(auth.api.inviteUser).not.toHaveBeenCalled();
-    await invite({ email: "new@example.com", name: "Nia New" });
+    expect(within(form).queryByLabelText(/Name/)).toBeNull();
+    await invite({ email: "new@example.com" });
     await userEvent.click(within(form).getByRole("button", { name: "Invite person" }));
     await waitFor(() =>
       expect(auth.api.inviteUser).toHaveBeenCalledWith(
-        { email: "new@example.com", role: "responder", delivery: "email", display_name: "Nia New" },
+        { email: "new@example.com", role: "responder", delivery: "email" },
         "http://localhost:3000/welcome",
       ),
     );
@@ -452,24 +458,11 @@ describe("Admin page", () => {
     expect(within(dialog).getByLabelText("Your password")).toHaveValue("");
   });
 
-  it("lists recent administrator changes", async () => {
+  it("no longer lists administrator changes (they moved to Settings › History)", async () => {
     auth.state.me = admin;
-    auth.api.adminChanges.mockResolvedValue([
-      {
-        occurred_at: "2026-12-14T09:00:00",
-        event_type: "user.role_changed",
-        actor: "ana@example.com",
-        user_id: "u2",
-        email: "vic@example.com",
-        from: "viewer",
-        to: "admin",
-      },
-    ]);
     render(<AdminPage />);
-    const list = await screen.findByRole("list", { name: "Administrator changes" });
-    expect(within(list).getByText("vic@example.com")).toBeInTheDocument();
-    expect(within(list).getByText(/made an administrator/)).toBeInTheDocument();
-    expect(within(list).getByText(/by ana@example.com/)).toBeInTheDocument();
+    await screen.findByText("Grafana production");
+    expect(screen.queryByRole("list", { name: "Administrator changes" })).toBeNull();
   });
 
   it("shows a refused role change", async () => {
@@ -482,14 +475,13 @@ describe("Admin page", () => {
     expect(await screen.findByText("User not found")).toBeInTheDocument();
   });
 
-  it("lists keys without their secret, and marks revoked ones", async () => {
+  it("lists active keys without their secret; revoked ones are left to History", async () => {
     auth.state.me = admin;
     render(<AdminPage />);
     expect(await screen.findByText("Grafana production")).toBeInTheDocument();
-    expect(screen.getAllByText("afk_ab12••••").length).toBe(2);
-    expect(screen.getByText(/Revoked 2 Dec 2026, 08:00 by ana@example.com/)).toBeInTheDocument();
+    expect(screen.getAllByText("afk_ab12••••").length).toBe(1);
+    expect(screen.queryByText(/Revoked 2 Dec 2026/)).toBeNull();
     expect(screen.getAllByRole("button", { name: "Revoke" })).toHaveLength(1);
-    expect(screen.getAllByText("Never").length).toBe(2);
   });
 
   it("creates a key in a dialog and shows it once with setup instructions", async () => {

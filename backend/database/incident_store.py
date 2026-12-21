@@ -346,6 +346,14 @@ class IncidentStore:
         )
         return rows[0]
 
+    def is_active_responder(self, user_id: str | None) -> bool:
+        """Whether this person can work on incidents now: the responder role and
+        not switched off. An owner who no longer is leaves the incident free."""
+        if not user_id:
+            return False
+        rows = self._sb.table("user_roles").select("role, disabled_at").eq("user_id", user_id).execute().data
+        return bool(rows) and rows[0].get("role") == "responder" and not rows[0].get("disabled_at")
+
     def complete_review(self, incident_id: str, actor: str, note: str | None = None) -> dict:
         """Clear the needs-review flag (FR-14). Raises ``ReviewNotPendingError``
         if no review is pending (compare-and-set, so two reviewers can't both)."""

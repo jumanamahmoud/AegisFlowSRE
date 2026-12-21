@@ -1,5 +1,6 @@
 // Plain-language labels and formatting for the dashboard (NFR usability).
 
+import { getPreferences } from "@/lib/preferences";
 import type { AnalysisStatus, AuditEvent, Disposition, Incident, IncidentStatus } from "./types";
 
 export type Tone = "neutral" | "info" | "success" | "warning" | "danger";
@@ -146,9 +147,11 @@ export function formatTimeShort(iso: string | null | undefined, now: Date = new 
   if (!iso) return "—";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  if (d.toDateString() === now.toDateString()) return time;
-  return `${d.getDate()} ${d.toLocaleString("en-GB", { month: "short" })} ${time}`;
+  const p = zonedParts(d);
+  const today = zonedParts(now);
+  const time = clockText(p.hour, p.minute);
+  if (p.year === today.year && p.month === today.month && p.day === today.day) return time;
+  return `${p.day} ${monthName(p.month)} ${time}`;
 }
 
 /** "4m ago", "2h ago", "3d ago". */
@@ -161,9 +164,9 @@ export function agoText(iso: string | null | undefined, now: Date = new Date()):
   return hours < 48 ? `${hours}h ago` : `${Math.round(hours / 24)}d ago`;
 }
 
-/** The browser's time zone abbreviation, e.g. "GMT+8" or "PST". */
-export function zoneAbbreviation(at: Date = new Date()): string {
-  const part = new Intl.DateTimeFormat(undefined, { timeZoneName: "short" })
+/** The viewer's time zone abbreviation, e.g. "GMT+8" or "PST". */
+export function zoneAbbreviation(at: Date = new Date(), timeZone: string | null = getPreferences().timeZone): string {
+  const part = new Intl.DateTimeFormat(undefined, { timeZoneName: "short", ...(timeZone ? { timeZone } : {}) })
     .formatToParts(at)
     .find((p) => p.type === "timeZoneName");
   return part?.value ?? "";
@@ -184,14 +187,83 @@ function pad(n: number): string {
   return String(n).padStart(2, "0");
 }
 
-/** "25 Nov 2026, 16:18" in the viewer's time zone, always 24-hour. */
+interface ZonedParts {
+  year: number;
+  /** 0-11 */
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  second: number;
+  /** 0 (Sunday) to 6 */
+  weekday: number;
+}
+
+const WEEKDAY_INDEX: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+
+/** The calendar parts of ``d`` in ``timeZone`` (default: the viewer's, from Settings or the computer). */
+export function zonedParts(d: Date, timeZone: string | null = getPreferences().timeZone): ZonedParts {
+  if (!timeZone) {
+    return {
+      year: d.getFullYear(),
+      month: d.getMonth(),
+      day: d.getDate(),
+      hour: d.getHours(),
+      minute: d.getMinutes(),
+      second: d.getSeconds(),
+      weekday: d.getDay(),
+    };
+  }
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+    hour: "numeric",
+    minute: "numeric",
+    second: "numeric",
+    weekday: "short",
+    hourCycle: "h23",
+  }).formatToParts(d);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "0";
+  return {
+    year: Number(get("year")),
+    month: Number(get("month")) - 1,
+    day: Number(get("day")),
+    hour: Number(get("hour")) % 24,
+    minute: Number(get("minute")),
+    second: Number(get("second")),
+    weekday: WEEKDAY_INDEX[get("weekday")] ?? 0,
+  };
+}
+
+function monthName(month: number): string {
+  return new Date(Date.UTC(2000, month, 1)).toLocaleString("en-GB", { month: "short", timeZone: "UTC" });
+}
+
+/** "16:18", or "4:18 pm" with the 12-hour clock chosen in Settings. */
+export function clockText(hour: number, minute: number, second?: number): string {
+  const rest = `${pad(minute)}${second === undefined ? "" : `:${pad(second)}`}`;
+  if (getPreferences().clock === "12") return `${hour % 12 || 12}:${rest} ${hour < 12 ? "am" : "pm"}`;
+  return `${pad(hour)}:${rest}`;
+}
+
+/** "25 Nov 2026, 16:18" in the viewer's time zone (24-hour unless the 12-hour clock is chosen). */
 export function formatDateTime(iso: string | null | undefined, opts: { seconds?: boolean } = {}): string {
   if (!iso) return "";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  const month = d.toLocaleString("en-GB", { month: "short" });
-  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}${opts.seconds ? `:${pad(d.getSeconds())}` : ""}`;
-  return `${d.getDate()} ${month} ${d.getFullYear()}, ${time}`;
+  const p = zonedParts(d);
+  return `${p.day} ${monthName(p.month)} ${p.year}, ${clockText(p.hour, p.minute, opts.seconds ? p.second : undefined)}`;
+}
+
+/** "25 Nov 2026" in the viewer's time zone. */
+export function formatDate(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const p = zonedParts(d);
+  return `${p.day} ${monthName(p.month)} ${p.year}`;
 }
 
 /** A datetime-local input value ("2026-11-25T14:30", local time) as an ISO time with timezone. */

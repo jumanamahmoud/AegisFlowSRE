@@ -75,7 +75,10 @@ def score_run(entry: dict, policy: TriagePolicy) -> dict:
             continue
         m = evaluate(res, policy)
         downgrades = serious_downgrades(res, base) if base is not None and arm != "builtin" else []
-        gate = gate_check(m, evaluate(base, policy), downgrades) if base is not None and arm != "builtin" else None
+        gate = gate_check(m) if base is not None and arm != "builtin" else None
+        if gate is not None and downgrades:  # this study also holds a severity wording to "no downgrades"
+            gate = {"passed": False, "failures": ["serious alerts rated lower than the built-in: "
+                                                  + ", ".join(downgrades)] + gate["failures"]}
         out[arm] = {**severity_counts(res), "total": m.total, "category_correct": m.category_correct,
                     "missed_serious": m.missed_serious, "downgrades": downgrades, "ai_runs": m.ai_runs,
                     "reviews": m.reviews, "gate": gate}

@@ -20,7 +20,6 @@ import { type Tone, formatDateTime, humanize } from "@/lib/format";
 import {
   ALERT_SOURCES,
   type AccountStatus,
-  type AdminChange,
   type AlertSourceName,
   type ApiKey,
   type ApiKeyCreated,
@@ -124,7 +123,6 @@ function People() {
   const [invite, setInvite] = useState<InviteResult | null>(null);
   const [pending, setPending] = useState<PendingAction | null>(null);
   const [roleChange, setRoleChange] = useState<RoleChange | null>(null);
-  const changes = useQuery("admin-changes", () => api.adminChanges());
   const activeAdmins = (users.data ?? []).filter(
     (u) => u.role === "admin" && u.status !== "switched_off",
   ).length;
@@ -138,7 +136,7 @@ function People() {
     setError(null);
     try {
       await work();
-      await Promise.all([users.refresh(), changes.refresh()]);
+      await users.refresh();
     } catch (err) {
       setError(err instanceof ApiError ? err.detail : failure);
     } finally {
@@ -153,7 +151,7 @@ function People() {
     try {
       await api.changeRole(user.user_id, to, password);
       setRoleChange(null);
-      await Promise.all([users.refresh(), changes.refresh()]);
+      await users.refresh();
     } finally {
       setSaving(null);
     }
@@ -280,7 +278,6 @@ function People() {
         </div>
       )}
 
-      <AdminChanges changes={changes.data} error={changes.error} />
 
       {roleChange ? (
         <RoleChangeDialog
@@ -392,6 +389,7 @@ function RoleChangeDialog({
 }) {
   const { user, to } = change;
   const serious = involvesAdmin(change);
+  const leaving = user.role === "responder" && to !== "responder";
   const name = personName(user);
   // Type the email (or, without one, the name) to confirm a change to administrator rights.
   const expected = (user.email ?? name).trim().toLowerCase();
@@ -450,6 +448,7 @@ function RoleChangeDialog({
           {ROLES.find((r) => r.value === to)?.help}. It takes effect on their
           next action.
         </p>
+        {leaving ? <LeavesOncall userId={user.user_id} /> : null}
         {serious ? (
           <>
             <p>
@@ -494,47 +493,35 @@ function RoleChangeDialog({
   );
 }
 
-const CHANGE_TEXT: Record<
-  AdminChange["event_type"],
-  (c: AdminChange) => string
-> = {
-  "user.role_changed": (c) =>
-    c.to === "admin"
-      ? "made an administrator"
-      : `no longer an administrator (now ${c.to ? ROLE_LABEL[c.to].toLowerCase() : "another role"})`,
-  "user.invited": () => "invited as an administrator",
-  "user.disabled": () => "administrator switched off",
-  "user.enabled": () => "administrator switched back on",
-  "user.removed": () => "administrator invitation removed",
-};
-
-function AdminChanges({
-  changes,
-  error,
-}: {
-  changes: AdminChange[] | undefined;
-  error: string | null;
-}) {
-  if (error || !changes || changes.length === 0) return null;
+/** What someone stops being part of when they stop being a responder: on-call is for responders only. */
+function LeavesOncall({ userId }: { userId: string }) {
+  const { api } = useAuth();
+  const schedules = useQuery("admin-leave-schedules", () => api.schedules(1));
+  const policies = useQuery("admin-leave-policies", () => api.policies());
+  if (!schedules.data || !policies.data) return null;
+  const rotas = schedules.data.filter((s) => s.members.some((m) => m.user_id === userId));
+  const emptied = rotas.filter((s) => s.members.length === 1).map((s) => s.name);
+  const covers = schedules.data.flatMap((s) => s.overrides).filter((o) => o.user_id === userId).length;
+  const steps = policies.data
+    .filter((p) => p.steps.some((st) => st.target.kind === "user" && st.target.user_id === userId))
+    .map((p) => p.name);
+  const items = [
+    rotas.length ? `taken off ${rotas.map((s) => s.name).join(", ")}` : null,
+    covers ? `${covers} upcoming cover shift${covers === 1 ? "" : "s"} cancelled` : null,
+    steps.length ? `removed from the steps of ${steps.join(", ")}` : null,
+  ].filter(Boolean);
   return (
-    <div className="rounded-xl border bg-card px-4 py-3 shadow-xs">
-      <h3 className="text-sm font-semibold">Administrator changes</h3>
-      <p className="text-xs text-muted-foreground">
-        Who gained or lost administrator rights in the last 30 days. Check
-        anything you didn&apos;t expect.
+    <div className="space-y-1">
+      <p>
+        On-call is for responders only, so any incident they are working on is freed for others
+        {items.length ? <>, and they are {items.join("; ")}.</> : "."}
       </p>
-      <ul className="mt-2 space-y-1 text-sm" aria-label="Administrator changes">
-        {changes.map((c) => (
-          <li key={`${c.occurred_at}-${c.event_type}-${c.user_id}`}>
-            <span className="font-medium">{c.email ?? c.user_id}</span>{" "}
-            {CHANGE_TEXT[c.event_type](c)}
-            <span className="text-xs text-muted-foreground">
-              {" "}
-              · {formatDateTime(c.occurred_at)} by {c.actor}
-            </span>
-          </li>
-        ))}
-      </ul>
+      {emptied.length ? (
+        <Alert tone="warning">
+          {emptied.join(", ")} will have nobody on call. Add a responder to {emptied.length === 1 ? "it" : "them"} on
+          the Schedule page.
+        </Alert>
+      ) : null}
     </div>
   );
 }
@@ -542,7 +529,6 @@ function AdminChanges({
 function InviteForm({ onInvited }: { onInvited: (r: InviteResult) => void | Promise<void> }) {
   const { api } = useAuth();
   const [email, setEmail] = useState("");
-  const [name, setName] = useState("");
   const [role, setRole] = useState<Role>("responder");
   const [asLink, setAsLink] = useState(false);
   const [password, setPassword] = useState("");
@@ -568,13 +554,11 @@ function InviteForm({ onInvited }: { onInvited: (r: InviteResult) => void | Prom
           email: trimmed,
           role,
           delivery: asLink ? "link" : "email",
-          ...(name.trim() ? { display_name: name.trim() } : {}),
           ...(role === "admin" ? { password } : {}),
         },
         welcomeUrl(),
       );
       setEmail("");
-      setName("");
       setPassword("");
       setRole("responder");
       setAsLink(false);
@@ -599,19 +583,11 @@ function InviteForm({ onInvited }: { onInvited: (r: InviteResult) => void | Prom
           type="email"
           aria-label="Email"
           placeholder="colleague@company.com"
-          className="w-full sm:w-52"
+          className="w-full sm:w-64"
           value={email}
           onChange={(e) => setEmail(e.target.value)}
           aria-invalid={!!emailError}
           aria-describedby={emailError ? "invite-email-error" : undefined}
-        />
-        <Input
-          aria-label="Name (optional)"
-          placeholder="Name (optional)"
-          className="w-full sm:w-36"
-          maxLength={80}
-          value={name}
-          onChange={(e) => setName(e.target.value)}
         />
         <Select aria-label="Role" className="w-full sm:w-36" value={role} onChange={(e) => setRole(e.target.value as Role)}>
           {ROLES.map((r) => (
@@ -758,13 +734,13 @@ function ApiKeys() {
               </tr>
             </thead>
             <tbody className="divide-y">
-              {keys.data.map((k) => (
+              {keys.data.filter((k) => !k.revoked_at).map((k) => (
                 <KeyRow key={k.id} apiKey={k} onChanged={() => void keys.refresh()} />
               ))}
-              {!keys.data.length ? (
+              {!keys.data.some((k) => !k.revoked_at) ? (
                 <tr>
                   <td colSpan={4} className="px-4 py-8 text-center text-muted-foreground">
-                    No keys yet.
+                    {keys.data.length ? "No active keys. Revoked keys are listed in Settings › History." : "No keys yet."}
                   </td>
                 </tr>
               ) : null}

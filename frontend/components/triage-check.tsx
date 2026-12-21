@@ -1,6 +1,6 @@
 "use client";
 
-// Check or correct an incident's triage (FR-14, FR-44). Responders and admins
+// Check or correct an incident's triage (FR-14, FR-44). Responders
 // can set the category and severity by hand; the change is recorded on the
 // timeline, kept by later analyses, and completes a pending review. When the
 // incident is waiting for review and the triage looks right, "Confirm" marks
@@ -11,7 +11,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Field, Select, Textarea } from "@/components/ui/field";
 import { ApiError } from "@/lib/api";
-import { hasRole, useAuth, useMe } from "@/lib/auth";
+import { useAuth, useMe, worksIncidents } from "@/lib/auth";
 import { formatDateTime, humanize } from "@/lib/format";
 import { CATEGORIES, SEVERITIES, type Category, type Incident, type Severity } from "@/lib/types";
 
@@ -49,7 +49,7 @@ export function TriageCheck({
     </p>
   ) : null;
 
-  if (!hasRole(me, "responder") || incident.status === "closed" || !incident.incident_category) {
+  if (!worksIncidents(me) || incident.status === "closed" || !incident.incident_category) {
     return corrected;
   }
 

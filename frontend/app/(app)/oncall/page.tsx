@@ -5,7 +5,7 @@
 // turn paging on or off.
 
 import { cn } from "cn";
-import { ArrowDown, ArrowUp, CalendarPlus, ChevronRight, CircleCheck, CircleOff, Plus, X } from "lucide-react";
+import { ArrowDown, ArrowUp, CalendarPlus, ChevronRight, CircleCheck, CircleOff, Pencil, Plus, X } from "lucide-react";
 import { useMemo, useState } from "react";
 
 import { browserTimeZone } from "@/components/notifications";
@@ -18,6 +18,7 @@ import { Alert, Field, Input, Select } from "@/components/ui/field";
 import { ApiError } from "@/lib/api";
 import { hasRole, useAuth, useMe } from "@/lib/auth";
 import { formatDateTime, formatTimeShort, localInputToIso } from "@/lib/format";
+import { handoverText } from "@/lib/schedule-time";
 import type {
   EscalationPolicy,
   OnCallPerson,
@@ -29,7 +30,6 @@ import type {
 } from "@/lib/types";
 import { useQuery } from "@/lib/use-query";
 
-const WEEKDAYS = ["Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays"];
 
 function problem(err: unknown, fallback: string): string {
   return err instanceof ApiError ? err.detail : fallback;
@@ -43,11 +43,6 @@ function allTimeZones(current: string[]): string[] {
     zones = [];
   }
   return [...new Set([...current.filter(Boolean), "UTC", ...zones])].sort();
-}
-
-function handoverText(s: Pick<Schedule, "starts_on" | "handover_time" | "time_zone">): string {
-  const day = new Date(`${s.starts_on}T12:00:00Z`).getUTCDay();
-  return `${WEEKDAYS[day]} at ${s.handover_time} (${s.time_zone})`;
 }
 
 function personLabel(p: OncallPerson): string {
@@ -78,10 +73,18 @@ export default function OncallPage() {
         <div>
           <h1 className="text-3xl font-bold tracking-tight">Schedule</h1>
           <p className="mt-1 max-w-3xl text-sm text-muted-foreground">
-            Weekly rotations in your local time zone{zone ? ` (${zone})` : ""}, shift cover, and the High and Critical
-            escalation policies. If nobody picks an incident up (moves it to Mitigating) in time, the next step is
-            paged.
+            Who is on call and who gets paged. Rotations hand over weekly; shift cover lets someone take a shift for a
+            while. When a High or Critical incident opens, the escalation policy pages the person on call, then the next
+            step if nobody picks it up in time.
           </p>
+          <ul className="mt-2 max-w-3xl list-disc space-y-0.5 pl-5 text-xs text-muted-foreground">
+            <li>
+              Times are shown in your time zone{zone ? ` (${zone})` : ""}, detected from this computer; each rotation
+              keeps the time zone it was set up in.
+            </li>
+            <li>Only active responders are paged. Administrators and viewers on a rotation are skipped.</li>
+            <li>Paging stops as soon as someone picks the incident up (moves it to Mitigating).</li>
+          </ul>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2">
           <PagingPill policy={defaultPolicy} admin={admin} onChanged={() => void policies.refresh()} />
@@ -148,8 +151,8 @@ export default function OncallPage() {
         )}
       </section>
 
-      <section className="grid items-start gap-6 lg:grid-cols-12">
-        <div className="space-y-6 lg:col-span-7">
+      <section aria-label="Escalation policies" className="max-w-4xl">
+        <div className="space-y-6">
           {policies.error ? <Alert tone="danger">{policies.error}</Alert> : null}
           {defaultPolicy ? (
             <PolicyCard
@@ -190,128 +193,8 @@ export default function OncallPage() {
             </Button>
           ) : null}
         </div>
-        <div className="space-y-3 lg:col-span-5">
-          <h2 className="text-lg font-semibold tracking-tight">Delivery channels</h2>
-          <ChannelsCard admin={admin} />
-        </div>
       </section>
     </div>
-  );
-}
-
-// --- how pages reach people (FR-22) -------------------------------------------
-
-function ChannelPill({ tone, children }: { tone: "success" | "warning" | "neutral"; children: React.ReactNode }) {
-  return <Badge tone={tone}>{children}</Badge>;
-}
-
-function ChannelRow({
-  name,
-  detail,
-  pill,
-}: {
-  name: string;
-  detail: React.ReactNode;
-  pill: React.ReactNode;
-}) {
-  return (
-    <li className="flex items-start justify-between gap-4 py-3 first:pt-0 last:pb-0">
-      <div className="min-w-0">
-        <p className="font-semibold">{name}</p>
-        <p className="text-sm text-muted-foreground">{detail}</p>
-      </div>
-      <span className="shrink-0">{pill}</span>
-    </li>
-  );
-}
-
-function ChannelsCard({ admin }: { admin: boolean }) {
-  const { api } = useAuth();
-  const channels = useQuery("oncall-channels", () => api.channels());
-  const [result, setResult] = useState<{ tone: "success" | "danger"; text: string } | null>(null);
-  const [testing, setTesting] = useState(false);
-  const c = channels.data;
-
-  async function test() {
-    setTesting(true);
-    setResult(null);
-    try {
-      setResult({ tone: "success", text: (await api.slackTest()).detail });
-    } catch (err) {
-      setResult({ tone: "danger", text: problem(err, "Couldn't reach Slack.") });
-    } finally {
-      setTesting(false);
-    }
-  }
-
-  const off = <ChannelPill tone="neutral">Not set up</ChannelPill>;
-  return (
-    <Card aria-label="Delivery channels">
-      <CardBody className="space-y-3 pt-5 text-sm">
-        {channels.error ? <Alert tone="danger">{channels.error}</Alert> : null}
-        {!c ? (
-          <p className="text-muted-foreground" role="status">
-            Checking…
-          </p>
-        ) : (
-          <ul className="divide-y">
-            <ChannelRow
-              name={c.slack.buttons ? "Slack (Socket Mode)" : "Slack"}
-              detail={
-                !c.slack.configured
-                  ? "Add the Slack tokens to backend/.env (docs/notifications.md)."
-                  : [
-                      "DM to the person paged",
-                      c.slack.channel ? "#incidents channel" : "no incidents channel set (SLACK_CHANNEL)",
-                      c.slack.buttons ? "with Pick up button" : "buttons need SLACK_APP_TOKEN",
-                    ].join(" + ")
-              }
-              pill={
-                !c.slack.configured ? (
-                  off
-                ) : c.slack.buttons && c.slack.channel ? (
-                  <ChannelPill tone="success">Connected</ChannelPill>
-                ) : (
-                  <ChannelPill tone="warning">Partly set up</ChannelPill>
-                )
-              }
-            />
-            <ChannelRow
-              name="Email (SMTP)"
-              detail={c.email ? "Sent to everyone paged" : "Pages show in the dashboard only (SMTP settings in backend/.env)."}
-              pill={c.email ? <ChannelPill tone="success">Connected</ChannelPill> : off}
-            />
-            <ChannelRow
-              name="Twilio SMS"
-              detail={
-                c.sms
-                  ? `Critical pages only, to people who asked for texts on My account${
-                      c.sms_account === "trial" ? " · trial account limits apply" : ""
-                    }`
-                  : "Twilio settings in backend/.env. People can still add their number on My account."
-              }
-              pill={
-                !c.sms ? (
-                  off
-                ) : c.sms_account === "trial" ? (
-                  <ChannelPill tone="warning">Trial</ChannelPill>
-                ) : (
-                  <ChannelPill tone="success">Connected</ChannelPill>
-                )
-              }
-            />
-          </ul>
-        )}
-        {admin && c?.slack.configured ? (
-          <div className="border-t pt-3">
-            <Button size="sm" variant="outline" disabled={testing} onClick={() => void test()}>
-              {testing ? "Sending…" : "Send a test to Slack"}
-            </Button>
-          </div>
-        ) : null}
-        {result ? <Alert tone={result.tone}>{result.text}</Alert> : null}
-      </CardBody>
-    </Card>
   );
 }
 
@@ -427,6 +310,11 @@ function PersonTile({
       <span className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">{label}</span>
       <span className={cn("font-semibold", !person && "text-muted-foreground")}>{personName(person)}</span>
       <span className="font-mono text-xs text-muted-foreground">{sub}</span>
+      {person && person.pageable === false ? (
+        <span className="text-xs font-medium text-amber-700 dark:text-amber-300">
+          Not paged: only responders are. Change the rota or their role.
+        </span>
+      ) : null}
     </div>
   );
 }
@@ -477,6 +365,8 @@ function ScheduleCard({
 
   const status = !now.person ? (
     <Badge tone="neutral">Nobody on call</Badge>
+  ) : now.person.pageable === false ? (
+    <Badge tone="warning">No responder on call</Badge>
   ) : now.cover ? (
     <Badge tone="neutral">Cover active</Badge>
   ) : (
@@ -489,7 +379,7 @@ function ScheduleCard({
         <div className="min-w-0">
           <h3 className="text-base font-semibold tracking-tight">{s.name}</h3>
           <p className="font-mono text-xs text-muted-foreground">
-            Handover {handoverText(s)} · {s.members.length} {s.members.length === 1 ? "person" : "people"}
+            Handover {handoverText(s, browserTimeZone())} · {s.members.length} {s.members.length === 1 ? "person" : "people"}
           </p>
         </div>
         {status}
@@ -897,8 +787,8 @@ function PolicyCard({
         </div>
         {admin ? (
           <span className="flex gap-1">
-            <Button size="sm" variant="ghost" onClick={() => setEditing(true)}>
-              Edit
+            <Button size="sm" variant="outline" aria-label={`Edit ${title}`} onClick={() => setEditing(true)}>
+              <Pencil aria-hidden /> Edit policy
             </Button>
             {!p.is_default ? (
               <Button size="sm" variant="ghost" className="text-destructive" onClick={() => setDeleting(true)}>
@@ -964,13 +854,13 @@ function PolicyCard({
 }
 
 function targetValue(t: StepTarget): string {
-  return t.kind === "schedule" ? `schedule:${t.schedule_id}` : t.kind === "user" ? `user:${t.user_id}` : "admins";
+  return t.kind === "schedule" ? `schedule:${t.schedule_id}` : t.kind === "user" ? `user:${t.user_id}` : "responders";
 }
 
 function parseTarget(value: string): StepTarget {
   if (value.startsWith("schedule:")) return { kind: "schedule", schedule_id: value.slice(9) };
   if (value.startsWith("user:")) return { kind: "user", user_id: value.slice(5) };
-  return { kind: "admins" };
+  return { kind: "responders" };
 }
 
 function PolicyForm({
@@ -992,7 +882,7 @@ function PolicyForm({
   const [name, setName] = useState(policy?.name ?? "");
   const [steps, setSteps] = useState(
     policy?.steps.map((s) => ({ target: targetValue(s.target), wait: s.wait_minutes })) ?? [
-      { target: schedules[0] ? `schedule:${schedules[0].id}` : "admins", wait: 5 },
+      { target: schedules[0] ? `schedule:${schedules[0].id}` : "responders", wait: 5 },
     ],
   );
   const [repeat, setRepeat] = useState(policy?.repeat_last ?? 2);
@@ -1046,7 +936,7 @@ function PolicyForm({
                         {sc.name} on-call
                       </option>
                     ))}
-                    <option value="admins">All administrators</option>
+                    <option value="responders">All responders</option>
                     {people.map((p) => (
                       <option key={p.user_id} value={`user:${p.user_id}`}>
                         {personLabel(p)}
@@ -1082,7 +972,7 @@ function PolicyForm({
               size="sm"
               variant="outline"
               disabled={steps.length >= 6}
-              onClick={() => setSteps((all) => [...all, { target: "admins", wait: 10 }])}
+              onClick={() => setSteps((all) => [...all, { target: "responders", wait: 10 }])}
             >
               <Plus aria-hidden /> Add a step
             </Button>

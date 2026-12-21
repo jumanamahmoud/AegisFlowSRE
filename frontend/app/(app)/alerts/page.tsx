@@ -10,14 +10,14 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Fragment, Suspense, useMemo, useState } from "react";
 
-import { shortName } from "@/components/assignee-control";
+import { ownerName } from "@/components/assignee-control";
 import { ReviewBadge, SeverityBadge, StatusBadge } from "@/components/incident-badges";
 import { MyOncallCard } from "@/components/oncall";
 import { IntakeItem, TypeBadge, intakeSummary, isTicketSource } from "@/components/intake-item";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Alert, Input, Select } from "@/components/ui/field";
 import { ApiError } from "@/lib/api";
-import { hasRole, useAuth, useMe } from "@/lib/auth";
+import { canChangeIncident, useAuth, useMe, worksIncidents } from "@/lib/auth";
 import {
   CURRENT_STATUSES,
   STATUS_LABELS,
@@ -80,7 +80,7 @@ function AlertsAndTickets() {
     statusParam ? `status ${STATUS_LABELS[statusParam as IncidentStatus] ?? statusParam}` : null,
   ].filter(Boolean);
 
-  const canEdit = hasRole(me, "responder");
+  const canEdit = worksIncidents(me); // administrators and viewers only look
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const set = <K extends keyof Filters>(key: K, value: Filters[K]) => setFilters((f) => ({ ...f, [key]: value }));
   const [moreFilters, setMoreFilters] = useState(false);
@@ -114,8 +114,8 @@ function AlertsAndTickets() {
   const counts = useQuery("incident-origins", () => api.incidentOrigins(), { intervalMs: 15_000 });
   const summary = useQuery("incident-summary", () => api.summary(), { intervalMs: 15_000 });
   const services = useQuery("services", () => api.listServices());
-  const people = useQuery("people", () => api.listPeople(), { enabled: canEdit });
-  const triage = useQuery("question-sets", () => api.listQuestionSets());
+  const people = useQuery("people", () => api.listPeople());
+  const triage = useQuery("active-question-set", () => api.activeQuestionSet());
 
   const rows = useMemo(() => (data ?? []).filter((i) => matchesSearch(i, filters.search)), [data, filters.search]);
   const serviceOptions = useMemo(() => {
@@ -204,8 +204,9 @@ function AlertsAndTickets() {
         <div>
           <h1 className="text-3xl font-bold tracking-tight">Alerts &amp; tickets</h1>
           <p className="mt-1 max-w-3xl text-sm text-muted-foreground">
-            One row per incident, from your monitoring tools (Prometheus, Grafana, Datadog, CloudWatch) and tickets
-            people file by hand. Repeats and related alerts join a row instead of adding one.
+            Every incident, raised automatically by monitoring alerts or filed by hand as a ticket. Repeated and
+            related alerts are grouped into the same incident instead of adding a new row. Each row shows the
+            severity, the affected service, the current status and who is working on it.
           </p>
         </div>
         <div className="flex flex-col items-end gap-2">
@@ -472,13 +473,6 @@ function AlertsAndTickets() {
   );
 }
 
-/** The name shown for the assignee: their name if we know it, else the start of their email. */
-function assigneeName(incident: Incident, people: Person[] | undefined): string | null {
-  if (!incident.assigned_to) return null;
-  const person = people?.find((p) => p.user_id === incident.assigned_to);
-  return person?.display_name || shortName(incident.assigned_to_email ?? person?.email);
-}
-
 /** The source badge's detail: "3 grouped", the tool's name, or nothing. */
 function sourceDetail(incident: Incident): string | null {
   const alerts = incident.intake?.alerts ?? 0;
@@ -504,11 +498,12 @@ function Row({
   onChanged: () => void;
 }) {
   const { api } = useAuth();
+  const me = useMe();
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const intake = incident.intake ?? { alerts: 0, tickets: 0 };
   const fedBy = intakeSummary(intake);
-  const assignee = assigneeName(incident, people);
+  const assignee = ownerName(incident, people);
   const paging = incident.paging ?? [];
 
   async function pickUp() {
@@ -526,7 +521,7 @@ function Row({
 
   const stop = (e: React.MouseEvent) => e.stopPropagation();
   let action: React.ReactNode;
-  if (canEdit && incident.status === "open") {
+  if (canEdit && incident.status === "open" && canChangeIncident(me, incident, people)) {
     action = (
       <Button
         size="sm"
@@ -535,7 +530,7 @@ function Row({
           stop(e);
           void pickUp();
         }}
-        title="Move to Mitigating, assign it to you and stop paging"
+        title="Move to Mitigating: the incident is assigned to whoever picks it up, and paging stops"
       >
         {busy ? "Picking up…" : "Pick up"}
       </Button>

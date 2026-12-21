@@ -16,6 +16,7 @@ POST   /admin/users/{user_id}/disable, /enable — switch an account off or back
 DELETE /admin/users/{user_id}        — remove an invitation nobody accepted (admin, audited)
 PUT    /admin/users/{user_id}/role   — change someone's role (admin, audited)
 GET    /admin/admin-changes          — who gained or lost administrator rights lately (admin)
+GET    /admin/history                — setup and account changes, newest first (admin)
 POST /admin/api-keys               — create a monitoring-tool key, shown once (admin, audited)
 GET  /admin/api-keys               — list keys, never the secret itself (admin)
 POST /admin/api-keys/{id}/revoke   — revoke a key immediately (admin, audited)
@@ -52,8 +53,11 @@ from engine.oncall import valid_zone
 from core.reauth import PasswordCheck, get_password_check
 from database.alert_store import utc_iso
 from database.incident_store import IncidentStore
+from database.oncall_store import OncallStore, leave_oncall
+from services.history import AREA_OF as HISTORY_AREA_OF, AREAS as HISTORY_AREAS, summary as history_summary
 from database.supabase_client import get_supabase
 from models.incident import AuditEventType
+from services.incident_actions import release_incidents
 from services.notify import mail_configured, send_mail
 from services.slack import active as active_slack
 from services.sms import normalise_phone, sms_configured
@@ -339,9 +343,9 @@ def _user_response(row: dict, auth_user) -> UserRoleResponse:
 
 
 def assignable_people(sb: Client) -> list[dict]:
-    """Responders and admins: the people an incident can be assigned to (FR-16)."""
+    """Active responders: the people who work on incidents (FR-16)."""
     rows = (sb.table("user_roles").select("user_id, role, display_name, disabled_at")
-            .in_("role", ["responder", "admin"]).execute().data)
+            .eq("role", "responder").execute().data)
     emails = _emails_by_id(sb)
     people = [{"user_id": r["user_id"], "email": emails.get(r["user_id"]), "role": r["role"],
                "display_name": r.get("display_name")}
@@ -352,7 +356,7 @@ def assignable_people(sb: Client) -> list[dict]:
 class PersonResponse(BaseModel):
     user_id: str
     email: Optional[str] = None
-    role: Literal["responder", "admin"]
+    role: Literal["responder"]
     display_name: Optional[str] = None
 
 
@@ -360,9 +364,10 @@ class PersonResponse(BaseModel):
 @people_router.get("/", response_model=list[PersonResponse], include_in_schema=False)
 def list_people(
     sb: Client = Depends(get_supabase),
-    user: Principal = Depends(require_role(Role.RESPONDER)),
+    user: Principal = Depends(require_role(Role.VIEWER)),
 ) -> list[dict]:
-    """GET /people — Who incidents can be assigned to (responders and admins)."""
+    """GET /people — The active responders: who incidents can be handed over to,
+    and the names shown for whoever is working on one."""
     return assignable_people(sb)
 
 
@@ -428,6 +433,17 @@ def change_user_role(
         actor=admin.actor,
     )
     logger.info("role changed", extra={"target_user": user_id, "from": previous, "to": payload.role.value})
+    if previous == Role.RESPONDER.value:
+        release_incidents(IncidentStore(sb), user_id, admin.actor)  # only responders work on incidents
+        try:
+            left = leave_oncall(OncallStore(sb), user_id, admin.actor, _now())  # and only they are on call
+        except Exception:
+            logger.exception("could not take the person off on-call", extra={"target_user": user_id})
+            left = {}
+        if any(left.values()):
+            IncidentStore(sb).append_event(None, AuditEventType.ONCALL_SCHEDULE_UPDATED,
+                                           {"user_id": user_id, "email": email, "left_oncall": left},
+                                           actor=admin.actor)
     if admin_access:
         what = ("was made an administrator" if payload.role == Role.ADMIN
                 else f"is no longer an administrator (now {payload.role.value})")
@@ -453,6 +469,26 @@ def admin_changes(
                             "user_id": p.get("user_id"), "email": p.get("email"),
                             "from": p.get("from"), "to": p.get("to") or p.get("role")})
     return sorted(out, key=lambda e: e["occurred_at"], reverse=True)
+
+
+@admin_router.get("/history")
+def history(
+    days: int = 30,
+    area: Optional[Literal["people", "keys", "oncall", "maintenance", "services", "triage"]] = None,
+    sb: Client = Depends(get_supabase),
+    admin: Principal = Depends(require_role(Role.ADMIN)),
+) -> list[dict]:
+    """Setup and account changes (not incident events) from the last ``days``
+    days, newest first, each with a line in plain words. At most 500."""
+    days = max(1, min(days, 365))
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    kinds = [k.value for k in (HISTORY_AREAS[area] if area else [k for ks in HISTORY_AREAS.values() for k in ks])]
+    rows = sb.table("audit_events").select("event_type, payload, actor, occurred_at").in_("event_type", kinds) \
+        .gte("occurred_at", since).order("occurred_at", desc=True).limit(500).execute().data or []
+    return [{"occurred_at": r["occurred_at"], "event_type": r["event_type"], "area": HISTORY_AREA_OF[r["event_type"]],
+             "actor": r.get("actor"), "summary": history_summary(r["event_type"], r.get("payload") or {}),
+             "admin_access": bool((r.get("payload") or {}).get("admin_access"))}
+            for r in rows]
 
 
 _ADMIN_ACCESS_EVENTS = (AuditEventType.USER_ROLE_CHANGED, AuditEventType.USER_INVITED,
@@ -759,6 +795,7 @@ def disable_user(
     row = sb.table("user_roles").update({"disabled_at": _now(), "disabled_by": admin.actor}) \
         .eq("user_id", user_id).execute().data[0]
     roles.invalidate(user_id)  # its current session is refused from the next request
+    release_incidents(IncidentStore(sb), user_id, admin.actor)  # others can pick them up
     auth_user = _auth_users(sb).get(user_id)
     is_admin = row["role"] == Role.ADMIN.value
     IncidentStore(sb).append_event(None, AuditEventType.USER_DISABLED,

@@ -13,32 +13,31 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useAuth, useMe } from "@/lib/auth";
 import { formatDateTime } from "@/lib/format";
+import { usePreferences, viewerTimeZone } from "@/lib/preferences";
 import type { AppNotification } from "@/lib/types";
 import { useQuery } from "@/lib/use-query";
 
-/** The browser's time zone, e.g. "Europe/London" (null if it can't say). */
+/** The viewer's time zone, e.g. "Europe/London": the one chosen in Settings, else the computer's
+ * (null if it can't say). */
 export function browserTimeZone(): string | null {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || null;
-  } catch {
-    return null;
-  }
+  return viewerTimeZone();
 }
 
-/** Saves the browser's time zone on your account when it differs (once per page load). */
+/** Saves your time zone on your account when it differs, so on-call emails use it. */
 export function TimeZoneSync() {
   const { api, refreshMe } = useAuth();
   const me = useMe();
-  const tried = useRef(false);
+  const tried = useRef<string | null>(null);
+  const prefs = usePreferences();
   useEffect(() => {
-    const zone = browserTimeZone();
-    if (tried.current || !zone || zone === me.time_zone) return;
-    tried.current = true;
+    const zone = prefs.timeZone ?? viewerTimeZone();
+    if (tried.current === zone || !zone || zone === me.time_zone) return;
+    tried.current = zone;
     api
       .updateMe({ time_zone: zone })
       .then(() => refreshMe())
       .catch(() => undefined); // not worth bothering anyone about
-  }, [api, me.time_zone, refreshMe]);
+  }, [api, me.time_zone, refreshMe, prefs.timeZone]);
   return null;
 }
 

@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Lato, Space_Grotesk, Space_Mono } from "next/font/google";
 
 import { AuthProvider } from "@/lib/auth";
+import { THEME_SCRIPT } from "@/lib/theme-script";
 
 import "./globals.css";
 
@@ -21,7 +22,15 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={`${lato.variable} ${spaceGrotesk.variable} ${spaceMono.variable} h-full antialiased`}>
+    <html
+      lang="en"
+      className={`${lato.variable} ${spaceGrotesk.variable} ${spaceMono.variable} h-full antialiased`}
+      suppressHydrationWarning
+    >
+      <head>
+        {/* Apply a dark theme before the first paint (the choice is kept in this browser). */}
+        <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
+      </head>
       <body className="flex min-h-full flex-col">
         <AuthProvider>{children}</AuthProvider>
       </body>

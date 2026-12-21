@@ -73,7 +73,7 @@ def test_schedules_say_who_is_on_call_now_and_next(env):
 
 @pytest.mark.parametrize("body, status, message", [
     (schedule_body(time_zone="Mars/Base"), 422, "time zone"),
-    (schedule_body(members=[VIC]), 422, "Only active responders and administrators"),
+    (schedule_body(members=[VIC]), 422, "Only active responders can be on call"),
     (schedule_body(members=[ANA, ANA]), 422, "once"),
     (schedule_body(handover_time="25:00"), 422, None),
 ])
@@ -128,7 +128,7 @@ def test_policies_describe_their_steps_and_turning_on_records_when(env):
     default = make_default(env, sid)
     listed = env.client.get("/oncall/policies").json()[0]
     assert [(s["label"], s["pages_after_minutes"]) for s in listed["steps"]] == [
-        ("Primary on-call", 0), ("all administrators", 5)]
+        ("Primary on-call", 0), ("all responders", 5)]
     body = {"name": "Default", "enabled": True, "repeat_last": 1,
             "steps": [{"target": {"kind": "schedule", "schedule_id": sid}, "wait_minutes": 3},
                       {"target": {"kind": "user", "user_id": BEN}, "wait_minutes": 5}]}
@@ -174,7 +174,7 @@ def test_an_incident_shows_its_paging_and_the_paged_person_is_notified(env):
     assert paging["pageable"] is True
     p = paging["paging"]
     assert (p["status"], p["step"], p["steps"], p["target"]) == ("active", 1, 2, "Primary on-call")
-    assert [x["name"] for x in p["paged"]] == ["Ana"] and p["next_target"] == "all administrators"
+    assert [x["name"] for x in p["paged"]] == ["Ana"] and p["next_target"] == "all responders"
 
     env.as_(ANA)
     mine = env.client.get("/oncall/me").json()
@@ -202,3 +202,23 @@ def test_polled_endpoints_stay_quiet_before_the_migration(env):
     assert env.client.get("/notifications").json() == {"unread": 0, "items": []}
     assert env.client.get("/oncall/me").json() == {"on_call_now": [], "shifts": [], "paged": []}
     assert env.client.get(f"/oncall/incidents/{iid}").json() == {"paging": None, "pageable": False}
+
+
+def test_a_responder_made_admin_leaves_on_call(env):
+    from database.oncall_store import OncallStore, leave_oncall
+    sid = env.client.post("/oncall/schedules", json=schedule_body(members=[ANA, BEN])).json()["id"]
+    solo = env.client.post("/oncall/schedules", json={**schedule_body(members=[ANA]), "name": "Solo"}).json()["id"]
+    now = datetime.now(timezone.utc)
+    env.sb.table("oncall_overrides").insert({"schedule_id": sid, "user_id": ANA,
+                                            "starts_at": (now + timedelta(days=1)).isoformat(),
+                                            "ends_at": (now + timedelta(days=2)).isoformat()}).execute()
+    env.sb.table("escalation_policies").insert({
+        "name": "Default", "is_default": True, "enabled": False, "repeat_last": 2,
+        "steps": [{"target": {"kind": "user", "user_id": ANA}, "wait_minutes": 5}]}).execute()
+    left = leave_oncall(OncallStore(env.sb), ANA, "boss@example.com", now.isoformat())
+    assert left == {"schedules": ["Primary", "Solo"], "empty_schedules": ["Solo"], "overrides": 1,
+                    "policies": ["Default"]}
+    store = OncallStore(env.sb)
+    assert store.get_schedule(sid)["members"] == [BEN] and store.get_schedule(solo)["members"] == []
+    assert store.overrides(sid) == []
+    assert store.policies()[0]["steps"] == [{"target": {"kind": "responders"}, "wait_minutes": 5}]

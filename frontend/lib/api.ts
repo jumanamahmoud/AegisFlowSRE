@@ -3,6 +3,8 @@
 
 import type {
   AdminChange,
+  HistoryArea,
+  HistoryEntry,
   AlertRecord,
   IntakeCounts,
   AlertOverride,
@@ -174,9 +176,9 @@ export class ApiClient {
     return this.request<Person[]>("/people");
   }
 
-  /** Set who is working on an incident; null unassigns it. */
-  assign(id: string, userId: string | null) {
-    return this.request<Incident>(`/incidents/${encodeURIComponent(id)}/assign`, {
+  /** The responder working on an incident gives it to another responder. */
+  handOver(id: string, userId: string) {
+    return this.request<Incident>(`/incidents/${encodeURIComponent(id)}/hand-over`, {
       method: "POST",
       body: JSON.stringify({ user_id: userId }),
     });
@@ -378,6 +380,10 @@ export class ApiClient {
     return this.request<AdminChange[]>("/admin/admin-changes");
   }
 
+  history(days = 30, area?: HistoryArea) {
+    return this.request<HistoryEntry[]>(`/admin/history?days=${days}${area ? `&area=${area}` : ""}`);
+  }
+
   /** The signed-in person has chosen their password from an invitation (FR-55). */
   acceptInvitation() {
     return this.request<void>("/auth/welcome", { method: "POST" });
@@ -535,6 +541,11 @@ export class ApiClient {
 
   listQuestionSets() {
     return this.request<QuestionSetList>("/triage/question-sets");
+  }
+
+  /** The active triage version and escalation policy: all incident pages need (anyone may read it). */
+  activeQuestionSet() {
+    return this.request<Pick<QuestionSetList, "active_version" | "policy">>("/triage/question-sets/active");
   }
 
   getQuestionSet(version: number) {

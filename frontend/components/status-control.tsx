@@ -12,14 +12,14 @@ import { useCallback, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ApiError } from "@/lib/api";
-import { hasRole, useAuth, useMe } from "@/lib/auth";
+import { useAuth, useMe, worksIncidents } from "@/lib/auth";
 import { CURRENT_STATUSES, STATUS_LABELS, canMoveTo } from "@/lib/format";
 import type { Incident, IncidentStatus } from "@/lib/types";
 
 /** The usual next step for each status, as the incident page's main button. */
 const NEXT_STEP: Partial<Record<IncidentStatus, { to: IncidentStatus; label: string; title: string }>> = {
-  open: { to: "mitigating", label: "Pick up incident", title: "Move to Mitigating, assign it to you and stop paging" },
-  acknowledged: { to: "mitigating", label: "Pick up incident", title: "Move to Mitigating, assign it to you and stop paging" },
+  open: { to: "mitigating", label: "Pick up incident", title: "Move to Mitigating: it becomes yours and paging stops" },
+  acknowledged: { to: "mitigating", label: "Pick up incident", title: "Move to Mitigating: it becomes yours and paging stops" },
   mitigating: { to: "resolved", label: "Move to Review", title: "The fix is in: someone checks it before closing" },
   resolved: { to: "closed", label: "Close incident", title: "Mark it completely finished" },
 };
@@ -53,7 +53,7 @@ export function NextStepControl({
   const cancelClose = useCallback(() => setConfirmClose(false), []);
 
   const step = NEXT_STEP[incident.status];
-  if (!hasRole(me, "responder") || !step) return null;
+  if (!worksIncidents(me) || !step) return null;
   const others = CURRENT_STATUSES.filter((s) => s !== step.to && canMoveTo(incident.status, s));
 
   async function change(target: IncidentStatus) {

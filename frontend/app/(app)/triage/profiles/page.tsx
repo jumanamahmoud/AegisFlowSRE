@@ -264,7 +264,7 @@ function Profiles() {
           ) : null}
 
           {list.length ? (
-            <ProfileList profiles={list} onChanged={refreshAll} />
+            <ProfileList profiles={list} activeVersion={sets.data?.active_version} onChanged={refreshAll} />
           ) : null}
           {profiles.error ? <p className="text-sm text-destructive">{profiles.error}</p> : null}
 

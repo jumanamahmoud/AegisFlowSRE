@@ -5,11 +5,13 @@ import { cn } from "cn";
 import { ChevronDown, LogOut, Settings, ShieldAlert, UserRound } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useEffect } from "react";
 
 import { HealthIndicator } from "@/components/health-indicator";
 import { NotificationBell, TimeZoneSync } from "@/components/notifications";
-import { Button } from "@/components/ui/button";
+import { buttonVariants } from "@/components/ui/button";
 import { hasRole, useAuth, useMe } from "@/lib/auth";
+import { applyTheme, usePreferences } from "@/lib/preferences";
 import type { Role } from "@/lib/types";
 
 interface NavLink {
@@ -39,7 +41,7 @@ const NAV: NavEntry[] = [
     label: "Triage setup",
     items: [
       { href: "/triage/profiles", label: "System profile", minimum: "admin" },
-      { href: "/triage/questions", label: "Questions", minimum: "viewer" },
+      { href: "/triage/questions", label: "Questions", minimum: "admin" },
     ],
   },
   { href: "/admin", label: "Admin", minimum: "admin" },
@@ -94,6 +96,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const { signOut } = useAuth();
   const me = useMe();
   const pathname = usePathname() || "";
+  const prefs = usePreferences();
+  // Follow the theme chosen in Settings (and the system's, when that's the choice).
+  useEffect(() => {
+    applyTheme(prefs.theme);
+    if (prefs.theme !== "system" || !window.matchMedia) return;
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const follow = () => applyTheme("system");
+    media.addEventListener("change", follow);
+    return () => media.removeEventListener("change", follow);
+  }, [prefs.theme]);
 
   return (
     <div className="flex min-h-full flex-1 flex-col">
@@ -134,18 +146,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <HealthIndicator />
             <NotificationBell />
             <TimeZoneSync />
-            {/* The settings page isn't built yet. */}
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Settings (coming soon)"
-              title="Settings (coming soon)"
-              aria-disabled="true"
-              className="cursor-not-allowed text-muted-foreground"
-              onClick={(e) => e.preventDefault()}
+            <Link
+              href="/settings"
+              aria-label="Settings"
+              title="Settings"
+              aria-current={pathname.startsWith("/settings") ? "page" : undefined}
+              className={cn(
+                buttonVariants({ variant: "ghost", size: "icon-sm" }),
+                pathname.startsWith("/settings") && "bg-muted text-foreground",
+              )}
             >
               <Settings aria-hidden />
-            </Button>
+            </Link>
             <AccountMenu
               name={me.display_name || me.email || "Signed in"}
               role={me.role}
@@ -155,7 +167,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </div>
       </header>
-      <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-8 sm:px-6">{children}</main>
+      {/* Changing the clock or time zone in Settings redraws every time on the page. */}
+      <main key={`${prefs.clock}-${prefs.timeZone ?? ""}`} className="mx-auto w-full max-w-7xl flex-1 px-4 py-8 sm:px-6">
+        {children}
+      </main>
     </div>
   );
 }

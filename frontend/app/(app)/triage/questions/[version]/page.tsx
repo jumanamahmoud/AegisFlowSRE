@@ -8,7 +8,7 @@ import { useState } from "react";
 
 import { RunHistory } from "@/components/calibration-history";
 import { FailureExplanation, FinalReview, GateResults, ProcessView } from "@/components/calibration-views";
-import { ProblemAlert, QuestionSetBadge, RollbackButton, WordingDiff } from "@/components/question-sets";
+import { ProblemAlert, QuestionSetBadge, RollbackButton } from "@/components/question-sets";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
@@ -16,12 +16,12 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Alert } from "@/components/ui/field";
 import { ApiError } from "@/lib/api";
 import { hasRole, useAuth, useMe } from "@/lib/auth";
-import { formatDateTime } from "@/lib/format";
+import { formatDate, formatDateTime } from "@/lib/format";
 import {
   FIELD_GROUPS,
   calibrationRunning,
+  comparisonVersion,
   gatePassed,
-  originText,
   toWording,
   versionLabel,
   wordingSourceText,
@@ -29,6 +29,7 @@ import {
 import type { Tone } from "@/lib/format";
 import type { AlertOverride, QuestionSetDetail, QuestionSetList, WordingSource } from "@/lib/types";
 import { useQuery } from "@/lib/use-query";
+import { AdminOnly } from "@/components/admin-only";
 
 export default function QuestionSetPage() {
   const { version } = useParams<{ version: string }>();
@@ -40,7 +41,11 @@ export default function QuestionSetPage() {
       </div>
     );
   }
-  return <QuestionSetView key={version} version={Number(version)} />;
+  return (
+    <AdminOnly>
+      <QuestionSetView key={version} version={Number(version)} />
+    </AdminOnly>
+  );
 }
 
 function BackLink() {
@@ -64,6 +69,7 @@ function QuestionSetView({ version }: { version: number }) {
   });
   const list = useQuery("question-sets", () => api.listQuestionSets());
   const data = set.data;
+  const [activating, setActivating] = useState(false);
 
   async function refresh() {
     await Promise.all([set.refresh(), list.refresh()]);
@@ -85,48 +91,40 @@ function QuestionSetView({ version }: { version: number }) {
       ) : (
         <>
           <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h1 className="flex flex-wrap items-center gap-2 text-3xl font-bold tracking-tight">
-                {versionLabel(version)}
-                <QuestionSetBadge status={data.status} active={data.active} />
-              </h1>
-              {data.rationale ? <p className="text-sm break-words text-muted-foreground">{data.rationale}</p> : null}
-              {data.created_at ? (
-                <p className="text-xs text-muted-foreground">
-                  {formatDateTime(data.created_at)} · {data.created_by} · {originText(data)}
-                  {data.drafted_by_model ? ` (${data.drafted_by_model})` : ""}
-                  {data.edited_by ? ` · edited by ${data.edited_by}, ${formatDateTime(data.edited_at)}` : ""}
-                  {data.approved_by ? ` · approved by ${data.approved_by}` : ""}
-                </p>
-              ) : null}
-            </div>
+            <VersionHeading set={data} />
             {admin ? (
               <div className="flex flex-wrap items-start gap-2">
                 {data.active ? <RollbackButton activeVersion={version} onDone={() => void refresh()} /> : null}
-                {data.profile_id ? (
-                  <Link
-                    href={`/triage/profiles/${data.profile_id}`}
-                    className={cn(buttonVariants({ variant: "outline" }))}
-                  >
-                    Its system profile
-                  </Link>
+                {data.status === "retired" && !calibrationRunning(data) ? (
+                  <Button onClick={() => setActivating(true)}>Activate</Button>
                 ) : null}
                 {data.editable ? (
                   <Link href={`/triage/questions/${version}/edit`} className={cn(buttonVariants())}>
-                    Edit wording
+                    Edit questions
                   </Link>
                 ) : null}
-                <Link
-                  href={`/triage/questions/new?from=${version}`}
-                  className={cn(buttonVariants({ variant: "outline" }))}
-                >
-                  {version !== 0 && !data.editable && data.status !== "draft" && data.status !== "approved"
-                    ? "Edit a copy"
-                    : "New version from this"}
-                </Link>
+                {version !== 0 ? (
+                  <Link
+                    href={`/triage/questions/new?from=${version}`}
+                    className={cn(buttonVariants({ variant: "outline" }))}
+                  >
+                    Edit a copy
+                  </Link>
+                ) : null}
               </div>
             ) : null}
           </div>
+          {activating ? (
+            <ActivateDialog
+              set={data}
+              activeVersion={list.data?.active_version}
+              onCancel={() => setActivating(false)}
+              onDone={async () => {
+                setActivating(false);
+                await refresh();
+              }}
+            />
+          ) : null}
 
           {set.error ? <Alert tone="warning">Live refresh paused: {set.error}</Alert> : null}
           {data.warnings.length ? (
@@ -140,11 +138,98 @@ function QuestionSetView({ version }: { version: number }) {
           ) : null}
 
           {version !== 0 ? <CalibrationSection set={data} list={list.data} admin={admin} onChanged={refresh} /> : null}
-          <DiffCard set={data} activeVersion={list.data?.active_version} />
           <WordingCard set={data} />
         </>
       )}
     </div>
+  );
+}
+
+/** The version's name, its description, when it was made, its profile and who approved it. */
+function VersionHeading({ set }: { set: QuestionSetDetail }) {
+  return (
+    <div className="min-w-0 space-y-0.5">
+      <h1 className="flex flex-wrap items-center gap-2 text-3xl font-bold tracking-tight">
+        {versionLabel(set.version)}
+        <QuestionSetBadge status={set.status} active={set.active} />
+      </h1>
+      {set.rationale ? <p className="max-w-3xl text-sm break-words">{set.rationale}</p> : null}
+      {set.created_at ? <p className="text-xs text-muted-foreground">{formatDate(set.created_at)}</p> : null}
+      {set.profile_id ? (
+        <p className="text-sm">
+          System profile:{" "}
+          <Link href={`/triage/profiles/${set.profile_id}`} className="font-medium underline underline-offset-4">
+            {set.profile_name ?? "System profile"}
+            {set.profile_label ? ` (${set.profile_label})` : ""}
+          </Link>
+        </p>
+      ) : null}
+      {set.approved_by ? (
+        <p className="text-xs text-muted-foreground/80 italic">Approved by {set.approved_by}</p>
+      ) : null}
+    </div>
+  );
+}
+
+/** Putting a retired version back into use, saying exactly what changes. */
+function ActivateDialog({
+  set,
+  activeVersion,
+  onCancel,
+  onDone,
+}: {
+  set: QuestionSetDetail;
+  activeVersion: number | undefined;
+  onCancel: () => void;
+  onDone: () => Promise<void>;
+}) {
+  const { api } = useAuth();
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<{ message: string; errors: string[] } | null>(null);
+  const current = activeVersion === undefined ? "the version in use" : versionLabel(activeVersion);
+  return (
+    <ConfirmDialog
+      open
+      title={`Put ${versionLabel(set.version).toLowerCase()} back into use?`}
+      confirmLabel={busy ? "Activating…" : "Activate"}
+      confirmDisabled={busy}
+      onCancel={onCancel}
+      onConfirm={async () => {
+        setBusy(true);
+        setProblem(null);
+        try {
+          await api.activateQuestionSet(set.version);
+          await onDone();
+        } catch (err) {
+          setProblem(
+            err instanceof ApiError
+              ? { message: err.detail, errors: err.errors }
+              : { message: "Something went wrong. Please try again.", errors: [] },
+          );
+          setBusy(false);
+        }
+      }}
+    >
+      <div className="space-y-2">
+        <ul className="list-disc space-y-1 pl-5">
+          <li>
+            Every new alert is rated with the questions of {versionLabel(set.version).toLowerCase()} from now on.
+          </li>
+          <li>
+            {current} stops being used and is retired. It is kept, and can be activated again the same way.
+          </li>
+          <li>Incidents that were already triaged keep the ratings they have.</li>
+          <li>It is used as it is: it isn&apos;t calibrated again first. The change is recorded in History.</li>
+        </ul>
+        {set.profile_is_current === false ? (
+          <Alert tone="warning">
+            It was made from an older system profile, not the one in the service map now, so live ratings may differ
+            from what its calibration showed.
+          </Alert>
+        ) : null}
+        {problem ? <ProblemAlert title="It wasn't activated" {...problem} /> : null}
+      </div>
+    </ConfirmDialog>
   );
 }
 
@@ -165,12 +250,13 @@ const CONFIRM: Record<
     title: "Run the calibration?",
     label: "Run calibration",
     body: () =>
-      "Every test alert is sent to Jev twice, once with this wording and once with the active one. A version tied to a system profile is tested on alerts that match that profile. It takes a few minutes and uses Jev quota.",
+      "Every test alert is rated with these questions and checked against the three rules of the gate. A question set tied to a system profile is tested on alerts that match that profile. It takes a few minutes and uses Jev quota.",
   },
   approve: {
     title: "Approve this version?",
     label: "Approve",
-    body: () => "It passed calibration. Approving doesn't change triage yet; activating does.",
+    body: () =>
+      "It passed calibration. Approving marks it as ready; triage doesn't change until it is activated.",
   },
   reject: {
     title: "Reject this version?",
@@ -181,7 +267,8 @@ const CONFIRM: Record<
   activate: {
     title: "Activate this version?",
     label: "Activate",
-    body: (v) => `New alerts are triaged with version ${v} straight away. You can roll back to the built-in at any time.`,
+    body: (v) =>
+      `New alerts are rated with version ${v}'s questions straight away. The version in use now is retired: it is kept and can be activated again at any time. Incidents already triaged keep their ratings.`,
   },
 };
 
@@ -208,11 +295,9 @@ function CalibrationSection({
 
   const cal = set.calibration_details ?? null;
   const running = calibrationRunning(set);
-  const activeVersion = list?.active_version;
   const canCalibrate = !running && !set.active && ["draft", "approved", "retired"].includes(set.status);
-  const passed = activeVersion !== undefined && gatePassed(set, activeVersion);
-  const outdated =
-    cal?.status === "completed" && activeVersion !== undefined && !set.active && cal.baseline_version !== activeVersion;
+  const passed = gatePassed(set);
+  const compareWith = list ? comparisonVersion(set, list.versions) : null;
   const gateFailed = cal?.status === "completed" && cal.gate?.passed === false && !running;
 
   const runActions: Action[] = [];
@@ -220,7 +305,7 @@ function CalibrationSection({
   if ((set.status === "draft" || set.status === "approved") && !running) runActions.push("reject");
   const finalActions: Action[] = [];
   if (set.status === "draft" && passed && !running) finalActions.push("approve");
-  if ((set.status === "approved" || set.status === "retired") && !running) finalActions.push("activate");
+  if (set.status === "approved" && !running) finalActions.push("activate");
   const showFinal = finalActions.length > 0;
   // Made from a profile that's no longer the current one (the service map has moved on).
   const olderProfile = set.profile_is_current === false;
@@ -255,6 +340,11 @@ function CalibrationSection({
     <Button
       key={a}
       variant={a === "reject" ? "destructive" : a === "calibrate" && cal?.status ? "outline" : "default"}
+      className={
+        a === "approve"
+          ? "bg-emerald-600 text-white hover:bg-emerald-700 dark:bg-emerald-600 dark:hover:bg-emerald-500"
+          : undefined
+      }
       disabled={busy !== null}
       onClick={() => setConfirming(a)}
     >
@@ -267,19 +357,17 @@ function CalibrationSection({
       <Card>
         <CardHeader
           title="Calibration"
-          description="The gate: no serious alert skips the AI, unknown alerts still go to review, and categories are no worse"
+          description={
+            compareWith !== null
+              ? `Tests these questions on example alerts with known answers. Version ${compareWith}, the previous version of the same system profile, is rated alongside for comparison.`
+              : "Tests these questions on example alerts with known answers. No earlier version of the same system profile was approved, so there is nothing to compare with."
+          }
         />
         <CardBody className="space-y-4">
           {problem ? <ProblemAlert title="That didn't work" {...problem} /> : null}
           {!cal?.status ? <p className="text-sm text-muted-foreground">Not calibrated yet.</p> : null}
           <ProcessView set={set} />
           {running ? <p className="text-xs text-muted-foreground">The page updates by itself.</p> : null}
-          {outdated ? (
-            <Alert tone="warning">
-              It was compared with version {cal?.baseline_version}, but version {activeVersion} is active now. Run the
-              calibration again before approving.
-            </Alert>
-          ) : null}
           {cal?.finished_at ? (
             <p className="text-xs text-muted-foreground">Finished {formatDateTime(cal.finished_at)}</p>
           ) : null}
@@ -293,7 +381,11 @@ function CalibrationSection({
         <Card>
           <CardHeader
             title="Gate results"
-            description="Both wordings on the same alerts, with the same service facts and triage rule"
+            description={
+              cal.baseline
+                ? `This version judged on its own, then compared with version ${cal.baseline.version} on the same alerts`
+                : "This version judged on its own results"
+            }
           />
           <CardBody>
             <GateResults cal={cal} />
@@ -365,49 +457,6 @@ function CalibrationSection({
 
 // --- wording ---------------------------------------------------------------------
 
-function DiffCard({ set, activeVersion }: { set: QuestionSetDetail; activeVersion: number | undefined }) {
-  // Comparing with the active version says nothing when it is this one or the built-in.
-  const canCompareActive = activeVersion !== undefined && activeVersion !== 0 && !set.active;
-  const [choice, setChoice] = useState<"active" | "builtin">("active");
-  const against = canCompareActive ? choice : "builtin";
-  if (set.version === 0 && !canCompareActive) return null;
-  const showBuiltin = set.version !== 0;
-
-  return (
-    <Card>
-      <CardHeader
-        title="What changes"
-        description={
-          against === "active" ? `Compared with version ${activeVersion} (active)` : "Compared with the built-in wording"
-        }
-        action={
-          canCompareActive && showBuiltin ? (
-            <div className="flex shrink-0 gap-1" role="group" aria-label="Compare with">
-              {(["active", "builtin"] as const).map((c) => (
-                <Button
-                  key={c}
-                  size="sm"
-                  variant={against === c ? "secondary" : "ghost"}
-                  aria-pressed={against === c}
-                  onClick={() => setChoice(c)}
-                >
-                  {c === "active" ? "Active" : "Built-in"}
-                </Button>
-              ))}
-            </div>
-          ) : undefined
-        }
-      />
-      <CardBody>
-        <WordingDiff
-          changes={against === "active" ? set.changes_from_active : set.changes_from_builtin}
-          emptyText="The wording is the same."
-        />
-      </CardBody>
-    </Card>
-  );
-}
-
 const ORIGIN_TONE: Record<WordingSource, Tone> = {
   ai: "info",
   ai_edited: "warning",
@@ -421,7 +470,7 @@ function WordingCard({ set }: { set: QuestionSetDetail }) {
   return (
     <Card>
       <CardHeader
-        title="Full wording"
+        title="Questions"
         description={set.origin ? "Each question says where its wording came from" : undefined}
       />
       <CardBody className="space-y-5">
