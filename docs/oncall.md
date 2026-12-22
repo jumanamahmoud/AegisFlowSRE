@@ -1,7 +1,7 @@
 # On-call and escalation (Phase 7: FR-20, FR-21)
 
 Who answers when a serious incident comes in, and what happens when nobody
-does. Everything is on the **On-call** page of the dashboard; administrators
+does. Everything is on the **Schedule** page of the dashboard; administrators
 change it, everyone else can see it.
 
 ## Setup
@@ -20,7 +20,7 @@ change it, everyone else can see it.
 
 A schedule is a weekly rotation:
 
-- an ordered list of people (active responders and administrators). Each
+- an ordered list of people (active responders; administrators are never paged). Each
   person is on call for a week, then it hands over to the next, in turn;
 - the first handover (a date and a time) and the time zone that time is in.
   The handover keeps its local time across daylight-saving changes (09:00
@@ -41,7 +41,7 @@ weeks, and the cover. All times are shown in your own time zone.
   for some services, which then use it instead. Each policy is a list of up
   to 6 steps. A step pages one of:
   - whoever is on call on a schedule;
-  - all administrators;
+  - all active responders;
   - one person.
 
   After each step's wait, the next step is paged. The last step is repeated
@@ -49,10 +49,10 @@ weeks, and the cover. All times are shown in your own time zone.
 - **Default policy:**
   - Primary on-call straight away;
   - Secondary on-call after 5 minutes;
-  - all administrators after 15 minutes, again after 25 and 35.
+  - all active responders after 15 minutes, again after 25 and 35.
 - **A step with nobody to page** (an empty rotation, or the person was
   switched off) is skipped and noted on the timeline, but the next step still
-  waits for its own time: with Secondary empty, the administrators are paged
+  waits for its own time: with Secondary empty, all responders are paged
   at 15 minutes, as the policy says, not at 5. If nobody at all could be paged,
   paging ends with "Nobody could be paged".
 - **Stopping:** picking the incident up (Open → Mitigating) acknowledges it
@@ -95,7 +95,7 @@ loop logs one warning and checks again every 5 minutes.
 
 ## Home view (FR-56, light)
 
-Responders and administrators see **Your on-call** at the top of Alerts &
+Responders see **Your on-call** at the top of Alerts &
 tickets:
 
 - whether you're on call now, or your next shift;

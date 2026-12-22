@@ -54,6 +54,28 @@ class ProfileDependency(_Strict):
         default=None, description="For an external system, e.g. database or payment-provider")
 
 
+Query = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+
+
+class ProfileMetric(_Strict):
+    """A number to check for the AI analysis (FR-10): a PromQL query whose
+    value is compared before and during the incident."""
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
+    query: Query
+    unit: Optional[Literal["percent", "ratio", "ms", "s", "per_second", "count"]] = None
+
+
+class ServiceEvidence(_Strict):
+    """Where AegisFlow looks for a service's evidence (docs/evidence.md).
+    The addresses and tokens of Prometheus, Loki and GitHub stay in
+    backend/.env; the profile only says what to ask them."""
+    repo: Optional[Annotated[str, StringConstraints(
+        strip_whitespace=True, pattern=r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")]] = Field(
+        default=None, description="GitHub repository, owner/name: its deploys count for this service")
+    metrics: list[ProfileMetric] = Field(default_factory=list, max_length=5)
+    logs: Optional[Query] = Field(default=None, description="Loki LogQL query for this service's error lines")
+
+
 class ProfileService(_Strict):
     id: ServiceId
     name: Optional[ShortText] = None
@@ -61,6 +83,7 @@ class ProfileService(_Strict):
     purpose: Optional[LongText] = None
     depends_on: list[ProfileDependency] = Field(default_factory=list, max_length=50)
     known_failure_modes: list[ShortText] = Field(default_factory=list, max_length=20)
+    evidence: Optional[ServiceEvidence] = None
 
     @model_validator(mode="after")
     def _no_self_dependency(self) -> "ProfileService":
@@ -232,6 +255,8 @@ def profile_for_prompt(profile: SystemProfile) -> str:
     JSON, then the Markdown notes (if any) as written. Sample alerts are left
     out: they are for calibration, and the draft must not be tuned to them."""
     data = profile.model_dump(exclude={"sample_alerts", "notes"}, exclude_none=True)
+    for svc in data.get("services", []):
+        svc.pop("evidence", None)  # queries and repo names: no help in drafting questions
     out = json.dumps(_clean_strings(data), ensure_ascii=False, separators=(",", ":"))
     if profile.notes:
         out += "\n\nNotes from the team (Markdown):\n" + sanitize_document(profile.notes, MAX_NOTES_CHARS)

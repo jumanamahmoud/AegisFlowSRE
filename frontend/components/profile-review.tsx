@@ -42,6 +42,7 @@ export function toProblem(title: string, err: unknown): ProfileProblem {
 
 export function ProfileReview({
   title,
+  editing = false,
   checked,
   onProblem,
   onUploaded,
@@ -49,6 +50,8 @@ export function ProfileReview({
   onBusy,
 }: {
   title: string;
+  /** Saving an edit rather than uploading files: only the wording differs. */
+  editing?: boolean;
   checked: CheckedProfile;
   onProblem: (problem: ProfileProblem | null) => void;
   onUploaded: (result: ProfileUploadResult) => void;
@@ -79,7 +82,7 @@ export function ProfileReview({
     } catch (err) {
       setSaving(false);
       onBusy(false);
-      onProblem(toProblem("The upload didn't finish", err));
+      onProblem(toProblem(editing ? "Saving didn't finish" : "The upload didn't finish", err));
       onFailed?.();
     }
   }
@@ -92,8 +95,8 @@ export function ProfileReview({
         <ParsedProfile content={checked.result.content} />
         <div className="space-y-2 rounded-md border p-3 text-sm">
           <p className="font-medium">
-            Uploading makes this the current profile and loads it into the
-            service map
+            {editing ? "Saving" : "Uploading"} makes this the current profile and
+            loads it into the service map
           </p>
           {changes ? (
             <MapChangeList changes={changes} />
@@ -108,7 +111,7 @@ export function ProfileReview({
           <Field
             label="Label (optional)"
             htmlFor="profile-label"
-            hint="A few words to tell this upload apart from others of the same system, e.g. “Added fraud checks”"
+            hint="A few words to tell this profile apart from others of the same system, e.g. “Added fraud checks”"
           >
             <Input id="profile-label" maxLength={80} value={label} onChange={(e) => setLabel(e.target.value)} />
           </Field>
@@ -119,14 +122,16 @@ export function ProfileReview({
             disabled={saving}
             onClick={() => setConfirming(true)}
           >
-            {saving ? "Uploading…" : "Upload and load into the map"}
+            {editing
+              ? saving ? "Saving…" : "Confirm and save"
+              : saving ? "Uploading…" : "Upload and load into the map"}
           </Button>
         </div>
       </CardBody>
       <ConfirmDialog
         open={confirming}
-        title="Upload and load it into the service map?"
-        confirmLabel="Upload"
+        title={editing ? "Save your changes?" : "Upload and load it into the service map?"}
+        confirmLabel={editing ? "Save" : "Upload"}
         destructive={
           !!changes && (changes.retired.length > 0 || changes.links_removed > 0)
         }
@@ -196,14 +201,16 @@ export function MapChangeList({
 }
 
 export function ProfileSaved({
+  title = "Profile uploaded",
   result,
   next,
 }: {
+  title?: string;
   result: ProfileUploadResult;
   next?: React.ReactNode;
 }) {
   return (
-    <Alert tone="success" title="Profile uploaded">
+    <Alert tone="success" title={title}>
       {result.import ? <ImportSummary report={result.import} /> : "The service map was not changed."}
       {next ? <p className="mt-2 font-medium">{next}</p> : null}
     </Alert>

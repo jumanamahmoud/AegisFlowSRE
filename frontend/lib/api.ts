@@ -2,6 +2,9 @@
 // person's access token; the backend checks it and the person's role.
 
 import type {
+  Deployment,
+  EvidenceSourcesSetup,
+  IncidentEvidence,
   AdminChange,
   HistoryArea,
   HistoryEntry,
@@ -230,6 +233,30 @@ export class ApiClient {
       `/incidents/${encodeURIComponent(id)}/ai-analysis`,
       { method: "POST" },
     );
+  }
+
+  /** Evidence gathered for the incident, newest first (FR-10). */
+  getEvidence(id: string) {
+    return this.request<IncidentEvidence[]>(`/incidents/${encodeURIComponent(id)}/evidence`);
+  }
+
+  /** Gather deploys, metrics and logs again now (responders). */
+  gatherEvidence(id: string) {
+    return this.request<IncidentEvidence>(`/incidents/${encodeURIComponent(id)}/evidence`, { method: "POST" });
+  }
+
+  listDeployments(serviceId?: string, limit = 50) {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (serviceId) qs.set("service_id", serviceId);
+    return this.request<Deployment[]>(`/deployments?${qs.toString()}`);
+  }
+
+  evidenceSources() {
+    return this.request<EvidenceSourcesSetup>("/admin/evidence-sources");
+  }
+
+  testEvidenceSource(source: "metrics" | "logs") {
+    return this.request<{ ok: boolean; detail: string }>(`/admin/evidence-sources/${source}/test`, { method: "POST" });
   }
 
   getAnalyses(id: string) {

@@ -69,6 +69,7 @@ describe("Settings", () => {
       "General",
       "Notifications",
       "Delivery channels",
+      "Evidence sources",
       "History",
     ]);
     auth.state.me = responder;

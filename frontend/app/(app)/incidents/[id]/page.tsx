@@ -25,6 +25,7 @@ import {
   StatusBadge,
 } from "@/components/incident-badges";
 import { IncidentAlertsCard } from "@/components/incident-alerts";
+import { citationIds, EvidenceCard, evidenceForAnalysis } from "@/components/evidence";
 import { Markdown } from "@/components/markdown";
 import { IncidentPagingCard } from "@/components/oncall";
 import { ServiceFactsCard, TierBadge } from "@/components/service-facts";
@@ -95,6 +96,11 @@ function IncidentDetail() {
   const analyses = useQuery(
     `analyses:${id}:${version}`,
     () => api.getAnalyses(id),
+    { enabled: !!incident },
+  );
+  const evidence = useQuery(
+    `evidence:${id}:${version}`,
+    () => api.getEvidence(id),
     { enabled: !!incident },
   );
   const timeline = useQuery(`timeline:${id}`, () => api.getTimeline(id), {
@@ -254,6 +260,18 @@ function IncidentDetail() {
             analysis={latest}
             error={analyses.error}
             onRequested={refreshAll}
+            citations={citationIds(evidenceForAnalysis(evidence.data, latest?.id))}
+          />
+          <EvidenceCard
+            rows={evidence.data}
+            analysisId={latest?.id}
+            error={evidence.error}
+            incidentId={incident.id}
+            canGather={worksIncidents(me)}
+            onGathered={() => {
+              void evidence.refresh();
+              void timeline.refresh();
+            }}
           />
           <TriageCard
             incident={incident}
@@ -311,11 +329,14 @@ function AnalysisCard({
   analysis,
   error,
   onRequested,
+  citations,
 }: {
   incident: Incident;
   analysis: Analysis | undefined;
   error: string | null;
   onRequested: () => void;
+  /** Evidence tags the analysis may cite (E1, E2…), linked to the Evidence card. */
+  citations?: ReadonlySet<string>;
 }) {
   let body: React.ReactNode;
   if (analysisInProgress(incident.analysis_status)) {
@@ -358,8 +379,15 @@ function AnalysisCard({
   } else if (analysis.llm_reasoning) {
     body = (
       <div className="rounded-lg bg-muted/60 p-4">
-        <Markdown>{analysis.llm_reasoning}</Markdown>
+        <Markdown citations={citations}>{analysis.llm_reasoning}</Markdown>
       </div>
+    );
+  } else if (analysis.analysis_source === "llm") {
+    // The AI ran, but its text was deleted later: not the same as skipped.
+    body = (
+      <p className="text-sm text-muted-foreground">
+        The AI&apos;s explanation for this incident was removed.
+      </p>
     );
   } else if (incident.needs_review) {
     body = (
@@ -414,7 +442,7 @@ function AnalysisCard({
         title="AI analysis"
         description={description}
         action={
-          analysis?.analysis_source === "llm" ? (
+          analysis?.analysis_source === "llm" && analysis.llm_reasoning ? (
             <span className="rounded-full bg-muted px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
               Check it before acting
             </span>

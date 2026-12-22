@@ -86,6 +86,9 @@ class AuditEventType(str, Enum):
     AI_INVOKED = "ai.invoked"
     AI_SKIPPED = "ai.skipped"
     AI_FALLBACK = "ai.fallback"
+    # Phase 9: evidence for the AI analysis (FR-10)
+    EVIDENCE_GATHERED = "evidence.gathered"
+    EVIDENCE_FAILED = "evidence.failed"
     ANALYSIS_SAVED = "analysis.saved"
     ANALYSIS_FAILED = "analysis.failed"
     USER_ROLE_CHANGED = "user.role_changed"

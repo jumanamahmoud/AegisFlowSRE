@@ -159,8 +159,8 @@ describe("Maintenance page", () => {
     expect(early).toHaveTextContent("Ended early by ana@example.com");
     expect(early).toHaveTextContent("Ended early0 alertsArchived");
     expect(within(ended).queryByRole("button")).toBeNull();
-    // Same day: only times (near midnight the end falls on the next day, which then gets its day).
-    expect(within(active).getByText(/^\d\d:\d\d – ([A-Z][a-z]{2} )?\d\d:\d\d$/)).toBeInTheDocument();
+    // Same day: only times. Near midnight the start or the end falls on another day, which then gets its day.
+    expect(within(active).getByText(/^([A-Z][a-z]{2} )?\d\d:\d\d – ([A-Z][a-z]{2} )?\d\d:\d\d$/)).toBeInTheDocument();
   });
 
   it.each([["viewers", viewer], ["responders", responder]])(

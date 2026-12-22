@@ -48,6 +48,7 @@ from routers.services import router as services_router
 from routers.triage_setup import router as triage_setup_router
 from routers.topology import router as topology_router
 from routers.incidents import router as incidents_router
+from routers.evidence import router as evidence_router
 from services.analysis_queue import get_analysis_queue
 from services.escalation import Escalator, run_forever as run_escalation, wake as wake_escalation
 from services.slack import (
@@ -282,6 +283,7 @@ app.include_router(services_router, prefix="/services")
 app.include_router(people_router, prefix="/people")
 app.include_router(triage_setup_router, prefix="/triage")
 app.include_router(oncall_router)
+app.include_router(evidence_router)
 app.include_router(notifications_router, prefix="/notifications")
 
 # ---------------------------------------------------------------------------

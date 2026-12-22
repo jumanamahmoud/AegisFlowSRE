@@ -93,6 +93,12 @@ _DEFAULTS = {
                               "created_at": _now(), "read_at": None},
     "slack_messages": lambda: {"id": str(uuid.uuid4()), "user_id": None, "created_at": _now()},
     "system_profiles": lambda: {"id": str(uuid.uuid4()), "filename": None, "uploaded_at": _now()},
+    "deployments": lambda: {"id": str(uuid.uuid4()), "version": None, "commit_sha": None, "description": None,
+                            "deployed_by": None, "environment": None, "url": None, "deployed_at": _now(),
+                            "source": "api", "external_id": None, "api_key_id": None, "received_at": _now()},
+    "incident_evidence": lambda: {"id": str(uuid.uuid4()), "analysis_id": None, "gathered_by": None,
+                                  "gathered_at": _now(), "scope": "full", "window_start": None,
+                                  "window_end": None, "items": [], "sources": []},
     "triage_question_sets": lambda: {
         "id": str(uuid.uuid4()), "status": "draft", "rationale": None, "warnings": [], "profile_id": None,
         "based_on_version": None, "drafted_by_model": None, "calibration": None, "created_at": _now(),
@@ -145,6 +151,8 @@ _TIMESTAMP_COLUMNS = {
     "maintenance_windows": ("starts_at", "ends_at", "cancelled_at"),
     "oncall_overrides": ("starts_at", "ends_at"),
     "api_keys": ("last_used_at", "revoked_at"),
+    "deployments": ("deployed_at", "received_at"),
+    "incident_evidence": ("gathered_at", "window_start", "window_end"),
 }
 
 
@@ -188,6 +196,7 @@ _UUID_COLUMNS = {
     "maintenance_windows": ("id",),
     "alerts": ("id", "incident_id"),
     "system_profiles": ("id",),
+    "incident_evidence": ("id", "incident_id"),
 }
 
 

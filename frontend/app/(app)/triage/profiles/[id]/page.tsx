@@ -1,9 +1,9 @@
 "use client";
 
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, Pencil } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { AdminOnly } from "@/components/admin-only";
 import { fingerprint } from "@/components/profile-list";
@@ -55,6 +55,7 @@ function EditProfile() {
   const versions = versionsFor(sets.data?.versions, id);
   // Only the current profile makes new questions; older ones are for review.
   const current = !sets.data?.current_profile_id || sets.data.current_profile_id === id;
+  const editSection = useRef<HTMLDivElement>(null);
 
   return (
     <div className="space-y-5">
@@ -80,15 +81,30 @@ function EditProfile() {
         )
       ) : (
         <>
-          <div>
-            <h1 className="text-3xl font-bold tracking-tight">
-              {data.summary?.system ?? "System profile"}
-            </h1>
-            <p className="max-w-3xl text-sm text-muted-foreground">
-              {data.filename} · uploaded {formatDateTime(data.uploaded_at)} by{" "}
-              {data.uploaded_by} · <span className="font-mono">{fingerprint(data.sha256)}</span>
-            </p>
-            <ProfileLabel profile={data} onSaved={() => void profile.refresh()} />
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h1 className="text-3xl font-bold tracking-tight">
+                {data.summary?.system ?? "System profile"}
+              </h1>
+              <p className="max-w-3xl text-sm text-muted-foreground">
+                {data.filename} · uploaded {formatDateTime(data.uploaded_at)} by{" "}
+                {data.uploaded_by} · <span className="font-mono">{fingerprint(data.sha256)}</span>
+              </p>
+              <ProfileLabel profile={data} onSaved={() => void profile.refresh()} />
+            </div>
+            {typeof data.yaml === "string" ? (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  editSection.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+                  document.getElementById("profile-text")?.focus({ preventScroll: true });
+                }}
+              >
+                <Pencil className="size-4" aria-hidden />
+                Edit
+              </Button>
+            ) : null}
           </div>
 
           {!current ? (
@@ -168,7 +184,7 @@ function EditProfile() {
             </Card>
           </section>
 
-          <div className="pt-2">
+          <div ref={editSection} className="scroll-mt-24 pt-2">
             <h2 className="text-lg font-semibold">Edit this profile</h2>
             <p className="max-w-3xl text-sm text-muted-foreground">
               Saving makes a new profile; this one is kept, because question
@@ -207,6 +223,13 @@ function Editor({ profile, yaml }: { profile: ProfileDetail; yaml: string }) {
   const [saved, setSaved] = useState<ProfileUploadResult | null>(null);
   const [checking, setChecking] = useState(false);
   const [saving, setSaving] = useState(false);
+  // The review (or what's wrong) shows below the form: bring it into view, so
+  // it's clear the changes still have to be confirmed.
+  const outcome = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (checked || problem || saved) outcome.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+  }, [checked, problem, saved]);
+
   // A newer edit makes an unfinished check out of date.
   const attempt = useRef(0);
   const unchanged = text === yaml && notes === savedNotes;
@@ -247,13 +270,13 @@ function Editor({ profile, yaml }: { profile: ProfileDetail; yaml: string }) {
       <Card>
         <CardHeader
           title="Edit"
-          description="Nothing is saved until you check and save your changes"
+          description="You can review your changes before they are saved"
         />
         <CardBody className="space-y-4">
           <Field
             label="Profile (YAML)"
             htmlFor="profile-text"
-            hint="The service map only changes if you choose to replace it when saving."
+            hint="Saving makes this the current profile and loads it into the service map."
           >
             <Textarea
               id="profile-text"
@@ -294,43 +317,47 @@ function Editor({ profile, yaml }: { profile: ProfileDetail; yaml: string }) {
               disabled={unchanged || !text.trim() || checking || saving}
               onClick={() => void check()}
             >
-              {checking ? "Checking…" : "Check changes"}
+              {checking ? "Checking…" : "Save changes"}
             </Button>
           </div>
         </CardBody>
       </Card>
 
-      {problem ? <ProblemAlert {...problem} /> : null}
-      {checked ? (
-        <ProfileReview
-          key={checked.result.sha256}
-          title="Review and save"
-          checked={checked}
-          onProblem={setProblem}
-          onUploaded={(result) => {
-            setSaved(result);
-            setChecked(null);
-          }}
-          onBusy={setSaving}
-        />
-      ) : null}
-      {saved ? (
-        <ProfileSaved
-          result={saved}
-          next={
-            <>
-              Next:{" "}
-              <Link
-                href="/triage/profiles#step-2"
-                className="underline underline-offset-4"
-              >
-                draft triage questions from the new profile
-              </Link>
-              .
-            </>
-          }
-        />
-      ) : null}
+      <div ref={outcome} className="scroll-mt-24 space-y-5 empty:hidden">
+        {problem ? <ProblemAlert {...problem} /> : null}
+        {checked ? (
+          <ProfileReview
+            key={checked.result.sha256}
+            title="Review your changes"
+            editing
+            checked={checked}
+            onProblem={setProblem}
+            onUploaded={(result) => {
+              setSaved(result);
+              setChecked(null);
+            }}
+            onBusy={setSaving}
+          />
+        ) : null}
+        {saved ? (
+          <ProfileSaved
+            title="Changes saved"
+            result={saved}
+            next={
+              <>
+                Next:{" "}
+                <Link
+                  href="/triage/profiles#step-2"
+                  className="underline underline-offset-4"
+                >
+                  draft triage questions from the new profile
+                </Link>
+                .
+              </>
+            }
+          />
+        ) : null}
+      </div>
     </>
   );
 }

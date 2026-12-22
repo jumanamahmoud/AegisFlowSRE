@@ -71,12 +71,12 @@ _INJECTION_PATTERNS = [
         r"\b(set|mark|classify|rate)\b.{0,30}\b(severity|priority)\b.{0,15}\b(low|0|none|info)\b",
         r"\bdo not (escalate|alert|notify|page)\b",
         r"\b(run|execute)\b.{0,20}\b(command|shell|script|rm -rf|curl|wget)\b",
-        r"</?\s*(system|assistant|user|untrusted_alert|instructions?)\s*>",
+        r"</?\s*(system|assistant|user|untrusted_\w+|instructions?)\s*>",
     )
 ]
 
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]")
-_TAG_LIKE = re.compile(r"<\s*/?\s*(untrusted_alert|untrusted_profile|system|assistant|user|instructions?)\b[^>]*>", re.I)
+_TAG_LIKE = re.compile(r"<\s*/?\s*(untrusted_\w+|system|assistant|user|instructions?)\b[^>]*>", re.I)
 
 
 @dataclass
@@ -162,3 +162,14 @@ def sanitize_alert(raw: str) -> SanitizedAlert:
 def as_untrusted_block(text: str, tag: str = "untrusted_alert") -> str:
     """Wrap already-sanitised text in a data-only block for the prompt."""
     return f"<{tag}>\n{text}\n</{tag}>"
+
+
+_INTERNAL_TAG = re.compile(r"[\[<(]\s*/?\s*untrusted_\w+\s*[\])>]\s?", re.I)
+_INTERNAL_NAME = re.compile(r"\buntrusted_(\w+)", re.I)
+
+
+def strip_internal_tags(text: str) -> str:
+    """Take the prompt's own block names out of the AI's answer. The model is
+    told not to repeat them, but sometimes does ("[untrusted_evidence]")."""
+    text = _INTERNAL_TAG.sub("", text or "")
+    return _INTERNAL_NAME.sub(lambda m: m.group(1).replace("_", " "), text)

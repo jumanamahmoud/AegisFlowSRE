@@ -91,6 +91,11 @@ class IncidentStore:
     def __init__(self, client: Client) -> None:
         self._sb = client
 
+    @property
+    def client(self) -> Client:
+        """The database client, for stores of related tables."""
+        return self._sb
+
     # ------------------------------------------------------------------
     # Audit timeline (FR-17) — insert-only, the DB rejects UPDATE/DELETE
     # ------------------------------------------------------------------

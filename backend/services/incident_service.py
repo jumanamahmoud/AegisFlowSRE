@@ -16,6 +16,7 @@ so failed runs are visible too.
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timezone
 from typing import Any, Callable
 
@@ -23,15 +24,38 @@ from services.escalation import PAGEABLE_SEVERITIES, wake as wake_escalation
 from database.incident_store import IncidentStore
 from models.incident import AuditEventType
 
+logger = logging.getLogger(__name__)
+
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _default_pipeline(alert: str, service_id: str, force_ai: bool = False) -> dict:
+def _default_pipeline(alert: str, service_id: str, force_ai: bool = False,
+                      evidence_options: dict | None = None) -> dict:
     from engine.langgraph_pipeline import execute_pipeline  # deferred: import has side effects
 
-    return execute_pipeline(alert, service_id, force_ai=force_ai)
+    return execute_pipeline(alert, service_id, force_ai=force_ai, evidence_options=evidence_options)
+
+
+#: The real pipeline gathers evidence (FR-10); simple test pipelines don't take the option.
+_default_pipeline.gathers_evidence = True  # type: ignore[attr-defined]
+
+
+def save_evidence(store: IncidentStore, incident_id: str, evidence: dict | None,
+                  analysis_id: str | None = None, gathered_by: str | None = None) -> dict | None:
+    """Keep what was gathered. A failure is logged, never raised: losing the
+    evidence must not lose the analysis."""
+    if not evidence:
+        return None
+    from database.evidence_store import EvidenceStore
+
+    try:
+        return EvidenceStore(store.client).save_evidence(incident_id, evidence, analysis_id=analysis_id,
+                                                         gathered_by=gathered_by)
+    except Exception:
+        logger.exception("could not save evidence", extra={"incident_id": incident_id})
+        return None
 
 
 def build_analysis_record(state: dict, started_at: str, completed_at: str) -> dict:
@@ -95,8 +119,11 @@ def analyze_and_record(
     )
 
     try:
-        # Only pass the flag when set, so simple two-argument pipelines still work.
-        state = pipeline(alert, service_id, force_ai=True) if force_ai else pipeline(alert, service_id)
+        # Only pass options the pipeline takes, so simple two-argument pipelines still work.
+        options: dict[str, Any] = {"force_ai": True} if force_ai else {}
+        if getattr(pipeline, "gathers_evidence", False):
+            options["evidence_options"] = {"opened_at": incident.get("created_at")}
+        state = pipeline(alert, service_id, **options)
     except Exception as exc:
         store.append_event(
             incident_id,
@@ -111,6 +138,7 @@ def analyze_and_record(
     analysis = store.save_analysis(
         incident_id, build_analysis_record(state, started_at, completed_at)
     )
+    save_evidence(store, incident_id, state.get("evidence"), analysis_id=analysis["id"])
     store.append_event(
         incident_id,
         AuditEventType.ANALYSIS_SAVED,

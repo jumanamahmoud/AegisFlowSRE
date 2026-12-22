@@ -1,7 +1,7 @@
 "use client";
 
 // Settings: your display and notification preferences for everyone; delivery
-// channels and the history of setup changes for administrators.
+// channels, evidence sources and the history of setup changes for administrators.
 
 import { cn } from "cn";
 import Link from "next/link";
@@ -14,6 +14,7 @@ const SECTIONS: { href: string; label: string; minimum?: Role }[] = [
   { href: "/settings", label: "General" },
   { href: "/settings/notifications", label: "Notifications" },
   { href: "/settings/channels", label: "Delivery channels", minimum: "admin" },
+  { href: "/settings/evidence", label: "Evidence sources", minimum: "admin" },
   { href: "/settings/history", label: "History", minimum: "admin" },
 ];
 
@@ -27,7 +28,7 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
         <h1 className="text-3xl font-bold tracking-tight">Settings</h1>
         <p className="mt-1 text-sm text-muted-foreground">
           How AegisFlow looks and reaches you
-          {hasRole(me, "admin") ? ", how pages are delivered, and a record of setup changes" : ""}.
+          {hasRole(me, "admin") ? ", how pages are delivered, where evidence comes from, and a record of setup changes" : ""}.
         </p>
       </div>
       <div className="grid items-start gap-6 md:grid-cols-[12rem_minmax(0,1fr)]">
