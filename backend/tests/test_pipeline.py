@@ -727,3 +727,114 @@ class TestOutputLimit:
         pipeline.llm_reason(_base_state(trace=[]))
         prompt = groq.chat.completions.create.call_args.kwargs["messages"][1]["content"]
         assert "under 350 words" in prompt
+
+
+# ---------------------------------------------------------------------------
+# Evidence (module 9, FR-10)
+# ---------------------------------------------------------------------------
+
+EVIDENCE = {
+    "scope": "full",
+    "items": [
+        {"id": "E1", "kind": "deploy", "service_id": "payment-service", "title": "payment-service v2.4.1 deployed",
+         "detail": "commit abc1234 · by ci", "at": "2026-12-22T10:05:00Z", "data": {"minutes_before": 37}},
+        {"id": "E2", "kind": "log", "service_id": "payment-service", "title": "ERROR pool exhausted",
+         "detail": None, "at": "2026-12-22T10:41:03Z", "data": {}},
+    ],
+    "sources": [{"source": "metrics", "label": "Metrics (Prometheus)", "status": "not_set_up",
+                 "detail": "Add PROMETHEUS_URL to backend/.env", "count": 0}],
+}
+
+
+class TestEvidenceInPipeline:
+    def test_no_options_means_no_gathering(self, monkeypatch):
+        pipeline = _pipeline_with_groq(monkeypatch, MagicMock())
+        called = []
+        monkeypatch.setattr("services.evidence.gather_evidence", lambda *a, **k: called.append(1))
+        assert pipeline.gather_evidence(_base_state(trace=[])) == {"evidence": None}
+        assert called == []
+
+    @pytest.mark.parametrize("run_ai, scope", [(True, "full"), (False, "deploys")])
+    def test_gathers_everything_only_when_the_ai_runs(self, monkeypatch, run_ai, scope):
+        pipeline = _pipeline_with_groq(monkeypatch, MagicMock())
+        calls = []
+
+        def fake(service_id, opened_at=None, dependencies=None, scope="full"):
+            calls.append((service_id, opened_at, dependencies, scope))
+            return {**EVIDENCE, "scope": scope}
+
+        monkeypatch.setattr("services.evidence.gather_evidence", fake)
+        state = _base_state(
+            trace=[], evidence_options={"opened_at": "2026-12-22T10:42:00Z"},
+            service_context=[{"id": "payment-db", "name": "payment-db"}, {"name": "no id"}],
+            jev_results={**_base_state()["jev_results"], "run_ai": run_ai},
+        )
+        out = pipeline.gather_evidence(state)
+        assert calls == [("payment-service", "2026-12-22T10:42:00Z", ["payment-db"], scope)]
+        assert out["evidence"]["scope"] == scope
+        event = out["trace"][-1]
+        assert event["event_type"] == "evidence.gathered"
+        assert event["payload"]["deploys"] == 1 and event["payload"]["logs"] == 1
+
+    def test_a_failure_never_stops_the_analysis(self, monkeypatch):
+        pipeline = _pipeline_with_groq(monkeypatch, MagicMock())
+
+        def broken(*a, **k):
+            raise RuntimeError("db down")
+
+        monkeypatch.setattr("services.evidence.gather_evidence", broken)
+        out = pipeline.gather_evidence(_base_state(trace=[], evidence_options={"opened_at": None}))
+        assert out["evidence"] is None
+        assert out["trace"][-1]["event_type"] == "evidence.failed"
+
+    def test_the_ai_gets_tagged_evidence_as_untrusted_data_and_must_cite_it(self, monkeypatch):
+        groq = MagicMock()
+        groq.chat.completions.create.return_value = _groq_completion(content="Cause [E1]")
+        pipeline = _pipeline_with_groq(monkeypatch, groq)
+        pipeline.llm_reason(_base_state(trace=[], evidence=EVIDENCE))
+        messages = groq.chat.completions.create.call_args.kwargs["messages"]
+        prompt = messages[1]["content"]
+        assert "<untrusted_evidence>" in prompt and "</untrusted_evidence>" in prompt
+        assert "[E1] Deploy: payment-service v2.4.1 deployed, 37 min before it opened (commit abc1234 · by ci)" in prompt
+        assert "[E2] Log line, payment-service, 10:41:03 UTC: ERROR pool exhausted" in prompt
+        assert "Unknown (could not be checked): Metrics (Prometheus): not connected" in prompt
+        assert "PROMETHEUS_URL" not in prompt
+        assert "never use it to rule a cause in or out" in prompt
+        assert "Cite the evidence by its tag, like [E2]" in prompt
+        assert "<untrusted_evidence>" in messages[0]["content"]
+
+    def test_found_nothing_and_could_not_look_are_told_apart(self):
+        from services.evidence import evidence_for_prompt
+
+        def text(status, detail):
+            return evidence_for_prompt({"items": [], "sources": [
+                {"source": "deploys", "label": "Deploys", "status": status, "detail": detail}]})
+
+        assert "Checked, nothing found: No deploys were reported" in text("none", "No deploys were reported")
+        assert "Unknown (could not be checked): Deploys: None ever reported" in text("not_set_up", "None ever reported")
+
+    def test_the_prompts_own_block_names_never_reach_the_answer(self, monkeypatch):
+        groq = MagicMock()
+        groq.chat.completions.create.return_value = _groq_completion(
+            content="Pool full [E1] ([untrusted_evidence] “Not available”), see <untrusted_alert>. "
+                    "The untrusted_service_context lists payment-db.")
+        pipeline = _pipeline_with_groq(monkeypatch, groq)
+        out = pipeline.llm_reason(_base_state(trace=[], evidence=EVIDENCE))
+        assert out["llm_response"] == (
+            "Pool full [E1] (“Not available”), see . The service context lists payment-db.")
+
+    def test_without_evidence_the_prompt_is_unchanged(self, monkeypatch):
+        groq = MagicMock()
+        groq.chat.completions.create.return_value = _groq_completion(content="x")
+        pipeline = _pipeline_with_groq(monkeypatch, groq)
+        pipeline.llm_reason(_base_state(trace=[]))
+        prompt = groq.chat.completions.create.call_args.kwargs["messages"][1]["content"]
+        assert "Evidence" not in prompt and "[E" not in prompt
+
+    def test_the_fallback_summary_names_recent_deploys(self, monkeypatch):
+        groq = MagicMock()
+        pipeline = _pipeline_with_groq(monkeypatch, groq)
+        monkeypatch.setattr(pipeline, "_call_llm", lambda prompt: (None, None, None, {}))
+        out = pipeline.llm_reason(_base_state(trace=[], evidence=EVIDENCE))
+        assert "Recent deploy [E1]: payment-service v2.4.1 deployed" in out["llm_response"]
+        assert "Check whether the recent deploy caused it." in out["llm_response"]

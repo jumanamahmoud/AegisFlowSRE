@@ -959,3 +959,77 @@ export interface NotificationList {
   items: AppNotification[];
 }
 
+
+// --- Evidence for the AI analysis (module 9, FR-10) ---
+
+export type EvidenceKind = "deploy" | "metric" | "log";
+export type EvidenceSourceName = "deploys" | "metrics" | "logs";
+export type EvidenceStatus = "ok" | "none" | "not_set_up" | "failed" | "timed_out" | "skipped";
+
+export interface EvidenceItem {
+  /** E1, E2…: what the AI analysis cites. */
+  id: string;
+  kind: EvidenceKind;
+  service_id: string;
+  title: string;
+  detail: string | null;
+  at: string | null;
+  url: string | null;
+  source: "deployments" | "github" | "prometheus" | "loki";
+  data: {
+    minutes_before?: number;
+    name?: string;
+    unit?: string | null;
+    before?: number | null;
+    at_open?: number | null;
+    now?: number | null;
+    change?: number | null;
+  };
+}
+
+export interface EvidenceSource {
+  source: EvidenceSourceName;
+  label: string;
+  status: EvidenceStatus;
+  detail: string;
+  count: number;
+}
+
+export interface IncidentEvidence {
+  id: string;
+  incident_id: string;
+  /** Set when gathered for an analysis; null when a person gathered again. */
+  analysis_id: string | null;
+  gathered_at: string;
+  gathered_by: string | null;
+  scope: "full" | "deploys";
+  window_start: string | null;
+  window_end: string | null;
+  items: EvidenceItem[];
+  sources: EvidenceSource[];
+}
+
+export interface Deployment {
+  id: string;
+  service_id: string;
+  version: string | null;
+  commit_sha: string | null;
+  description: string | null;
+  deployed_by: string | null;
+  environment: string | null;
+  url: string | null;
+  deployed_at: string;
+  source: "api" | "github";
+  received_at: string | null;
+}
+
+export type EvidenceMode = "real" | "off";
+
+export interface EvidenceSourcesSetup {
+  timeout_s: number;
+  deploy_hours: number;
+  deploys: { received_7d: number | null; github_webhook: boolean };
+  metrics: { mode: EvidenceMode; token: boolean };
+  logs: { mode: EvidenceMode; token: boolean };
+  services: { service_id: string; repo: string | null; metrics: string[]; logs: boolean }[];
+}

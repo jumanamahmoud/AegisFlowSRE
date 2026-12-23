@@ -375,6 +375,8 @@ const EVENT_LABELS: Record<string, string> = {
   "ai.invoked": "AI analysis run",
   "ai.skipped": "AI analysis skipped (low risk)",
   "ai.fallback": "Backup analysis used",
+  "evidence.gathered": "Evidence gathered",
+  "evidence.failed": "Evidence couldn't be gathered",
   "analysis.saved": "Analysis saved",
   "analysis.failed": "Analysis failed",
   "alert.received": "Alert received",
@@ -460,6 +462,13 @@ export function eventDetail(event: Pick<AuditEvent, "event_type" | "payload">): 
     case "incident.page_skipped": {
       const next = str(p.next_target) && str(p.next_at) ? `${p.next_target} next, at ${formatDateTime(String(p.next_at))}` : null;
       return [str(p.reason), next].filter(Boolean).join(" · ") || null;
+    }
+    case "evidence.gathered": {
+      const count = (n: unknown, one: string, many: string) =>
+        typeof n === "number" && n > 0 ? `${n} ${n === 1 ? one : many}` : null;
+      const found = [count(p.deploys, "deploy", "deploys"), count(p.metrics, "metric", "metrics"),
+        count(p.logs, "log line", "log lines")].filter(Boolean).join(", ");
+      return found || (p.scope === "deploys" ? "No recent deploys" : "Nothing found");
     }
     case "incident.paging_stopped":
       return str(p.reason);

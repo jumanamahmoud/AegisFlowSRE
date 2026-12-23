@@ -22,7 +22,7 @@ Each Slack message shows the incident's severity, service, alert and status, wit
 - **Move to Review** (only while it is Mitigating): the fix is in. You still close it on the dashboard.
 - **Open in AegisFlow**: the incident's page.
 
-Only active **responders and administrators** can use Pick up and Move to Review. Slack works out who you are from your email, so your Slack email must be the one you sign in to AegisFlow with. Each change goes on the timeline under your name, with the note "From Slack". Only you see Slack's reply, for example "Nothing changed: the incident is already Mitigating (ana@example.com)." if someone was quicker.
+Only active **responders** can use Pick up and Move to Review. Slack works out who you are from your email, so your Slack email must be the one you sign in to AegisFlow with. Each change goes on the timeline under your name, with the note "From Slack". Only you see Slack's reply, for example "Nothing changed: the incident is already Mitigating (ana@example.com)." if someone was quicker.
 
 All the messages about an incident (the direct messages and the channel message) are updated whenever the incident changes, whether the change came from Slack or the dashboard. When paging stops, the messages say why.
 

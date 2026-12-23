@@ -1,0 +1,8 @@
+# Local demo: Prometheus in Docker, measuring fake_payment_service.py on this computer.
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: shopfast
+    static_configs:
+      - targets: ["host.docker.internal:9100"]

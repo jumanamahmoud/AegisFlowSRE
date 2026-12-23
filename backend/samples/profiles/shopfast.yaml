@@ -1,5 +1,7 @@
 # Example system profile (docs/tailored-triage-design.md, section 6).
 # It describes the demo service map from scripts/seed_graph.py as an online shop.
+# The evidence blocks (module 9) say where each service's metrics, logs and
+# deploys are; addresses are set with PROMETHEUS_URL and LOKI_URL.
 # Upload it with POST /triage/profiles, or try a draft locally with:
 #     python -m scripts.draft_question_set samples/profiles/shopfast.yaml
 version: 1
@@ -30,6 +32,16 @@ services:
       - { target: payment-service, protocol: gRPC }
     known_failure_modes:
       - payment-service timeouts surfacing as checkout errors
+    evidence:  # where module 9 looks (docs/evidence.md); addresses and tokens stay in backend/.env
+      repo: shopfast/checkout-service
+      metrics:
+        - name: Error rate
+          query: 'sum(rate(http_requests_total{service="checkout-service",code=~"5.."}[5m])) / sum(rate(http_requests_total{service="checkout-service"}[5m]))'
+          unit: ratio
+        - name: p95 latency
+          query: 'histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service="checkout-service"}[5m]))) * 1000'
+          unit: ms
+      logs: '{service="checkout-service"} |~ "ERROR|WARN"'
   - id: order-service
     name: Order Service
     tier: critical
@@ -50,6 +62,19 @@ services:
     known_failure_modes:
       - payment-db connection pool exhausted
       - card authorisations timing out
+    evidence:  # where module 9 looks (docs/evidence.md); addresses and tokens stay in backend/.env
+      repo: shopfast/payment-service
+      metrics:
+        - name: Error rate
+          query: 'sum(rate(http_requests_total{service="payment-service",code=~"5.."}[5m])) / sum(rate(http_requests_total{service="payment-service"}[5m]))'
+          unit: ratio
+        - name: p95 latency
+          query: 'histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service="payment-service"}[5m]))) * 1000'
+          unit: ms
+        - name: Database connections in use
+          query: 'max(db_pool_connections_in_use{service="payment-service"}) / max(db_pool_connections_max{service="payment-service"})'
+          unit: ratio
+      logs: '{service="payment-service"} |~ "ERROR|WARN"'
   - id: fraud-service
     name: Fraud Detection
     tier: critical

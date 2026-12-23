@@ -1177,19 +1177,19 @@ describe("Profile editing", () => {
     render(<EditProfilePage />);
     const box = await screen.findByLabelText("Profile (YAML)");
     expect(screen.getByLabelText("Notes (Markdown, optional)")).toHaveValue("# Notes");
-    expect(screen.getByRole("button", { name: "Check changes" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
     fireEvent.change(box, { target: { value: "version: 1\n# edited" } });
     await userEvent.click(
-      screen.getByRole("button", { name: "Check changes" }),
+      screen.getByRole("button", { name: "Save changes" }),
     );
     await userEvent.click(
       await screen.findByRole("button", {
-        name: "Upload and load into the map",
+        name: "Confirm and save",
       }),
     );
     await userEvent.click(
       within(await screen.findByRole("alertdialog")).getByRole("button", {
-        name: "Upload",
+        name: "Save",
       }),
     );
     expect(auth.api.uploadProfile).toHaveBeenCalledWith({
@@ -1200,6 +1200,29 @@ describe("Profile editing", () => {
       import_services: true,
     });
     expect(await screen.findByText("The service map was not changed.")).toBeInTheDocument();
+    expect(screen.getByText("Changes saved")).toBeInTheDocument();
+  });
+
+  it("asks for a review after Save changes, before anything is saved", async () => {
+    render(<EditProfilePage />);
+    fireEvent.change(await screen.findByLabelText("Profile (YAML)"), { target: { value: "version: 1\n# edited" } });
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(await screen.findByText("Review your changes")).toBeInTheDocument();
+    expect(auth.api.uploadProfile).not.toHaveBeenCalled();
+  });
+
+  it("jumps to the editor from the Edit button at the top", async () => {
+    const original = Element.prototype.scrollIntoView;
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    try {
+      render(<EditProfilePage />);
+      await userEvent.click(await screen.findByRole("button", { name: "Edit" }));
+      expect(scrolled.mock.contexts[0]).toContainElement(screen.getByRole("heading", { name: "Edit this profile" }));
+      expect(screen.getByLabelText("Profile (YAML)")).toHaveFocus();
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
   });
 
   it("drops the check when the text changes again, and leaves out emptied notes", async () => {
@@ -1209,7 +1232,7 @@ describe("Profile editing", () => {
       { target: { value: " " } },
     );
     await userEvent.click(
-      screen.getByRole("button", { name: "Check changes" }),
+      screen.getByRole("button", { name: "Save changes" }),
     );
     expect(auth.api.validateProfile).toHaveBeenCalledWith({
       content: "version: 1\n",
@@ -1217,14 +1240,14 @@ describe("Profile editing", () => {
     });
     expect(
       await screen.findByRole("button", {
-        name: "Upload and load into the map",
+        name: "Confirm and save",
       }),
     ).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Profile (YAML)"), {
       target: { value: "version: 2" },
     });
     expect(
-      screen.queryByRole("button", { name: "Upload and load into the map" }),
+      screen.queryByRole("button", { name: "Confirm and save" }),
     ).toBeNull();
   });
 
@@ -1254,7 +1277,7 @@ describe("Profile editing", () => {
     auth.api.validateProfile.mockRejectedValue(new ApiError(422, "The profile isn't valid", ["version: Input should be 1"]));
     render(<EditProfilePage />);
     fireEvent.change(await screen.findByLabelText("Profile (YAML)"), { target: { value: "version: 2" } });
-    await userEvent.click(screen.getByRole("button", { name: "Check changes" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
     expect(await screen.findByText("version: Input should be 1")).toBeInTheDocument();
   });
 
@@ -1262,6 +1285,7 @@ describe("Profile editing", () => {
     auth.api.getProfile.mockResolvedValue({ ...row, summary: null, content: {}, yaml: null });
     render(<EditProfilePage />);
     expect(await screen.findByText(/can't be edited/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
   });
 });
 
