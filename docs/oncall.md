@@ -122,6 +122,5 @@ tickets:
 
 ## Not built yet
 
-- Slack and SMS, and acknowledging from Slack (Phase 8: FR-22, FR-23).
 - Desktop notifications while no AegisFlow tab is open (needs Web Push).
 - Full role home views for administrators and viewers (FR-56).

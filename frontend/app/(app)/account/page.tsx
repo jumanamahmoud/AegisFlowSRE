@@ -33,7 +33,7 @@ export default function AccountPage() {
       </div>
       <Details />
       <p className="text-sm text-muted-foreground">
-        How pages reach you (Slack, texts, desktop notifications) and your time zone are in{" "}
+        How pages reach you (Slack, desktop notifications) and your time zone are in{" "}
         <Link href="/settings/notifications" className="text-foreground underline underline-offset-4">
           Settings
         </Link>

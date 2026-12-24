@@ -62,7 +62,6 @@ from services.slack import (
     slack_channel,
     socket_configured,
 )
-from services.sms import send_sms, sms_configured
 
 configure_logging()
 logger = logging.getLogger("aegisflow")
@@ -156,9 +155,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     #    background. ESCALATION_LOOP=off turns it off (e.g. a second backend).
     stop_escalation = threading.Event()
 
-    # 9. Slack and SMS (FR-22, FR-23): pages also go to Slack and, for Critical
-    #    incidents, by text. Slack's buttons arrive over Socket Mode; SLACK_LOOP=off
-    #    stops this copy listening for them. docs/notifications.md
+    # 9. Slack (FR-22, FR-23): pages also go to Slack. Its buttons arrive over
+    #    Socket Mode; SLACK_LOOP=off stops this copy listening for them.
+    #    docs/notifications.md
     slack_api = default_slack_api()
     slack_notifier = SlackNotifier(get_supabase(), slack_api, slack_channel()) if slack_api else None
     activate_slack(slack_notifier)
@@ -168,13 +167,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                          args=(os.environ["SLACK_APP_TOKEN"].strip(), slack_interaction_handler(actions),
                                stop_escalation),
                          name="slack", daemon=True).start()
-    texter = send_sms if sms_configured() else None
-    logger.info("Notification channels.", extra={"slack": bool(slack_notifier), "sms": bool(texter)})
+    logger.info("Notification channels.", extra={"slack": bool(slack_notifier)})
 
     if os.environ.get("ESCALATION_LOOP", "on").lower() != "off":
         threading.Thread(target=run_escalation,
-                         args=(lambda: Escalator(get_supabase(), slack=slack_notifier, texter=texter),
-                               stop_escalation),
+                         args=(lambda: Escalator(get_supabase(), slack=slack_notifier), stop_escalation),
                          name="escalation", daemon=True).start()
         logger.info("Escalation loop started.")
 

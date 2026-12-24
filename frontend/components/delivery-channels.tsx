@@ -97,25 +97,6 @@ export function ChannelsCard({ admin }: { admin: boolean }) {
               detail={c.email ? "Sent to everyone paged" : "Pages show in the dashboard only (SMTP settings in backend/.env)."}
               pill={c.email ? <ChannelPill tone="success">Connected</ChannelPill> : off}
             />
-            <ChannelRow
-              name="Twilio SMS"
-              detail={
-                c.sms
-                  ? `Critical pages only, to people who asked for texts on Settings${
-                      c.sms_account === "trial" ? " · trial account limits apply" : ""
-                    }`
-                  : "Twilio settings in backend/.env. People can still add their number on Settings."
-              }
-              pill={
-                !c.sms ? (
-                  off
-                ) : c.sms_account === "trial" ? (
-                  <ChannelPill tone="warning">Trial</ChannelPill>
-                ) : (
-                  <ChannelPill tone="success">Connected</ChannelPill>
-                )
-              }
-            />
           </ul>
         )}
         {admin && c?.slack.configured ? (

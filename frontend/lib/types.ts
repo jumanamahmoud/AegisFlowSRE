@@ -10,10 +10,6 @@ export interface Me {
   display_name?: string | null;
   /** IANA time zone the browser last reported (e.g. "Europe/London"). */
   time_zone?: string | null;
-  /** Mobile number in international form, for texts about Critical pages. */
-  phone?: string | null;
-  /** Text me when a Critical incident pages me. */
-  sms_pages?: boolean;
   /** AegisFlow found this person's Slack account (by email). */
   slack_linked?: boolean;
 }
@@ -22,9 +18,6 @@ export interface Me {
 export interface Channels {
   email: boolean;
   slack: { configured: boolean; buttons: boolean; channel: boolean };
-  sms: boolean;
-  /** "trial" or "full" from Twilio; null when it can't be told. */
-  sms_account?: string | null;
 }
 
 /** Someone gaining or losing administrator rights (GET /admin/admin-changes). */
@@ -745,7 +738,7 @@ export interface UserAccount {
   disabled_at?: string | null;
   disabled_by?: string | null;
   /** How a page would reach them right now. */
-  channels?: ("slack" | "email" | "sms")[];
+  channels?: ("slack" | "email")[];
 }
 
 export type InviteDelivery = "email" | "link";
@@ -812,7 +805,7 @@ export interface PersonBrief {
 
 /** Someone on a schedule, with how a page would reach them. */
 export interface OnCallPerson extends PersonBrief {
-  channels?: ("slack" | "email" | "sms")[];
+  channels?: ("slack" | "email")[];
 }
 
 export interface Shift {
@@ -920,7 +913,6 @@ export interface IncidentPaging {
     /** What the pages sent, all steps together. */
     emailed?: number;
     slacked?: number;
-    texted?: number;
   } | null;
   /** High or Critical and still open: it pages someone when paging is on. */
   pageable: boolean;
@@ -945,7 +937,6 @@ export interface MyOncall {
     next_target?: string | null;
     emailed?: number;
     slacked?: number;
-    texted?: number;
   }[];
 }
 

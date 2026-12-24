@@ -17,9 +17,8 @@ def _supabase_url_default(monkeypatch):
 @pytest.fixture(autouse=True)
 def _no_real_messages(monkeypatch):
     """Importing main loads the developer's .env; tests must never post to the
-    real Slack, text a real phone or email anyone."""
-    for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_CHANNEL", "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN",
-                 "TWILIO_FROM", "SMTP_HOST"):
+    real Slack or email anyone."""
+    for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_CHANNEL", "SMTP_HOST"):
         monkeypatch.delenv(name, raising=False)
     from services import slack
 

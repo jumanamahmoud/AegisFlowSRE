@@ -36,7 +36,7 @@ const ben = { user_id: "u-ben", name: "Ben", email: "ben@example.com", active: t
 const SCHEDULE: Schedule = {
   id: "s1", name: "Primary", time_zone: "Europe/London", starts_on: "2026-12-07", handover_time: "09:00",
   members: [ana, ben],
-  on_call_now: { person: { ...ana, channels: ["slack", "email", "sms"] }, until: "2026-12-21T09:00:00+00:00", cover: false },
+  on_call_now: { person: { ...ana, channels: ["slack", "email"] }, until: "2026-12-21T09:00:00+00:00", cover: false },
   next: { person: ben, starts_at: "2026-12-21T09:00:00+00:00" },
   shifts: [{ user_id: "u-ana", person: ana, starts_at: "2026-12-16T10:00:00+00:00", ends_at: "2026-12-21T09:00:00+00:00", cover: false }],
   overrides: [],
@@ -69,7 +69,7 @@ beforeEach(() => {
     addCover: vi.fn(async () => ({})),
     removeCover: vi.fn(async () => undefined),
     deleteSchedule: vi.fn(async () => undefined),
-    channels: vi.fn(async () => ({ email: true, sms: false, slack: { configured: false, buttons: false, channel: false } })),
+    channels: vi.fn(async () => ({ email: true, slack: { configured: false, buttons: false, channel: false } })),
     slackTest: vi.fn(async () => ({ detail: "Sent. Check the incidents channel in Slack." })),
   };
 });
@@ -79,7 +79,7 @@ describe("On-call page", () => {
     render(<OncallPage />);
     const card = (await screen.findByRole("heading", { name: "Primary" })).closest("section")!;
     expect(card).toHaveTextContent("On call nowAna");
-    expect(card).toHaveTextContent("Slack · Email · SMS");
+    expect(card).toHaveTextContent("Slack · Email");
     expect(card).toHaveTextContent("NextBen");
     // In the rotation's own time zone, and also in the viewer's when that differs.
     expect(card).toHaveTextContent(/Handover Mondays at 09:00 \(Europe\/London\)( · \w+ at \d\d:\d\d your time)? · 2 people/);
@@ -196,23 +196,21 @@ describe("How pages reach people", () => {
     const card = await screen.findByRole("region", { name: "Delivery channels" });
     await waitFor(() => expect(card).toHaveTextContent(/SlackAdd the Slack tokens.*Not set up/));
     expect(card).toHaveTextContent(/Email \(SMTP\)Sent to everyone pagedConnected/);
-    expect(card).toHaveTextContent(/Twilio SMSTwilio settings in backend\/\.env.*Not set up/);
+    expect(card).not.toHaveTextContent(/SMS|text/i);
     expect(screen.queryByRole("button", { name: "Send a test to Slack" })).not.toBeInTheDocument();
   });
 
-  it("marks a Twilio trial account", async () => {
-    auth.api.channels.mockResolvedValue({ email: true, sms: true, sms_account: "trial", slack: { configured: true, buttons: true, channel: true } });
+  it("shows Slack as connected when its buttons and channel are set up", async () => {
+    auth.api.channels.mockResolvedValue({ email: true, slack: { configured: true, buttons: true, channel: true } });
     render(<ChannelsCard admin />);
     const card = await screen.findByRole("region", { name: "Delivery channels" });
     await waitFor(() => expect(card).toHaveTextContent(/Slack \(Socket Mode\)DM to the person paged \+ #incidents channel \+ with Pick up buttonConnected/));
-    expect(card).toHaveTextContent(/trial account limits applyTrial/);
   });
   it("lets administrators send a test to Slack and shows why it failed", async () => {
-    auth.api.channels.mockResolvedValue({ email: true, sms: true, slack: { configured: true, buttons: false, channel: true } });
+    auth.api.channels.mockResolvedValue({ email: true, slack: { configured: true, buttons: false, channel: true } });
     render(<ChannelsCard admin />);
     expect(await screen.findByText(/buttons need SLACK_APP_TOKEN/)).toBeInTheDocument();
     expect(screen.getByText("Partly set up")).toBeInTheDocument();
-    expect(screen.getByText(/Critical pages only/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Send a test to Slack" }));
     expect(await screen.findByText("Sent. Check the incidents channel in Slack.")).toBeInTheDocument();
     const { ApiError } = await import("@/lib/api");
@@ -223,7 +221,7 @@ describe("How pages reach people", () => {
 
   it("hides the Slack test from everyone else", async () => {
     auth.state.me = RESPONDER;
-    auth.api.channels.mockResolvedValue({ email: true, sms: true, slack: { configured: true, buttons: true, channel: true } });
+    auth.api.channels.mockResolvedValue({ email: true, slack: { configured: true, buttons: true, channel: true } });
     render(<ChannelsCard admin={false} />);
     expect(await screen.findByText(/with Pick up button/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Send a test to Slack" })).not.toBeInTheDocument();
@@ -239,11 +237,11 @@ describe("Your on-call and an incident's paging", () => {
       paged: [{ incident_id: "i1", number: 418, severity: "Critical", service_id: "payment-service", alert: "Payments failing",
                 paged_at: new Date(Date.now() - 4 * 60_000).toISOString(),
                 next_at: new Date(Date.now() + 222_000).toISOString(), next_target: "Secondary on-call",
-                target: "Primary on-call", step: 1, steps: 3, emailed: 1, slacked: 1, texted: 1 }],
+                target: "Primary on-call", step: 1, steps: 3, emailed: 1, slacked: 1 }],
     });
     render(<MyOncallCard />);
     const banner = await screen.findByRole("region", { name: "Your on-call" });
-    expect(banner).toHaveTextContent("INC-418 (payment-service) paged you 4m ago via Slack DM, Email, and SMS.");
+    expect(banner).toHaveTextContent("INC-418 (payment-service) paged you 4m ago via Slack DM and Email.");
     expect(banner).toHaveTextContent(/Escalates to Secondary on-call in 0[34]:\d\d/);
     expect(within(banner).getByRole("link", { name: "Inspect INC-418" })).toHaveAttribute("href", "/incidents/i1");
     expect(within(banner).getByRole("link", { name: "Unassigned (2)" })).toHaveAttribute("href", "/alerts?assigned=none&status=open");
@@ -327,7 +325,7 @@ describe("Your on-call and an incident's paging", () => {
       paging: { status: "acknowledged", policy: "Default", step: 1, steps: 3, round: 0, target: "Primary on-call",
                 paged: [ana], started_at: "2026-12-16T10:00:00Z", last_paged_at: "2026-12-16T10:00:00Z",
                 next_at: null, next_target: null, stopped_at: null, stopped_reason: null,
-                emailed: 1, slacked: 2, texted: 0 },
+                emailed: 1, slacked: 2 },
     }));
     render(<IncidentPagingCard incidentId="i1" />);
     const sent = within(await screen.findByRole("list", { name: "Sent" }));
@@ -354,8 +352,8 @@ describe("Your on-call and an incident's paging", () => {
       payload: { people: ["Ana"], target: "Primary on-call", step: 1, steps: 3, round: 1 } })).toBe(
       "Ana (Primary on-call) · step 1 of 3 · reminder 1");
     expect(eventDetail({ event_type: "incident.paged",
-      payload: { people: ["Ana"], target: "Primary on-call", step: 1, steps: 2, emailed: 1, slacked: 1, texted: 2 } })).toBe(
-      "Ana (Primary on-call) · step 1 of 2 · sent 1 email, 1 Slack message, 2 texts");
+      payload: { people: ["Ana"], target: "Primary on-call", step: 1, steps: 2, emailed: 1, slacked: 1 } })).toBe(
+      "Ana (Primary on-call) · step 1 of 2 · sent 1 email, 1 Slack message");
     expect(eventDetail({ event_type: "incident.paging_stopped", payload: { reason: "Picked up by ana@example.com" } }))
       .toBe("Picked up by ana@example.com");
   });

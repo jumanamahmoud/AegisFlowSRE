@@ -75,9 +75,9 @@ const STATUS: Record<AccountStatus, { label: string; tone: Tone }> = {
 
 const ROLE_TONE: Record<Role, Tone> = { admin: "info", responder: "neutral", viewer: "neutral" };
 
-const CHANNEL_LABEL = { slack: "Slack", email: "Email", sms: "SMS" } as const;
+const CHANNEL_LABEL = { slack: "Slack", email: "Email" } as const;
 
-/** "Slack · Email · SMS", "Email only" or "None set up". */
+/** "Slack · Email", "Email only" or "None set up". */
 function channelsText(u: UserAccount): string {
   if (u.status === "switched_off") return "—";
   const list = u.channels ?? [];

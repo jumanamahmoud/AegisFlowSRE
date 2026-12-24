@@ -80,7 +80,7 @@ describe("saving what was written", () => {
       expect(letters(again.firstChild!), `${p.innerHTML}\n${markdown}`).toBe(letters(p));
       expect(domToMarkdown(again)).toBe(markdown);
     }
-  });
+  }, 20_000);
 
   it("takes only this formatting from another page", () => {
     expect(

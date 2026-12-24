@@ -4,7 +4,7 @@ backend/routers/admin.py
 Accounts and roles (FR-32).
 
 GET  /auth/me                      — who am I, my name and my role (any signed-in user)
-PUT  /auth/me                      — change my own name (audited), time zone, mobile number and texts
+PUT  /auth/me                      — change my own name (audited) and time zone
 POST /auth/me/slack                — find my Slack account by my email (any signed-in user)
 POST /auth/forgot-password         — email a "choose a new password" link (anyone; never says
                                      whether the address has an account; rate-limited)
@@ -60,7 +60,6 @@ from models.incident import AuditEventType
 from services.incident_actions import release_incidents
 from services.notify import mail_configured, send_mail
 from services.slack import active as active_slack
-from services.sms import normalise_phone, sms_configured
 
 logger = logging.getLogger(__name__)
 
@@ -76,10 +75,6 @@ class MeResponse(BaseModel):
     display_name: Optional[str] = None
     #: IANA time zone (e.g. "Europe/London"), detected by the browser; None until first seen.
     time_zone: Optional[str] = None
-    #: Mobile number in international form (+447700900123), for texts about Critical pages.
-    phone: Optional[str] = None
-    #: Text me when a Critical incident pages me.
-    sms_pages: bool = False
     #: AegisFlow has found this person's Slack account (by their email).
     slack_linked: bool = False
 
@@ -88,9 +83,6 @@ class AccountUpdate(BaseModel):
     """Any of these; a field left out stays as it is."""
     display_name: Optional[str] = Field(default=None, min_length=1, max_length=80)
     time_zone: Optional[str] = Field(default=None, min_length=1, max_length=64)
-    #: "" removes the number (and turns texts off).
-    phone: Optional[str] = Field(default=None, max_length=32)
-    sms_pages: Optional[bool] = None
 
 
 _EMAIL_PATTERN = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
@@ -122,7 +114,7 @@ class UserRoleResponse(BaseModel):
     last_sign_in_at: Optional[str] = None
     disabled_at: Optional[str] = None
     disabled_by: Optional[str] = None
-    #: How a page would reach them right now: "slack", "email", "sms".
+    #: How a page would reach them right now: "slack", "email".
     channels: list[str] = []
 
 
@@ -145,7 +137,6 @@ def _display_name(sb: Client, user_id: str) -> str | None:
 def _me(user: Principal, account: dict) -> MeResponse:
     return MeResponse(user_id=user.user_id, email=user.email, role=user.role,
                       display_name=account.get("display_name"), time_zone=account.get("time_zone"),
-                      phone=account.get("phone"), sms_pages=bool(account.get("sms_pages")),
                       slack_linked=bool(account.get("slack_user_id")))
 
 
@@ -160,13 +151,12 @@ def update_me(
     sb: Client = Depends(get_supabase),
     user: Principal = Depends(get_current_user),
 ) -> MeResponse:
-    """Change your own name (shown on incidents and in the people list), time
+    """Change your own name (shown on incidents and in the people list) and time
     zone (the dashboard sends the one your browser uses; on-call emails show
-    times in it), mobile number, and whether Critical pages text you."""
+    times in it)."""
     account = _account(sb, user.user_id)
     previous = account.get("display_name")
     name, zone_name = previous, account.get("time_zone")
-    phone, sms_pages = account.get("phone"), bool(account.get("sms_pages"))
     if payload.display_name is not None:
         name = " ".join(payload.display_name.split())
         if not name:
@@ -175,21 +165,8 @@ def update_me(
         if not valid_zone(payload.time_zone):
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="That isn't a time zone AegisFlow knows")
         zone_name = payload.time_zone
-    if payload.phone is not None:
-        if not payload.phone.strip():
-            phone, sms_pages = None, False
-        else:
-            phone = normalise_phone(payload.phone)
-            if not phone:
-                raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
-                                    detail="Enter the number in international form, starting with + and the "
-                                           "country code, e.g. +44 7700 900123")
-    if payload.sms_pages is not None:
-        if payload.sms_pages and not phone:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Add your mobile number first")
-        sms_pages = payload.sms_pages
-    wanted = {"display_name": name, "time_zone": zone_name, "phone": phone, "sms_pages": sms_pages}
-    changes = {k: v for k, v in wanted.items() if v != (bool(account.get(k)) if k == "sms_pages" else account.get(k))}
+    wanted = {"display_name": name, "time_zone": zone_name}
+    changes = {k: v for k, v in wanted.items() if v != account.get(k)}
     if changes:
         sb.table("user_roles").update(changes).eq("user_id", user.user_id).execute()
     if "display_name" in changes:
@@ -315,16 +292,14 @@ def _account_status(row: dict, auth_user) -> str:
     return "active"
 
 
-def reach_channels(*, email: str | None, slack_user_id: str | None, texts: bool) -> list[str]:
-    """How a page would reach a person: "slack", "email", "sms", only the ones set up
+def reach_channels(*, email: str | None, slack_user_id: str | None) -> list[str]:
+    """How a page would reach a person: "slack", "email", only the ones set up
     both for AegisFlow and for them."""
     out = []
     if active_slack() is not None and (slack_user_id or email):
         out.append("slack")
     if mail_configured() and email:
         out.append("email")
-    if sms_configured() and texts:
-        out.append("sms")
     return out
 
 
@@ -337,8 +312,7 @@ def _user_response(row: dict, auth_user) -> UserRoleResponse:
         status=status_,
         link_opened=status_ == "invited" and _confirmed(auth_user),
         last_sign_in_at=_iso(getattr(auth_user, "last_sign_in_at", None)),
-        channels=reach_channels(email=getattr(auth_user, "email", None), slack_user_id=row.get("slack_user_id"),
-                                texts=bool(row.get("sms_pages") and row.get("phone"))),
+        channels=reach_channels(email=getattr(auth_user, "email", None), slack_user_id=row.get("slack_user_id")),
     )
 
 

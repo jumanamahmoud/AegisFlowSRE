@@ -1,4 +1,4 @@
-"""Slack and SMS (FR-22, FR-23): pages, buttons, Socket Mode, texts and the settings behind them."""
+"""Slack (FR-22, FR-23): pages, buttons, Socket Mode and the settings behind them."""
 
 from __future__ import annotations
 
@@ -32,7 +32,6 @@ from services.slack import (
     incident_message,
     run_socket_mode,
 )
-from services.sms import normalise_phone, send_sms
 from tests.fakes import FakeSupabase
 
 ANA, BEN, ADA, VIC = ("00000000-0000-4000-8000-00000000000" + c for c in "1234")
@@ -82,13 +81,13 @@ def sb():
     sb = FakeSupabase()
     sb.tables["user_roles"] = [
         {"user_id": ANA, "role": "responder", "display_name": "Ana", "time_zone": "Europe/London",
-         "disabled_at": None, "phone": "+447700900123", "sms_pages": True, "slack_user_id": None},
+         "disabled_at": None, "slack_user_id": None},
         {"user_id": BEN, "role": "responder", "display_name": "Ben", "time_zone": None, "disabled_at": None,
-         "phone": "+15005550006", "sms_pages": False, "slack_user_id": None},
+         "slack_user_id": None},
         {"user_id": ADA, "role": "admin", "display_name": "Ada", "time_zone": None, "disabled_at": None,
-         "phone": None, "sms_pages": False, "slack_user_id": None},
+         "slack_user_id": None},
         {"user_id": VIC, "role": "viewer", "display_name": None, "time_zone": None, "disabled_at": None,
-         "phone": None, "sms_pages": False, "slack_user_id": None},
+         "slack_user_id": None},
     ]
     return sb
 
@@ -101,46 +100,6 @@ def make_incident(sb, severity="Critical", service="payment-service", status=Non
         update["status"] = status
     sb.table("incidents").update(update).eq("id", row["id"]).execute()
     return store.get_incident(row["id"])
-
-
-# --- phone numbers and Twilio ---------------------------------------------------------
-
-@pytest.mark.parametrize("raw, expected", [
-    ("+44 7700 900-123", "+447700900123"),
-    ("0044 7700 900123", "+447700900123"),
-    ("+1 (500) 555-0006", "+15005550006"),
-    ("07700 900123", None),  # no country code
-    ("+0123456789", None),
-    ("call me", None),
-    ("", None),
-])
-def test_phone_numbers_must_be_international(raw, expected):
-    assert normalise_phone(raw) == expected
-
-
-def test_texts_go_through_twilio(monkeypatch):
-    monkeypatch.setenv("TWILIO_ACCOUNT_SID", "AC123")
-    monkeypatch.setenv("TWILIO_AUTH_TOKEN", "secret")
-    monkeypatch.setenv("TWILIO_FROM", "+15005550006")
-    seen = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(request)
-        return httpx.Response(201, json={"sid": "SM1"})
-
-    assert send_sms("+44 7700 900123", "hello", transport=httpx.MockTransport(handler)) is True
-    request = seen[0]
-    assert str(request.url) == "https://api.twilio.com/2010-04-01/Accounts/AC123/Messages.json"
-    assert request.headers["authorization"].startswith("Basic ")
-    form = dict(x.split("=", 1) for x in request.content.decode().split("&"))
-    assert form["To"] == "%2B447700900123" and form["From"] == "%2B15005550006" and form["Body"] == "hello"
-
-    refused = httpx.MockTransport(lambda r: httpx.Response(400, json={"code": 21608}))
-    assert send_sms("+447700900123", "hello", transport=refused) is False
-
-
-def test_no_text_without_twilio_settings():
-    assert send_sms("+447700900123", "hello", transport=httpx.MockTransport(lambda r: httpx.Response(201))) is False
 
 
 # --- Slack's Web API and the message --------------------------------------------------
@@ -179,7 +138,7 @@ def test_the_message_offers_the_buttons_that_fit_the_status(sb):
     assert blocks[-1]["elements"][-1]["url"].endswith(f"/incidents/{incident['id']}")
 
 
-# --- paging through Slack and SMS -------------------------------------------------------
+# --- paging through Slack -----------------------------------------------------------
 
 @pytest.fixture
 def paging(sb):
@@ -193,14 +152,13 @@ def paging(sb):
     }).execute()
     fake = FakeSlack()
     notifier = SlackNotifier(sb, fake, channel="CINC")
-    texts: list[tuple[str, str]] = []
     clock = {"now": T0}
 
     def escalator():
         return Escalator(sb, mailer=lambda to, s, b: True, now=lambda: clock["now"], emails=lambda _sb: EMAILS,
-                         slack=notifier, texter=lambda to, body: texts.append((to, body)) or True)
+                         slack=notifier)
 
-    return {"sb": sb, "slack": fake, "notifier": notifier, "texts": texts, "esc": escalator, "clock": clock}
+    return {"sb": sb, "slack": fake, "notifier": notifier, "esc": escalator, "clock": clock}
 
 
 def paged_events(sb, iid):
@@ -208,14 +166,13 @@ def paged_events(sb, iid):
             and e["event_type"] == "incident.paged"]
 
 
-def test_a_critical_page_goes_to_slack_and_texts_people_who_asked(paging):
+def test_a_page_goes_to_slack(paging):
     sb, fake = paging["sb"], paging["slack"]
     iid = make_incident(sb)["id"]
     paging["esc"]().tick()
     assert [m["channel"] for m in fake.methods("chat.postMessage")] == ["DUANA", "CINC"]
     event = paged_events(sb, iid)[0]
-    assert (event["emailed"], event["slacked"], event["texted"]) == (1, 1, 1)
-    assert paging["texts"][0][0] == "+447700900123" and f"/incidents/{iid}" in paging["texts"][0][1]
+    assert (event["emailed"], event["slacked"]) == (1, 1) and "texted" not in event
     assert next(r for r in sb.tables["user_roles"] if r["user_id"] == ANA)["slack_user_id"] == "UANA"
     kinds = sorted(m["kind"] for m in sb.tables["slack_messages"])
     assert kinds == ["channel", "dm"]
@@ -227,14 +184,6 @@ def test_a_critical_page_goes_to_slack_and_texts_people_who_asked(paging):
     assert [m["channel"] for m in fake.methods("chat.postMessage")] == ["DUANA", "CINC", "DUANA", "DUBEN"]
     assert fake.methods("chat.update")[-1]["channel"] == "CINC"
     assert "as all responders" in json.dumps(fake.methods("chat.update")[-1]["blocks"])
-    assert paged_events(sb, iid)[1]["texted"] == 1  # Ana asked for texts; Ben didn't
-
-
-def test_high_incidents_dont_text(paging):
-    make_incident(paging["sb"], severity="High")
-    paging["esc"]().tick()
-    assert paging["texts"] == []
-    assert paging["slack"].methods("chat.postMessage")
 
 
 def test_people_not_on_slack_still_get_the_rest(paging):
@@ -243,7 +192,7 @@ def test_people_not_on_slack_still_get_the_rest(paging):
     paging["esc"]().tick()
     assert [m["channel"] for m in paging["slack"].methods("chat.postMessage")] == ["CINC"]
     assert paged_events(paging["sb"], iid)[0]["slacked"] == 0
-    assert paged_events(paging["sb"], iid)[0]["texted"] == 1
+    assert paged_events(paging["sb"], iid)[0]["emailed"] == 1
 
 
 def test_a_slack_outage_doesnt_stop_paging(paging):
@@ -377,19 +326,6 @@ def api(sb):
     return {"client": TestClient(app), "sb": sb, "as_admin": as_admin}
 
 
-def test_my_mobile_number_and_texts(api):
-    c, sb = api["client"], api["sb"]
-    me = c.put("/auth/me", json={"phone": "+44 7700 900999", "sms_pages": True}).json()
-    assert me["phone"] == "+447700900999" and me["sms_pages"] is True
-    assert c.get("/auth/me").json()["phone"] == "+447700900999"
-    assert c.put("/auth/me", json={"phone": "07700 900999"}).status_code == 422
-    cleared = c.put("/auth/me", json={"phone": ""}).json()
-    assert cleared["phone"] is None and cleared["sms_pages"] is False
-    r = c.put("/auth/me", json={"sms_pages": True})
-    assert r.status_code == 422 and "mobile number" in r.json()["detail"]
-    assert not [e for e in sb.tables.get("audit_events", []) if "900999" in json.dumps(e)]
-
-
 def test_finding_myself_in_slack(api):
     c = api["client"]
     assert c.post("/auth/me/slack").status_code == 409  # Slack isn't set up
@@ -410,7 +346,7 @@ def test_finding_myself_in_slack(api):
 
 def test_channel_status_and_the_slack_test(api, monkeypatch):
     c = api["client"]
-    assert c.get("/oncall/channels").json() == {"email": False, "sms": False, "sms_account": None,
+    assert c.get("/oncall/channels").json() == {"email": False,
                                                 "slack": {"configured": False, "buttons": False, "channel": False}}
     assert c.post("/oncall/channels/slack-test").status_code == 403  # responders can't
     api["as_admin"]()
@@ -455,7 +391,7 @@ def test_your_on_call_says_how_the_page_reached_you(api, paging):
     page = c.get("/oncall/me").json()["paged"][0]
     assert page["incident_id"] == iid and page["number"]
     assert (page["target"], page["step"], page["steps"], page["next_target"]) == ("Primary on-call", 1, 2, "all responders")
-    assert (page["emailed"], page["slacked"], page["texted"]) == (1, 1, 1)
+    assert (page["emailed"], page["slacked"]) == (1, 1)
 
 
 def test_pages_name_the_incident_number(paging):
@@ -463,12 +399,10 @@ def test_pages_name_the_incident_number(paging):
     incident = make_incident(sb)
     mails = []
     esc = Escalator(sb, mailer=lambda to, s, b: mails.append((s, b)) or True, now=lambda: T0,
-                    emails=lambda _sb: EMAILS, slack=paging["notifier"],
-                    texter=lambda to, body: paging["texts"].append((to, body)) or True)
+                    emails=lambda _sb: EMAILS, slack=paging["notifier"])
     esc.tick()
     ref = f"INC-{incident['number']}"
     assert mails[0][0].startswith(f"[AegisFlow] {ref} Critical") and mails[0][1].startswith(f"{ref}: ")
-    assert paging["texts"][0][1].startswith(f"AegisFlow: {ref} Critical")
 
 
 def test_an_incident_s_paging_counts_what_was_sent(api, paging):
@@ -476,29 +410,7 @@ def test_an_incident_s_paging_counts_what_was_sent(api, paging):
     iid = make_incident(sb)["id"]
     paging["esc"]().tick()
     p = c.get(f"/oncall/incidents/{iid}").json()["paging"]
-    assert (p["emailed"], p["slacked"], p["texted"]) == (1, 1, 1)
-
-
-def test_twilio_says_whether_the_account_is_a_trial(monkeypatch):
-    from services import sms
-    monkeypatch.setattr(sms, "_ACCOUNT_TYPE", {})
-    monkeypatch.setenv("TWILIO_ACCOUNT_SID", "AC123")
-    monkeypatch.setenv("TWILIO_AUTH_TOKEN", "secret")
-    monkeypatch.setenv("TWILIO_FROM", "+15005550006")
-    calls = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        calls.append(str(request.url))
-        return httpx.Response(200, json={"sid": "AC123", "type": "Trial"})
-
-    clock = {"t": 0.0}
-    transport = httpx.MockTransport(handler)
-    assert sms.sms_account_type(transport=transport, now=lambda: clock["t"]) == "trial"
-    assert sms.sms_account_type(transport=transport, now=lambda: clock["t"]) == "trial"
-    assert calls == ["https://api.twilio.com/2010-04-01/Accounts/AC123.json"]  # asked once an hour
-    clock["t"] = 3601
-    failing = httpx.MockTransport(lambda r: httpx.Response(500))
-    assert sms.sms_account_type(transport=failing, now=lambda: clock["t"]) is None
+    assert (p["emailed"], p["slacked"]) == (1, 1)
 
 
 def test_schedules_say_how_the_person_on_call_gets_pages(api, paging, monkeypatch):
@@ -507,15 +419,10 @@ def test_schedules_say_how_the_person_on_call_gets_pages(api, paging, monkeypatc
     sb, c = api["sb"], api["client"]
     monkeypatch.setattr(admin, "active_slack", lambda: paging["notifier"])
     monkeypatch.setattr(admin, "mail_configured", lambda: True)
-    monkeypatch.setattr(admin, "sms_configured", lambda: True)
-    monkeypatch.setattr(oncall, "sms_configured", lambda: True)
-    monkeypatch.setattr(oncall, "sms_account_type", lambda: "trial")
     monkeypatch.setattr(oncall, "_emails_by_id", lambda _sb: EMAILS)
-    sb.table("user_roles").update({"phone": "+447700900123", "sms_pages": True}).eq("user_id", ANA).execute()
-    primary = next(s for s in c.get("/oncall/schedules").json() if s["name"] == "Primary")
-    assert primary["on_call_now"]["person"]["channels"] == ["slack", "email", "sms"]
-    assert primary["on_call_now"]["covering_for"] is None
-    assert c.get("/oncall/channels").json()["sms_account"] == "trial"
-    sb.table("user_roles").update({"sms_pages": False}).eq("user_id", ANA).execute()
     primary = next(s for s in c.get("/oncall/schedules").json() if s["name"] == "Primary")
     assert primary["on_call_now"]["person"]["channels"] == ["slack", "email"]
+    assert primary["on_call_now"]["covering_for"] is None
+    paging["notifier"] = None  # Slack is turned off
+    primary = next(s for s in c.get("/oncall/schedules").json() if s["name"] == "Primary")
+    assert primary["on_call_now"]["person"]["channels"] == ["email"]

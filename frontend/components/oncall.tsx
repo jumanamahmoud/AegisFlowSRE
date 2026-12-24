@@ -46,13 +46,9 @@ export function countdown(iso: string, now: Date = new Date()): string {
   return h ? `${h}:${pad(m)}:${pad(sec)}` : `${pad(m)}:${pad(sec)}`;
 }
 
-/** "Slack DM, Email, and SMS" from how many of each the page sent. */
-export function channelsText(p: { emailed?: number; slacked?: number; texted?: number }): string {
-  const parts = [p.slacked ? "Slack DM" : null, p.emailed ? "Email" : null, p.texted ? "SMS" : null].filter(
-    (x): x is string => !!x,
-  );
-  if (parts.length < 2) return parts[0] ?? "";
-  return `${parts.slice(0, -1).join(", ")}${parts.length > 2 ? "," : ""} and ${parts[parts.length - 1]}`;
+/** "Slack DM and Email" from how many of each the page sent. */
+export function channelsText(p: { emailed?: number; slacked?: number }): string {
+  return [p.slacked ? "Slack DM" : null, p.emailed ? "Email" : null].filter(Boolean).join(" and ");
 }
 
 function useNow(enabled: boolean, everyMs = 1000): Date {
@@ -203,7 +199,6 @@ export function IncidentPagingCard({ incidentId }: { incidentId: string }) {
     ? ([
         ["Slack", p.slacked],
         ["Email", p.emailed],
-        ["SMS", p.texted],
       ] as const).filter(([, n]) => n)
     : [];
   return (

@@ -17,7 +17,7 @@ PUT    /oncall/policies/{id}              admin    change one; turning paging on
 DELETE /oncall/policies/{id}              admin    remove one (not the default)
 GET    /oncall/incidents/{id}             viewer   an incident's paging: who was paged, what happens next
 GET    /oncall/me                         viewer   your shifts and the incidents paged to you
-GET    /oncall/channels                   viewer   which of email, Slack and SMS are set up
+GET    /oncall/channels                   viewer   which of email and Slack are set up
 POST   /oncall/channels/slack-test        admin    post a test message to the Slack incidents channel
 GET    /notifications                     viewer   your notifications, newest first, with how many are unread
 POST   /notifications/read                viewer   mark some (ids) or all as read
@@ -45,7 +45,6 @@ from routers.admin import _emails_by_id, reach_channels
 from services.escalation import PAGEABLE_SEVERITIES, _missing_tables
 from services.notify import mail_configured
 from services.slack import SlackError, active as active_slack, socket_configured
-from services.sms import sms_account_type, sms_configured
 
 router = APIRouter(tags=["on-call"])
 notifications_router = APIRouter(tags=["notifications"])
@@ -81,7 +80,7 @@ def _people(sb: Client) -> dict[str, dict]:
             "display_name": r.get("display_name"), "time_zone": r.get("time_zone"),
             "active": not r.get("disabled_at"),
             "can_be_on_call": r.get("role") == "responder" and not r.get("disabled_at"),
-            "slack_user_id": r.get("slack_user_id"), "texts": bool(r.get("sms_pages") and r.get("phone")),
+            "slack_user_id": r.get("slack_user_id"),
         }
         for r in rows
     }
@@ -146,11 +145,11 @@ def _check_schedule(sb: Client, store: OncallStore, payload: ScheduleInput, sche
 
 
 def _reach(people: dict[str, dict], user_id: str | None) -> list[str]:
-    """How a page would reach this person: "slack", "email", "sms" (only the ones set up)."""
+    """How a page would reach this person: "slack", "email" (only the ones set up)."""
     p = people.get(user_id or "")
     if not p or not p["can_be_on_call"]:
         return []
-    return reach_channels(email=p.get("email"), slack_user_id=p.get("slack_user_id"), texts=p["texts"])
+    return reach_channels(email=p.get("email"), slack_user_id=p.get("slack_user_id"))
 
 
 def _on_call(people: dict[str, dict], user_id: str | None) -> dict | None:
@@ -436,10 +435,10 @@ def _paging_view(page: dict | None, sb: Client, store: OncallStore, people: dict
 
 
 def _sent_totals(sb: Client, incident_id: str) -> dict[str, int]:
-    """How many emails, Slack messages and texts the pages for an incident sent, all steps together."""
+    """How many emails and Slack messages the pages for an incident sent, all steps together."""
     events = (sb.table("audit_events").select("payload").eq("incident_id", incident_id)
               .eq("event_type", AuditEventType.INCIDENT_PAGED.value).execute().data or [])
-    totals = {"emailed": 0, "slacked": 0, "texted": 0}
+    totals = {"emailed": 0, "slacked": 0}
     for e in events:
         for key in totals:
             totals[key] += int((e.get("payload") or {}).get(key) or 0)
@@ -511,7 +510,7 @@ def _my_oncall(sb: Client, user: Principal, days: int) -> dict:
                       "paged_at": p.get("last_paged_at"), "next_at": p.get("next_due_at"),
                       "target": ev.get("target"), "step": ev.get("step"), "steps": ev.get("steps"),
                       "next_target": ev.get("next_target"),
-                      "emailed": ev.get("emailed", 0), "slacked": ev.get("slacked", 0), "texted": ev.get("texted", 0)})
+                      "emailed": ev.get("emailed", 0), "slacked": ev.get("slacked", 0)})
     return {"on_call_now": on_call_now, "shifts": sorted(mine, key=lambda s: s["starts_at"]),
             "paged": sorted(paged, key=lambda p: p["paged_at"] or "", reverse=True)}
 
@@ -527,9 +526,6 @@ def channels(user: Principal = Depends(viewer)) -> dict:
         "email": mail_configured(),
         "slack": {"configured": notifier is not None, "buttons": notifier is not None and socket_configured(),
                   "channel": bool(notifier and notifier.channel)},
-        "sms": sms_configured(),
-        # "trial" or "full" from Twilio, or None when it can't be told (not set up, Twilio unreachable).
-        "sms_account": sms_account_type() if sms_configured() else None,
     }
 
 

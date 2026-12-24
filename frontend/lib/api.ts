@@ -390,7 +390,7 @@ export class ApiClient {
 
   /** Change your own name. */
   updateMe(
-    changes: string | { display_name?: string; time_zone?: string; phone?: string; sms_pages?: boolean },
+    changes: string | { display_name?: string; time_zone?: string },
   ) {
     const body = typeof changes === "string" ? { display_name: changes } : changes;
     return this.request<Me>("/auth/me", { method: "PUT", body: JSON.stringify(body) });

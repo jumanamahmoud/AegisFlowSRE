@@ -1,4 +1,4 @@
-# Slack and texts (FR-22, FR-23)
+# Notifications and Slack (FR-22, FR-23)
 
 When the escalation policy pages someone (see [oncall.md](oncall.md)), AegisFlow tells them in every way that is set up:
 
@@ -8,9 +8,8 @@ When the escalation policy pages someone (see [oncall.md](oncall.md)), AegisFlow
 | Email | the people paged | the SMTP settings ([people.md](people.md)) |
 | Slack direct message | the people paged who are on Slack | `SLACK_BOT_TOKEN` |
 | Slack incidents channel | everyone in the channel: one message per incident, kept up to date | `SLACK_CHANNEL` |
-| Text message | the people paged, for **Critical** incidents only, who added a mobile number and ticked "Text me when a Critical incident pages me" on My account | the Twilio settings |
 
-Each `On-call paged` entry on the incident's timeline says how many emails, Slack messages and texts went out. If Slack or Twilio is down, the others still go out and escalation carries on.
+Each `On-call paged` entry on the incident's timeline says how many emails and Slack messages went out. If Slack is down, the emails still go out and escalation carries on.
 
 The On-call page has a **How pages reach people** card that shows what is set up. Administrators can use it to send a test message to the Slack channel.
 
@@ -60,20 +59,11 @@ AegisFlow uses **Socket Mode**: the backend connects out to Slack, so this works
 
 `SLACK_LOOP=off` stops a copy of the backend listening for button clicks. This is useful when two copies share one Slack app, because only one should listen.
 
-## Setting up texts (Twilio trial)
-
-1. Sign up at https://www.twilio.com/try-twilio and get a trial phone number.
-2. A trial account can only text **verified** numbers. Add each person's mobile under **Phone Numbers → Verified Caller IDs**. Trial texts begin with "Sent from your Twilio trial account".
-3. Copy the **Account SID** into `TWILIO_ACCOUNT_SID`, the **Auth Token** into `TWILIO_AUTH_TOKEN`, and your Twilio number into `TWILIO_FROM` (for example `+15005550006`). Then restart the backend.
-4. Each person who wants texts adds their mobile number on My account in international form (for example `+44 7700 900123`) and ticks **Text me when a Critical incident pages me**.
-
-Phone numbers are never written to the log or the audit trail. Removing your number also turns texts off.
-
-Without the Twilio settings, nothing is texted. People can still save their number, ready for when texts are set up.
-
 ## Data
 
 The migration `supabase/migrations/20261218000000_phase8_slack_sms.sql` adds these:
 
-- `user_roles.phone`, `user_roles.sms_pages`, and `user_roles.slack_user_id` (the Slack member id, found by email and remembered);
+- `user_roles.slack_user_id` (the Slack member id, found by email and remembered);
 - `slack_messages`: each Slack message posted about an incident (its channel and timestamp), so it can be updated. Only the backend can read or write it.
+
+It also added a mobile number for text messages, which AegisFlow no longer sends. `20261224000000_remove_sms.sql` removes it, with any saved numbers.

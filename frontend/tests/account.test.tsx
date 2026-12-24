@@ -161,37 +161,7 @@ describe("My account", () => {
   });
 });
 
-describe("Slack and texts", () => {
-  it("saves a mobile number, then turns texts on", async () => {
-    const { rerender } = render(<NotificationSettings />);
-    const form = screen.getByRole("form", { name: "Texts" });
-    const box = within(form).getByRole("checkbox", { name: /Text me when a Critical incident pages me/ });
-    expect(box).toBeDisabled();
-    expect(within(form).getByText("Save a number first to turn texts on.")).toBeInTheDocument();
-    await userEvent.type(within(form).getByLabelText("Mobile number"), "+44 7700 900123");
-    await userEvent.click(within(form).getByRole("button", { name: "Save number" }));
-    expect(auth.api.updateMe).toHaveBeenCalledWith({ phone: "+44 7700 900123" });
-    expect(await within(form).findByText("Number saved.")).toBeInTheDocument();
-    expect(auth.refreshMe).toHaveBeenCalled();
-
-    auth.state.me = { ...me, phone: "+447700900123", sms_pages: false };
-    rerender(<NotificationSettings />);
-    await userEvent.click(within(form).getByRole("checkbox", { name: /Text me/ }));
-    expect(auth.api.updateMe).toHaveBeenLastCalledWith({ sms_pages: true });
-    expect(await within(form).findByText("Texts turned on.")).toBeInTheDocument();
-  });
-
-  it("shows why a number was refused", async () => {
-    auth.api.updateMe.mockRejectedValueOnce(
-      new ApiError(422, "Enter the number in international form, starting with + and the country code"),
-    );
-    render(<NotificationSettings />);
-    const form = screen.getByRole("form", { name: "Texts" });
-    await userEvent.type(within(form).getByLabelText("Mobile number"), "07700 900123");
-    await userEvent.click(within(form).getByRole("button", { name: "Save number" }));
-    expect(await within(form).findByText(/international form/)).toBeInTheDocument();
-  });
-
+describe("Slack", () => {
   it("finds you in Slack, or says why it couldn't", async () => {
     auth.api.findMeInSlack.mockRejectedValueOnce(new ApiError(409, "No Slack member has your email."));
     const { rerender } = render(<NotificationSettings />);

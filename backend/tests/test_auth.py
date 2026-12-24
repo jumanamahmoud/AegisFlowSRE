@@ -208,7 +208,7 @@ class TestAuthHttp:
         resp = self.get("/auth/me", token)
         assert resp.status_code == 200
         assert resp.json() == {"user_id": uid, "email": "alice@example.com", "role": "responder",
-                               "display_name": None, "time_zone": None, "phone": None, "sms_pages": False,
+                               "display_name": None, "time_zone": None,
                                "slack_linked": False}
 
     def test_me_saves_a_valid_time_zone(self):
@@ -250,17 +250,15 @@ class TestAuthHttp:
 
     def test_people_list_says_how_each_person_gets_pages(self, monkeypatch):
         _, admin_token = self.add_user("admin", "boss@example.com")
-        carol, _ = self.add_user("responder", "carol@example.com")
+        self.add_user("responder", "carol@example.com")
         monkeypatch.setattr(admin_module, "active_slack", lambda: None)
         monkeypatch.setattr(admin_module, "mail_configured", lambda: True)
-        monkeypatch.setattr(admin_module, "sms_configured", lambda: True)
-        self.db.table("user_roles").update({"phone": "+447700900123", "sms_pages": True}).eq("user_id", carol).execute()
         listed = {u["email"]: u["channels"] for u in self.get("/admin/users", admin_token).json()}
-        assert listed == {"boss@example.com": ["email"], "carol@example.com": ["email", "sms"]}
+        assert listed == {"boss@example.com": ["email"], "carol@example.com": ["email"]}
         monkeypatch.setattr(admin_module, "active_slack", lambda: object())
         monkeypatch.setattr(admin_module, "mail_configured", lambda: False)
         listed = {u["email"]: u["channels"] for u in self.get("/admin/users", admin_token).json()}
-        assert listed == {"boss@example.com": ["slack"], "carol@example.com": ["slack", "sms"]}
+        assert listed == {"boss@example.com": ["slack"], "carol@example.com": ["slack"]}
 
     @pytest.mark.parametrize("role", ["viewer", "responder"])
     def test_non_admin_cannot_list_users(self, role):

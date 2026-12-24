@@ -256,7 +256,7 @@ describe("Adding people (FR-55)", () => {
 
   it("shows each person's role, channels and account state, with the right actions", async () => {
     auth.api.listUsers.mockResolvedValue([
-      { ...PEOPLE[0], channels: ["slack", "email", "sms"] },
+      { ...PEOPLE[0], channels: ["slack", "email"] },
       { ...PEOPLE[1], channels: ["email"] },
       PEOPLE[2],
       PEOPLE[3],
@@ -283,7 +283,7 @@ describe("Adding people (FR-55)", () => {
     await userEvent.keyboard("{Escape}");
 
     const ana = screen.getByRole("row", { name: "ana@example.com" });
-    expect(within(ana).getByText("Slack · Email · SMS")).toBeInTheDocument();
+    expect(within(ana).getByText("Slack · Email")).toBeInTheDocument();
     expect(within(ana).getByText("Administrator")).toBeInTheDocument();
     expect(within(ana).queryByRole("button")).toBeNull(); // nothing to do to yourself
     expect(within(ana).getByText("(you)")).toBeInTheDocument();

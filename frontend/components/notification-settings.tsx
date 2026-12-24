@@ -1,13 +1,13 @@
 "use client";
 
-// How on-call pages reach you: Slack, texts and desktop notifications. Shown in Settings.
+// How on-call pages reach you: Slack and desktop notifications. Shown in Settings.
 
 import { useState } from "react";
 
 import { askDesktopPermission, browserTimeZone, desktopPermission } from "@/components/notifications";
 import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
-import { Alert, Field, Input } from "@/components/ui/field";
+import { Alert } from "@/components/ui/field";
 import { ApiError } from "@/lib/api";
 import { useAuth, useMe } from "@/lib/auth";
 
@@ -59,83 +59,6 @@ function SlackLink() {
   );
 }
 
-/** A mobile number and whether Critical pages text it. */
-function TextMe() {
-  const me = useMe();
-  const { api, refreshMe } = useAuth();
-  // null until edited: the saved number is shown.
-  const [phone, setPhone] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const shown = phone ?? me.phone ?? "";
-
-  async function save(changes: { phone?: string; sms_pages?: boolean }, done: string) {
-    setSaving(true);
-    setError(null);
-    setSaved(null);
-    try {
-      await api.updateMe(changes);
-      await refreshMe();
-      setPhone(null);
-      setSaved(done);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.detail : "Couldn't save.");
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-    <form
-      className="max-w-md space-y-2"
-      aria-label="Texts"
-      noValidate
-      onSubmit={(e) => {
-        e.preventDefault();
-        void save({ phone: shown.trim() }, shown.trim() ? "Number saved." : "Number removed.");
-      }}
-    >
-      <Field
-        label="Mobile number"
-        htmlFor="account-phone"
-        hint="With + and the country code, e.g. +44 7700 900123. Only used for texts about Critical pages."
-      >
-        <div className="flex gap-2">
-          <Input
-            id="account-phone"
-            type="tel"
-            autoComplete="tel"
-            maxLength={32}
-            value={shown}
-            onChange={(e) => {
-              setPhone(e.target.value);
-              setSaved(null);
-            }}
-          />
-          <Button type="submit" size="sm" variant="outline" disabled={saving || shown.trim() === (me.phone ?? "")}>
-            Save number
-          </Button>
-        </div>
-      </Field>
-      <label className="flex items-center gap-2">
-        <input
-          type="checkbox"
-          checked={Boolean(me.sms_pages)}
-          disabled={saving || !me.phone}
-          onChange={(e) =>
-            void save({ sms_pages: e.target.checked }, e.target.checked ? "Texts turned on." : "Texts turned off.")
-          }
-        />
-        Text me when a Critical incident pages me
-      </label>
-      {!me.phone ? <p className="text-xs text-muted-foreground">Save a number first to turn texts on.</p> : null}
-      {error ? <Alert tone="danger">{error}</Alert> : null}
-      {saved ? <Alert tone="success">{saved}</Alert> : null}
-    </form>
-  );
-}
-
 /** Your time zone (from the browser) and desktop notifications for pages. */
 export function NotificationSettings() {
   const me = useMe();
@@ -151,10 +74,9 @@ export function NotificationSettings() {
         </p>
         <p>
           When you&apos;re paged you get an email and a Slack message (when Slack is set up), and the bell at the
-          top of every page shows it. Critical incidents can also text you.
+          top of every page shows it.
         </p>
         <SlackLink />
-        <TextMe />
         {permission === "granted" ? (
           <p>Desktop notifications are on: a pop-up appears while AegisFlow is open in any tab.</p>
         ) : permission === "denied" ? (

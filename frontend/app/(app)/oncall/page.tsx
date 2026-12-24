@@ -288,7 +288,7 @@ function PagingPill({
 
 // --- schedules ---------------------------------------------------------------
 
-const CHANNEL_NAMES = { slack: "Slack", email: "Email", sms: "SMS" } as const;
+const CHANNEL_NAMES = { slack: "Slack", email: "Email" } as const;
 
 function channelText(p: OnCallPerson | null | undefined): string {
   if (!p) return "";
