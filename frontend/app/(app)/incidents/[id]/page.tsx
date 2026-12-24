@@ -14,8 +14,6 @@ import { useParams, useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
 
 import {
-  type ImpactContext,
-  ImpactMap,
   alertingByService,
   impactLayers,
 } from "@/components/impact-map";
@@ -24,13 +22,14 @@ import {
   SeverityBadge,
   StatusBadge,
 } from "@/components/incident-badges";
-import { ActionsCard } from "@/components/incident-actions";
+import { ActionsCard, actionHeadline, shownRequests } from "@/components/incident-actions";
 import { IncidentAlertsCard } from "@/components/incident-alerts";
-import { citationIds, EvidenceCard, evidenceForAnalysis } from "@/components/evidence";
+import { citationIds, evidenceForAnalysis, EvidencePanel } from "@/components/evidence";
+import { IncidentKeyPoints } from "@/components/incident-key-points";
 import { AnalysisFeedbackControl } from "@/components/ai-feedback";
 import { knowledgeTags, PastIncidentsCard, RunbooksCard } from "@/components/knowledge";
-import { Markdown } from "@/components/markdown";
-import { ResolutionCard } from "@/components/resolution";
+import { Markdown, tagsIn } from "@/components/markdown";
+import { PostmortemPanel } from "@/components/postmortem";
 import { IncidentPagingCard } from "@/components/oncall";
 import { ServiceFactsCard, TierBadge } from "@/components/service-facts";
 import { NextStepControl } from "@/components/status-control";
@@ -68,6 +67,7 @@ import type {
   TriagePolicy,
 } from "@/lib/types";
 import { versionLabel } from "@/lib/questions";
+import { INCIDENT_TABS, useIncidentTab } from "@/lib/use-incident-tab";
 import { useQuery } from "@/lib/use-query";
 
 export default function IncidentPage() {
@@ -149,6 +149,8 @@ function IncidentDetail() {
     { enabled: !!serviceId },
   );
 
+  const tab = useIncidentTab(`${!!incident}:${!!evidence.data}:${!!knowledge.data}:${!!analyses.data}`);
+
   const from = params.get("from");
   const submittedAs = from === "ticket" || from === "alert" ? from : null;
   const submitted = submittedAs
@@ -179,6 +181,10 @@ function IncidentDetail() {
   }
 
   const latest = analyses.data?.[0];
+  const citedTags = tagsIn(latest?.llm_reasoning);
+  const waiting = actions.data?.requests.filter((r) => r.status === "pending") ?? [];
+  const noActions =
+    !!actions.data && !actions.data.actions.length && !shownRequests(actions.data.requests).length;
   const owner = incidentOwner(incident, people.data);
   const refreshAll = () => {
     void incidentQuery.refresh();
@@ -211,7 +217,7 @@ function IncidentDetail() {
         </Alert>
       ) : null}
 
-      <header className="space-y-4 border-b pb-6">
+      <header className="space-y-4 border-b pb-4">
         <BackLink />
         <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-start">
           <div className="min-w-0 space-y-2">
@@ -267,94 +273,170 @@ function IncidentDetail() {
             ) : null}
           </div>
         </div>
+        <nav aria-label="Incident views" className="flex flex-wrap gap-1 pt-1">
+          {INCIDENT_TABS.map((t) => (
+            <a
+              key={t.id}
+              href={`#${t.id}`}
+              aria-current={t.id === tab ? "page" : undefined}
+              className={cn(
+                "inline-flex items-center gap-2 rounded-lg border px-4 py-1.5 text-sm font-semibold transition-colors",
+                t.id === tab
+                  ? "border-primary bg-primary text-primary-foreground"
+                  : "bg-card text-muted-foreground hover:bg-muted hover:text-foreground",
+              )}
+            >
+              {t.label}
+              {t.id === "remediation" && waiting.length ? (
+                <span className="rounded-full bg-amber-200 px-2 text-xs text-amber-950">{waiting.length} waiting</span>
+              ) : null}
+            </a>
+          ))}
+        </nav>
       </header>
 
-      <div className="grid items-start gap-6 lg:grid-cols-12">
-        <div className="space-y-6 lg:col-span-8">
-          <ResolutionCard
-            incident={incident}
-            canEdit={worksIncidents(me) && (!owner || owner === me.user_id)}
-            onChanged={refreshAll}
-          />
-          <AnalysisCard
-            incident={incident}
-            analysis={latest}
-            error={analyses.error}
-            onRequested={refreshAll}
-            citations={
-              new Set([
-                ...citationIds(evidenceForAnalysis(evidence.data, latest?.id)),
-                ...knowledgeTags(knowledge.data),
-              ])
-            }
-          />
-          <ActionsCard
-            incident={incident}
-            data={actions.data}
-            error={actions.error}
-            people={people.data}
-            onChanged={() => {
-              void actions.refresh();
-              void timeline.refresh();
-            }}
-          />
-          <EvidenceCard
-            rows={evidence.data}
-            analysisId={latest?.id}
-            error={evidence.error}
-            incidentId={incident.id}
-            canGather={worksIncidents(me)}
-            onGathered={() => {
-              void evidence.refresh();
-              void timeline.refresh();
-            }}
-          />
-          <RunbooksCard
-            knowledge={knowledge.data}
-            error={knowledge.error}
-            canWrite={writesRunbooks(me)}
-            people={people.data}
-            checkIncidentId={worksIncidents(me) && incident.status !== "closed" ? incident.id : undefined}
-            onChecked={() => {
-              void knowledge.refresh();
-              void timeline.refresh();
-            }}
-          />
-          <TriageCard
-            incident={incident}
-            analysis={latest}
-            tier={service.data?.tier ?? null}
-            policy={triage.data?.policy}
-            onChanged={refreshAll}
-          />
-          {/* Wait for the analysis, so the picture isn't drawn twice. */}
-          {analyses.data ? (
-            <AffectedServicesCard
+      {/* Every tab stays on the page, so nothing half-written is lost by switching. */}
+      <div hidden={tab !== "overview"} className="space-y-6">
+        {waiting.map((r) => (
+          <Alert key={r.id} tone="warning" title="An action is waiting for approval">
+            {actionHeadline(r)}.{" "}
+            <a href="#remediation" className="font-medium underline underline-offset-4">
+              Open Remediation
+            </a>
+          </Alert>
+        ))}
+        <IncidentKeyPoints
+          incident={incident}
+          evidence={
+            evidence.data
+              ? (evidenceForAnalysis(evidence.data, latest?.id) ?? evidence.data[0] ?? null)
+              : evidence.error
+                ? null
+                : undefined
+          }
+          knowledge={knowledge.data}
+          actions={actions.data}
+        />
+        <div className="grid items-start gap-6 lg:grid-cols-12">
+          <div className="space-y-6 lg:col-span-8">
+            <AnalysisCard
               incident={incident}
               analysis={latest}
-              context={{
-                services: services.data,
-                alertingElsewhere: active.data
-                  ? alertingByService(active.data, incident.id)
-                  : undefined,
+              error={analyses.error}
+              onRequested={refreshAll}
+              citations={
+                new Set([
+                  ...citationIds(evidenceForAnalysis(evidence.data, latest?.id)),
+                  ...knowledgeTags(knowledge.data),
+                ])
+              }
+            />
+            <TriageCard
+              incident={incident}
+              analysis={latest}
+              tier={service.data?.tier ?? null}
+              policy={triage.data?.policy}
+              onChanged={refreshAll}
+            />
+            <IncidentAlertsCard incident={incident} />
+          </div>
+          <aside className="space-y-6 lg:col-span-4">
+            <IncidentPagingCard
+              key={`${incident.status}:${incident.severity}`}
+              incidentId={incident.id}
+            />
+            <TimelineCard events={timeline.data} error={timeline.error} />
+            <ServiceFactsCard
+              serviceId={incident.service_id}
+              service={service.data}
+              error={service.error}
+              // Wait for the analysis, so the picture isn't drawn twice.
+              layers={
+                analyses.data
+                  ? impactLayers(incident, latest, {
+                      services: services.data,
+                      alertingElsewhere: active.data ? alertingByService(active.data, incident.id) : undefined,
+                    })
+                  : null
+              }
+            />
+          </aside>
+        </div>
+      </div>
+
+      <div hidden={tab !== "evidence"}>
+        <EvidencePanel
+          rows={evidence.data}
+          analysisId={latest?.id}
+          error={evidence.error}
+          incidentId={incident.id}
+          openedAt={incident.created_at}
+          citedTags={citedTags}
+          canGather={worksIncidents(me)}
+          onGathered={() => {
+            void evidence.refresh();
+            void timeline.refresh();
+          }}
+        />
+      </div>
+
+      <div hidden={tab !== "runbooks"}>
+        <div className="grid items-start gap-6 lg:grid-cols-12">
+          <div className="lg:col-span-7">
+            <RunbooksCard
+              knowledge={knowledge.data}
+              error={knowledge.error}
+              canWrite={writesRunbooks(me)}
+              people={people.data}
+              checkIncidentId={worksIncidents(me) && incident.status !== "closed" ? incident.id : undefined}
+              onChecked={() => {
+                void knowledge.refresh();
+                void timeline.refresh();
               }}
             />
-          ) : null}
-          <IncidentAlertsCard incident={incident} />
+          </div>
+          <div className="lg:col-span-5">
+            <PastIncidentsCard knowledge={knowledge.data} error={knowledge.error} people={people.data} />
+          </div>
         </div>
-        <aside className="space-y-6 lg:col-span-4">
-          <IncidentPagingCard
-            key={`${incident.status}:${incident.severity}`}
-            incidentId={incident.id}
-          />
-          <PastIncidentsCard knowledge={knowledge.data} error={knowledge.error} people={people.data} />
-          <TimelineCard events={timeline.data} error={timeline.error} />
-          <ServiceFactsCard
-            serviceId={incident.service_id}
-            service={service.data}
-            error={service.error}
-          />
-        </aside>
+      </div>
+
+      <div hidden={tab !== "remediation"} className="space-y-6">
+        <ActionsCard
+          incident={incident}
+          data={actions.data}
+          error={actions.error}
+          people={people.data}
+          onChanged={() => {
+            void actions.refresh();
+            void timeline.refresh();
+          }}
+        />
+        {noActions ? (
+          <Card aria-label="Actions">
+            <CardHeader title="Actions" />
+            <CardBody>
+              <p className="text-sm text-muted-foreground">
+                No rollback or restart is set up for the services in this incident. An administrator adds them in Settings ›
+                Actions.
+              </p>
+            </CardBody>
+          </Card>
+        ) : !actions.data && !actions.error ? (
+          <p className="text-sm text-muted-foreground">Loading…</p>
+        ) : null}
+      </div>
+
+      <div hidden={tab !== "postmortem"}>
+        <PostmortemPanel
+          incident={incident}
+          events={timeline.data}
+          actions={actions.data}
+          actionsError={actions.error}
+          people={people.data}
+          canEdit={worksIncidents(me) && (!owner || owner === me.user_id)}
+          onChanged={refreshAll}
+        />
       </div>
     </div>
   );
@@ -386,6 +468,7 @@ function AnalysisCard({
   /** Tags the analysis may cite (E1, R1, P1…), linked to the card that shows them. */
   citations?: ReadonlySet<string>;
 }) {
+  const [open, setOpen] = useState(true);
   let body: React.ReactNode;
   if (analysisInProgress(incident.analysis_status)) {
     body = (
@@ -495,14 +578,26 @@ function AnalysisCard({
         title="AI analysis"
         description={description}
         action={
-          analysis?.analysis_source === "llm" && analysis.llm_reasoning ? (
-            <span className="rounded-full bg-muted px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
-              Check it before acting
+          analysis?.llm_reasoning && !analysisInProgress(incident.analysis_status) ? (
+            <span className="flex flex-wrap items-center gap-2">
+              {analysis.analysis_source === "llm" ? (
+                <span className="rounded-full bg-muted px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
+                  Check it before acting
+                </span>
+              ) : null}
+              <Button variant="outline" size="sm" aria-expanded={open} aria-controls="ai-analysis" onClick={() => setOpen(!open)}>
+                <ChevronRight className={cn("transition-transform", open && "rotate-90")} aria-hidden />
+                {open ? "Hide" : "Show"}
+              </Button>
             </span>
           ) : null
         }
       />
-      <CardBody>{body}</CardBody>
+      {/* Only the AI's text can be closed, never a problem or a question. */}
+      <div id="ai-analysis" hidden={!open && !!analysis?.llm_reasoning && incident.analysis_status === "completed"}>
+        <CardBody>{body}</CardBody>
+      </div>
+      {open ? null : <div className="h-4" />}
     </Card>
   );
 }
@@ -758,41 +853,6 @@ function TriageSaid({ value }: { value: string }) {
     <span className="block font-sans text-xs text-muted-foreground">
       triage said {value}
     </span>
-  );
-}
-
-function AffectedServicesCard({
-  incident,
-  analysis,
-  context,
-}: {
-  incident: Incident;
-  analysis: Analysis | undefined;
-  context: ImpactContext;
-}) {
-  // What triage was told at the time; the service facts card shows the map as it is now.
-  const layers = impactLayers(incident, analysis, context);
-  if (!layers) return null;
-  return (
-    <Card>
-      <CardHeader
-        title="Affected services"
-        description={
-          <>
-            Other services that may be affected by a failure in{" "}
-            <span className="font-mono text-foreground">
-              {incident.service_id}
-            </span>
-            , and the ones it depends on, from the service map when the incident
-            was analysed. Arrows show which way a failure spreads; “Also
-            alerting” marks services that have active incidents now.
-          </>
-        }
-      />
-      <CardBody>
-        <ImpactMap layers={layers} />
-      </CardBody>
-    </Card>
   );
 }
 

@@ -31,7 +31,10 @@ Rules
 from __future__ import annotations
 
 import logging
+import math
 import os
+import re
+import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -43,13 +46,21 @@ from engine.prompt_safety import as_untrusted_block, sanitize_alert
 
 logger = logging.getLogger(__name__)
 
+#: A runbook check only needs to know whether a line is there.
 LOG_LINES = 5
+#: Evidence reads up to this many lines, and groups the ones that say the same.
+LOG_READ = 500
+LOG_GROUPS = 8
 LINE_LIMIT = 300
 TEXT_LIMIT = 200
 #: Metrics: the value an hour before the incident opened is the "before".
 METRIC_LOOKBACK = timedelta(hours=1)
 #: Log lines: from this long before the incident opened until now.
 LOG_LOOKBACK = timedelta(minutes=30)
+#: The line drawn for a metric: about this many points, and no further than
+#: this long after the incident opened, so its start stays readable.
+CHART_POINTS = 120
+CHART_AFTER = timedelta(hours=6)
 #: An incident still open this long after it opened also gets a "now" value.
 NOW_AFTER = timedelta(minutes=5)
 
@@ -221,20 +232,36 @@ def prometheus_value(client: httpx.Client, settings: EvidenceSettings, query: st
         raise SourceError(body.get("error") or "Prometheus did not answer with a result")
     data = body.get("data") or {}
     if data.get("resultType") == "scalar":
-        return float(data["result"][1])
-    result = data.get("result") or []
-    if not result:
-        return None
-    return float(result[0]["value"][1])
+        value = float(data["result"][1])
+    else:
+        result = data.get("result") or []
+        if not result:
+            return None
+        value = float(result[0]["value"][1])
+    # 0/0 is NaN in PromQL: no value, and not something JSON can hold.
+    return value if math.isfinite(value) else None
+
+
+def prometheus_series(client: httpx.Client, settings: EvidenceSettings, query: str,
+                      start: datetime, end: datetime, timeout: float) -> list[list[float]]:
+    """[unix seconds, value] points for a chart (the first series if there are several)."""
+    step = max(15, round((end - start).total_seconds() / CHART_POINTS))
+    resp = client.get(f"{settings.prometheus_url}/api/v1/query_range",
+                      params={"query": query, "start": start.timestamp(), "end": end.timestamp(), "step": step},
+                      headers=_headers(settings.prometheus_token), timeout=timeout)
+    resp.raise_for_status()
+    result = (resp.json().get("data") or {}).get("result") or []
+    points = [(int(float(t)), float(v)) for t, v in (result[0].get("values") or [])] if result else []
+    return [[t, float(f"{v:.6g}")] for t, v in points if math.isfinite(v)]
 
 
 def loki_lines(client: httpx.Client, settings: EvidenceSettings, query: str,
-               start: datetime, end: datetime) -> list[tuple[datetime, str]]:
+               start: datetime, end: datetime, limit: int = LOG_LINES) -> list[tuple[datetime, str]]:
     """The newest log lines for ``query`` between ``start`` and ``end``."""
     resp = client.get(
         f"{settings.loki_url}/loki/api/v1/query_range",
         params={"query": query, "start": int(start.timestamp() * 1e9), "end": int(end.timestamp() * 1e9),
-                "limit": LOG_LINES, "direction": "backward"},
+                "limit": limit, "direction": "backward"},
         headers=_headers(settings.loki_token, settings.loki_org),
     )
     resp.raise_for_status()
@@ -246,7 +273,25 @@ def loki_lines(client: httpx.Client, settings: EvidenceSettings, query: str,
         for ts, line in stream.get("values") or []:
             lines.append((datetime.fromtimestamp(int(ts) / 1e9, tz=timezone.utc), str(line)))
     lines.sort(key=lambda pair: pair[0], reverse=True)
-    return lines[:LOG_LINES]
+    return lines[:limit]
+
+
+#: What differs between two lines that say the same thing: ids and numbers. A
+#: version is kept: which release said it matters.
+_VARYING = re.compile(r"(?P<version>(?<![\w.])v?\d+\.\d+\.\d+(?![\w.]*\.\d))|\b(?:[0-9a-f]{8}-[0-9a-f-]{27}|0x[0-9a-f]+|(?=[0-9a-f]*\d)[0-9a-f]{8,})\b|\d+", re.I)
+_SERIOUS = re.compile(r"\b(?:fatal|critical|panic|error|exception)\b", re.I)
+
+
+def group_lines(lines: list[tuple[datetime, str]]) -> list[dict]:
+    """Lines that differ only in numbers and ids, counted together. ``lines``
+    is newest first, and so the newest line speaks for its group. Errors come
+    first, then the most frequent, so a rare error isn't lost behind noise."""
+    groups: dict[str, dict] = {}
+    for at, line in lines:
+        group = groups.setdefault(_VARYING.sub(lambda m: m["version"] or "#", line).strip(), {"line": line, "at": at, "count": 0})
+        group["count"] += 1
+        group["first_at"] = at
+    return sorted(groups.values(), key=lambda g: (not _SERIOUS.search(g["line"]), -g["count"]))
 
 
 # ---------------------------------------------------------------------------
@@ -265,14 +310,17 @@ def metric_item(service_id: str, m: dict, source: str) -> dict:
     return {
         "kind": "metric", "service_id": service_id, "title": title, "detail": detail, "at": None, "url": None,
         "source": source,
-        "data": {"name": name, "unit": unit, "before": before, "at_open": at_open, "now": now, "change": change},
+        "data": {"name": name, "unit": unit, "before": before, "at_open": at_open, "now": now, "change": change,
+                 "series": m.get("series") or []},
     }
 
 
-def log_item(service_id: str, at: datetime, line: str, source: str) -> dict:
+def log_item(service_id: str, group: dict, source: str) -> dict:
+    at, line = group["at"], group["line"]
     return {
         "kind": "log", "service_id": service_id, "title": clean_text(line, LINE_LIMIT) or "(empty line)",
-        "detail": None, "at": _iso(at), "url": None, "source": source, "data": {},
+        "detail": None, "at": _iso(at), "url": None, "source": source,
+        "data": {"count": group["count"], "first_at": _iso(group["first_at"])},
     }
 
 
@@ -331,16 +379,30 @@ class EvidenceGatherer:
             return [], _status("metrics", "not_set_up", "Add PROMETHEUS_URL to backend/.env")
         if not metrics:
             return [], _status("metrics", "not_set_up", f"No metric queries for {service_id} in the system profile")
-        items = []
+        found = []
+        started = time.monotonic()
         with self._http() as client:
             for m in metrics:
-                values = {
+                found.append({
                     "name": m["name"], "unit": m.get("unit"),
                     "before": prometheus_value(client, self.settings, m["query"], anchor - METRIC_LOOKBACK),
                     "at_open": prometheus_value(client, self.settings, m["query"], anchor),
                     "now": prometheus_value(client, self.settings, m["query"], late) if late else None,
-                }
-                items.append(metric_item(service_id, values, "prometheus"))
+                })
+            # The charts come after every number, in the time that is left:
+            # a slow chart must not cost the numbers.
+            end = min(now, anchor + CHART_AFTER)
+            for m, values in zip(metrics, found):
+                left = self.settings.timeout_s * 0.8 - (time.monotonic() - started)
+                if left < 0.2:
+                    break
+                try:
+                    values["series"] = prometheus_series(client, self.settings, m["query"],
+                                                         anchor - METRIC_LOOKBACK, end, left)
+                except Exception as exc:
+                    logger.warning("evidence: no chart", extra={"error_type": type(exc).__name__})
+                    break
+        items = [metric_item(service_id, values, "prometheus") for values in found]
         return items, _status("metrics", "ok", f"{len(items)} from Prometheus", len(items))
 
     def _logs(self, service_id: str, config: dict, anchor: datetime, now: datetime):
@@ -351,11 +413,18 @@ class EvidenceGatherer:
         if not query:
             return [], _status("logs", "not_set_up", f"No log query for {service_id} in the system profile")
         with self._http() as client:
-            lines = loki_lines(client, self.settings, query, anchor - LOG_LOOKBACK, now)
+            lines = loki_lines(client, self.settings, query, anchor - LOG_LOOKBACK, now, LOG_READ)
         if not lines:
             return [], _status("logs", "none", "No matching log lines from 30 min before it opened until now")
-        items = [log_item(service_id, at, line, "loki") for at, line in lines]
-        return items, _status("logs", "ok", f"{len(items)} newest matching lines from Loki", len(items))
+        groups = group_lines(lines)
+        items = [log_item(service_id, group, "loki") for group in groups[:LOG_GROUPS]]
+        more = len(lines) >= LOG_READ
+        detail = f"{'The newest ' if more else ''}{len(lines)} matching line{'' if len(lines) == 1 else 's'} from Loki"
+        if len(groups) > LOG_GROUPS:
+            detail += f". {len(groups) - LOG_GROUPS} more kinds of line aren't shown"
+        # lines: how many were read; more: Loki may hold older ones.
+        return items, {**_status("logs", "ok", detail, len(items)), "lines": len(lines), "kinds": len(groups),
+                       "more": more}
 
     # --- all of it ----------------------------------------------------------------
     def gather(self, service_id: str, opened_at=None, dependencies: list[str] | None = None,
@@ -438,7 +507,7 @@ def summary(evidence: dict | None) -> dict:
         "scope": (evidence or {}).get("scope"),
         "deploys": sum(1 for i in items if i["kind"] == "deploy"),
         "metrics": sum(1 for i in items if i["kind"] == "metric"),
-        "logs": sum(1 for i in items if i["kind"] == "log"),
+        "logs": sum((i.get("data") or {}).get("count") or 1 for i in items if i["kind"] == "log"),
         "sources": {s["source"]: s["status"] for s in (evidence or {}).get("sources") or []},
     }
 
@@ -459,7 +528,9 @@ def evidence_for_prompt(evidence: dict | None) -> str:
         elif item["kind"] == "metric":
             text = f"Metric, {item['service_id']}: {item['title']}" + (f". {item['detail']}" if item.get("detail") else "")
         else:
-            text = f"Log line, {item['service_id']}, {item['at'][11:19]} UTC: {item['title']}"
+            count = (item.get("data") or {}).get("count") or 1
+            seen = f"{count} like it, newest {item['at'][11:19]} UTC" if count > 1 else f"{item['at'][11:19]} UTC"
+            text = f"Log line, {item['service_id']}, {seen}: {item['title']}"
         lines.append(f"[{item['id']}] {text}")
     body = "\n".join(lines) if lines else "No evidence was found."
     # "Looked and found nothing" and "couldn't look" mean different things.

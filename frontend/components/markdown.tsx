@@ -23,6 +23,11 @@ function citedTag(href: string | undefined): string | null {
   return href?.match(/^#(?:evidence|knowledge)-([ERP]\d+)$/)?.[1] ?? null;
 }
 
+/** Every tag a text cites. */
+export function tagsIn(text: string | null | undefined): Set<string> {
+  return new Set([...(text ?? "").matchAll(CITATION)].flatMap((m) => m[1].split(/\s*,\s*/)));
+}
+
 /** Turns the tags the AI cites into links to the card that shows them.
  * Only tags that exist become links, so a made-up tag stays plain text. */
 export function linkCitations(text: string, ids: ReadonlySet<string>): string {

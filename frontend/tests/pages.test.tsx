@@ -137,6 +137,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   nav.params = { id: "inc-1" };
   nav.search = new URLSearchParams();
+  window.location.hash = "";
   auth.state = { status: "signed_in", me: responder };
   auth.api = {
     listIncidents: vi.fn(async () => [incident()]),
@@ -211,7 +212,11 @@ describe("Triage details", () => {
     );
     expect(await screen.findByText("Builds the basket and starts the card payment.")).toBeInTheDocument();
     expect(screen.getByText("payment timeouts surfacing as checkout errors")).toBeInTheDocument();
-    expect(screen.getByText("redis-cache (TCP)")).toBeInTheDocument();
+    // One card: the facts, then the picture, which already shows what it depends on.
+    const card = screen.getByRole("heading", { name: "Affected service" }).closest("section")!;
+    expect(within(card).getByRole("group", { name: "Services around this incident" })).toBeInTheDocument();
+    expect(screen.queryByText("redis-cache (TCP)")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Affected services" })).toBeNull();
     expect(auth.api.getService).toHaveBeenCalledWith("checkout-service");
   });
 
@@ -237,6 +242,13 @@ describe("Triage details", () => {
     const badge = screen.getByText("54% confidence");
     expect(badge.closest("[title]")).toHaveAttribute("title", "Category 87% · severity 54%");
     expect(screen.getByText(/Checked by sam@example.com on 8 Dec 2026/)).toBeInTheDocument();
+  });
+
+  it("lists what the service depends on when there is no picture", async () => {
+    auth.api.getAnalyses.mockResolvedValue([analysis({ service_context: [], blast_radius: [] })]);
+    render(<IncidentPage />);
+    expect(await screen.findByText("redis-cache (TCP)")).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Services around this incident" })).toBeNull();
   });
 
   it("copes with older analyses and services that aren't in the map", async () => {
@@ -792,6 +804,140 @@ describe("Incident detail", () => {
     auth.api.getIncident.mockRejectedValue(new ApiError(404, "Incident not found"));
     render(<IncidentPage />);
     expect(await screen.findByText("There is no incident with this id.")).toBeInTheDocument();
+  });
+});
+
+describe("Incident tabs", () => {
+  const tabs = () => within(screen.getByRole("navigation", { name: "Incident views" }));
+  const evidence = {
+    id: "ev1", incident_id: "inc-1", analysis_id: "an-1", gathered_at: "2026-12-22T10:42:05Z", gathered_by: null, scope: "full",
+    window_start: null, window_end: null, sources: [],
+    items: [{ id: "E1", kind: "deploy", service_id: "payment-service", title: "payment-service v2.5.0 deployed", detail: null,
+      at: "2020-01-01T00:00:00Z", url: null, source: "deployments", data: { minutes_before: 3 } }],
+  };
+  const pending = {
+    id: "r1", incident_id: "inc-1", service_id: "payment-service", kind: "rollback", channel: "webhook", approval: "second",
+    from_version: "v2.5.0", to_version: "v2.4.1", test_run: { ok: true, message: "ok" }, reason: "Errors after the deploy",
+    status: "pending", requested_by: "u3", requested_by_email: "ana@example.com", requested_at: new Date().toISOString(),
+    expires_at: new Date(Date.now() + 9e5).toISOString(), decided_by_email: null, decided_at: null, decision_note: null,
+    started_at: null, finished_at: null, result: null, run_url: null, check_at: null, follow_up: null,
+  };
+
+  beforeEach(() => {
+    auth.api.getEvidence = vi.fn(async () => [evidence]);
+  });
+
+  it("opens on Overview and shows one tab at a time", async () => {
+    render(<IncidentPage />);
+    expect(await screen.findByRole("region", { name: "Quick triage" })).toBeInTheDocument();
+    expect(tabs().getAllByRole("link").map((a) => a.textContent)).toEqual([
+      "Overview", "Evidence", "Runbooks", "Remediation", "Postmortem",
+    ]);
+    expect(tabs().getByRole("link", { name: "Overview" })).toHaveAttribute("aria-current", "page");
+    expect(screen.queryByRole("region", { name: "Evidence" })).toBeNull();
+    for (const [name, region] of [["Evidence", "Evidence"], ["Runbooks", "Similar past incidents"], ["Remediation", "Actions"], ["Postmortem", "Postmortem"]]) {
+      await userEvent.click(tabs().getByRole("link", { name }));
+      expect(await screen.findByRole("region", { name: region })).toBeInTheDocument();
+      expect(screen.queryByRole("region", { name: "Quick triage" })).toBeNull();
+      expect(tabs().getByRole("link", { name })).toHaveAttribute("aria-current", "page");
+    }
+  });
+
+  it("goes from a citation to that item on the Evidence tab", async () => {
+    auth.api.getAnalyses.mockResolvedValue([analysis({ llm_reasoning: "The deploy broke it [E1]." })]);
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    render(<IncidentPage />);
+    await userEvent.click(await screen.findByRole("link", { name: "Evidence E1" }));
+    expect(await screen.findByRole("row", { name: "Evidence E1" })).toHaveTextContent("Cited by the AI");
+    expect(scrolled.mock.contexts.at(-1)).toHaveAttribute("id", "evidence-E1");
+  });
+
+  it.each([
+    ["#evidence", "Evidence"],
+    ["#knowledge-R1", "Similar past incidents"],
+    ["#triage", "Quick triage"],
+  ])("opens the right tab for %s in the address", async (hash, region) => {
+    window.location.hash = hash;
+    render(<IncidentPage />);
+    expect(await screen.findByRole("region", { name: region })).toBeInTheDocument();
+  });
+
+  it("shows the key points, each opening its tab", async () => {
+    render(<IncidentPage />);
+    const points = within(await screen.findByRole("region", { name: "Key points" }));
+    expect(await points.findByText("payment-service v2.5.0")).toBeInTheDocument();
+    expect(points.getByRole("link", { name: "Last deploy" })).toHaveAttribute("href", "#evidence");
+    expect(points.getByRole("link", { name: "Best runbook" })).toHaveTextContent("None fits");
+    expect(points.getByRole("link", { name: "Latest action" })).toHaveTextContent("None yet");
+  });
+
+  it("says on Overview that an action is waiting for approval", async () => {
+    auth.api.incidentActions.mockResolvedValue({ actions: [], requests: [pending] });
+    render(<IncidentPage />);
+    expect(await screen.findByText("An action is waiting for approval")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Latest action" })).toHaveTextContent(
+      /Roll back payment-service from v2.5.0 to v2.4.1Waiting for approval$/,
+    );
+    expect(tabs().getByRole("link", { name: /Remediation/ })).toHaveTextContent("1 waiting");
+    await userEvent.click(screen.getByRole("link", { name: "Open Remediation" }));
+    expect(await screen.findByRole("button", { name: /Approve/ })).toBeInTheDocument();
+  });
+
+  it("closes and reopens the AI analysis, and remembers it between tabs", async () => {
+    render(<IncidentPage />);
+    const text = () => screen.getByText("The payment API is failing.");
+    await screen.findByText("The payment API is failing.");
+    expect(text()).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Hide" }));
+    expect(text()).not.toBeVisible();
+    await userEvent.click(tabs().getByRole("link", { name: "Evidence" }));
+    await userEvent.click(tabs().getByRole("link", { name: "Overview" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Show" }));
+    expect(text()).toBeVisible();
+  });
+
+  it("puts the cause, fix, times and actions in the postmortem", async () => {
+    window.location.hash = "#postmortem";
+    auth.api.getIncident.mockResolvedValue(
+      incident({
+        status: "closed", created_at: "2026-12-22T10:00:00Z", acknowledged_at: "2026-12-22T10:00:20Z",
+        resolved_at: "2026-12-22T11:05:00Z", closed_at: "2026-12-22T12:00:00Z", root_cause: "v2.5.0 held connections", fix: "Rolled back",
+      }),
+    );
+    auth.api.incidentActions.mockResolvedValue({
+      actions: [],
+      requests: [{ ...pending, id: "r2", status: "rejected" }, { ...pending, status: "succeeded", decided_by_email: "sam@example.com" }],
+    });
+    render(<IncidentPage />);
+    const report = within(await screen.findByRole("region", { name: "Postmortem" }));
+    expect(report.getByRole("group", { name: "Time to pick up" })).toHaveTextContent("Under 1 min");
+    expect(report.getByRole("group", { name: "Time to fix" })).toHaveTextContent("1 h 5 min");
+    expect(report.getByRole("group", { name: "Time to close" })).toHaveTextContent("2 h");
+    expect(report.getByText("v2.5.0 held connections")).toBeInTheDocument();
+    const taken = await report.findByRole("list");
+    expect(within(taken).getAllByRole("listitem")).toHaveLength(1);
+    expect(taken).toHaveTextContent("Why: Errors after the deploy");
+    expect(taken).toHaveTextContent("approved by sam@example.com");
+  });
+
+  it("doesn't call a reopened incident fixed", async () => {
+    window.location.hash = "#postmortem";
+    auth.api.getIncident.mockResolvedValue(
+      incident({ status: "mitigating", created_at: "2026-12-22T10:00:00Z", resolved_at: "2026-12-22T11:05:00Z" }),
+    );
+    auth.api.getTimeline.mockResolvedValue(
+      [["12:00", 2], ["10:26", 1]].map(([time, id]) => ({
+        id, incident_id: "inc-1", event_type: "incident.status_changed", actor: "sam", payload: { from: "open", to: "mitigating" },
+        occurred_at: `2026-12-22T${time}:00Z`, recorded_at: "",
+      })),
+    );
+    render(<IncidentPage />);
+    const report = within(await screen.findByRole("region", { name: "Postmortem" }));
+    // The stored time can be missing; the timeline still knows.
+    await waitFor(() => expect(report.getByRole("group", { name: "Time to pick up" })).toHaveTextContent("26 min"));
+    expect(report.getByText("This incident isn't over yet")).toBeInTheDocument();
+    expect(report.getByRole("group", { name: "Time to fix" })).toHaveTextContent("Not fixed yet");
   });
 });
 

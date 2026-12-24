@@ -3,7 +3,7 @@
 When an incident is analysed, AegisFlow gathers **recent deploys**, **metrics** and
 **error log lines** for the alerting service, tags each item `E1`, `E2`… and gives
 them to the AI analysis, which must cite the tag after every statement the item
-supports. On the incident page the tags link to the **Evidence** card, so a
+supports. On the incident page the tags link to the **Evidence** tab, so a
 responder can check each claim.
 
 ## What is gathered, and when
@@ -12,12 +12,18 @@ responder can check each claim.
 |---|---|---|
 | Deploys | Deploys to the service and the services it depends on, from 6 hours before the incident opened until now | Every incident, AI or not |
 | Metrics (Prometheus) | Each metric an hour before the incident opened, when it opened, and now if it is still open 5+ minutes later | Only when the AI analysis runs |
-| Logs (Loki) | The 5 newest matching lines from 30 minutes before it opened until now | Only when the AI analysis runs |
+| Logs (Loki) | Up to 500 of the newest matching lines from 30 minutes before it opened until now. Lines that differ only in numbers and ids are counted together; up to 8 kinds are kept, errors first | Only when the AI analysis runs |
 
-On the card, each metric's newest number is highlighted, with the older ones under it.
-"Originally" is the value an hour before the incident opened.
+On the tab, each metric's newest number is highlighted, with the older ones under it.
+"Originally" is the value an hour before the incident opened. The line under it comes from
+Prometheus too: from an hour before the incident opened until it was gathered (6 hours after
+opening at most), with the opening and the deploys marked. Evidence gathered before 24 December
+2026 has no line; **Gather again** adds one.
 
-A responder can press **Gather again** on the Evidence card to look again now
+Deploys are labelled with facts only: *Last deploy before it opened*, and *Cited by the AI*.
+Neither says the deploy caused the incident.
+
+A responder can press **Gather again** on the Evidence tab to look again now
 (everything, even for a routine incident). The AI analysis isn't rerun: it keeps
 citing what it was given, and the card can switch between the two.
 

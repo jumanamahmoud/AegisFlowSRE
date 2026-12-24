@@ -17,7 +17,7 @@ import { useAuth, useMe, worksIncidents } from "@/lib/auth";
 import { formatDateTime, formatTimeShort, type Tone } from "@/lib/format";
 import type { ActionRequest, ActionTestRun, Incident, IncidentActions, OfferedAction, Person } from "@/lib/types";
 
-const STATUS: Record<ActionRequest["status"], { text: string; tone: Tone }> = {
+export const ACTION_STATUS: Record<ActionRequest["status"], { text: string; tone: Tone }> = {
   pending: { text: "Waiting for approval", tone: "warning" },
   running: { text: "Running", tone: "info" },
   succeeded: { text: "Done", tone: "success" },
@@ -331,7 +331,7 @@ function RequestItem({
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const status = STATUS[r.status];
+  const status = ACTION_STATUS[r.status];
   const headline = actionHeadline(r);
   const pending = r.status === "pending" && worksIncidents(me);
   const own = r.requested_by === me.user_id;

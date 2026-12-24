@@ -1,5 +1,6 @@
 import Link from "next/link";
 
+import { type ImpactLayers, ImpactMap } from "@/components/impact-map";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { humanize, type Tone } from "@/lib/format";
@@ -40,7 +41,7 @@ function TextList({ items }: { items: string[] }) {
 }
 
 /** Tier, purpose, known failure modes and dependencies: what triage is told about a service. */
-export function ServiceFacts({ service }: { service: ServiceDetail }) {
+export function ServiceFacts({ service, dependencies = true }: { service: ServiceDetail; dependencies?: boolean }) {
   return (
     <div className="space-y-4 text-sm">
       <Block label="Tier">
@@ -52,22 +53,27 @@ export function ServiceFacts({ service }: { service: ServiceDetail }) {
       <Block label="Known failure modes">
         <TextList items={service.known_failure_modes ?? []} />
       </Block>
-      <Block label="Depends on">
-        <TextList items={service.dependencies.map((d) => `${d.name}${d.protocol ? ` (${d.protocol})` : ""}`)} />
-      </Block>
+      {dependencies ? (
+        <Block label="Depends on">
+          <TextList items={service.dependencies.map((d) => `${d.name}${d.protocol ? ` (${d.protocol})` : ""}`)} />
+        </Block>
+      ) : null}
     </div>
   );
 }
 
-/** The affected service on an incident page. */
+/** The affected service on an incident page: its facts, then the services around it. */
 export function ServiceFactsCard({
   serviceId,
   service,
   error,
+  layers,
 }: {
   serviceId: string;
   service: ServiceDetail | undefined;
   error: string | null;
+  /** The picture of the services around it, or null when there is nothing to draw. */
+  layers?: ImpactLayers | null;
 }) {
   return (
     <Card>
@@ -87,7 +93,7 @@ export function ServiceFactsCard({
       />
       <CardBody>
         {service ? (
-          <ServiceFacts service={service} />
+          <ServiceFacts service={service} dependencies={!layers?.dependencies} />
         ) : error?.startsWith("Service not found") ? (
           <p className="text-sm text-muted-foreground">
             <span className="font-mono">{serviceId}</span> isn&apos;t in the service map.
@@ -97,6 +103,16 @@ export function ServiceFactsCard({
         ) : (
           <p className="text-sm text-muted-foreground">Loading…</p>
         )}
+        {layers ? (
+          <div className="mt-4 border-t pt-4">
+            <h3 className="text-sm font-semibold">Services connected to it</h3>
+            <p className="mt-0.5 mb-4 text-xs text-muted-foreground">
+              From when the incident was analysed. Arrows show which way a failure spreads. “Also alerting” means it has an
+              active incident now.
+            </p>
+            <ImpactMap layers={layers} />
+          </div>
+        ) : null}
       </CardBody>
     </Card>
   );

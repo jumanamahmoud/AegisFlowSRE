@@ -980,6 +980,11 @@ export interface EvidenceItem {
     at_open?: number | null;
     now?: number | null;
     change?: number | null;
+    /** A metric's line: [unix seconds, value]. Missing on evidence gathered before 24 Dec 2026. */
+    series?: [number, number][];
+    /** How many log lines say the same as this one, and the time of the oldest. */
+    count?: number;
+    first_at?: string;
   };
 }
 
@@ -989,6 +994,10 @@ export interface EvidenceSource {
   status: EvidenceStatus;
   detail: string;
   count: number;
+  /** Logs: lines read, how many kinds, and whether there may be older ones. */
+  lines?: number;
+  kinds?: number;
+  more?: boolean;
 }
 
 export interface IncidentEvidence {

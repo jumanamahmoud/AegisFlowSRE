@@ -161,7 +161,7 @@ class TestRealSources:
         "metrics": [{"name": "Error rate", "query": "sum(rate(errors[5m]))", "unit": "ratio"}],
         "logs": '{service="payment-service"} |= "ERROR"'}}
 
-    def _transport(self, seen, prom_status=200):
+    def _transport(self, seen, prom_status=200, chart_status=200):
         def handle(request: httpx.Request) -> httpx.Response:
             seen.append(request)
             if request.url.path == "/api/v1/query":
@@ -169,6 +169,10 @@ class TestRealSources:
                 value = "0.004" if t < OPENED.timestamp() else "0.12"
                 return httpx.Response(prom_status, json={"status": "success", "data": {
                     "resultType": "vector", "result": [{"metric": {}, "value": [t, value]}]}})
+            if request.url.path == "/api/v1/query_range":
+                t = float(request.url.params["start"])
+                return httpx.Response(chart_status, json={"status": "success", "data": {"result": [
+                    {"metric": {}, "values": [[t, "0.004"], [t + 30, "NaN"], [t + 60, "0.12"]]}]}})
             if request.url.path == "/loki/api/v1/query_range":
                 ns = int(OPENED.timestamp() * 1e9)
                 return httpx.Response(200, json={"status": "success", "data": {"result": [
@@ -196,6 +200,52 @@ class TestRealSources:
                        clock=OPENED + timedelta(minutes=30)).gather("payment-service", opened_at=OPENED)
         metric = next(i for i in out["items"] if i["kind"] == "metric")
         assert metric["detail"] == "Now 12.0%."
+
+    def test_a_metric_has_a_line_to_draw_and_a_broken_one_costs_nothing(self):
+        def data(**kwargs):
+            seen = []
+            out = gatherer(settings=self.SETTINGS, config=self.CONFIG, clock=OPENED + timedelta(days=2),
+                           transport=self._transport(seen, **kwargs)).gather("payment-service", opened_at=OPENED)
+            return next(i for i in out["items"] if i["kind"] == "metric")["data"], seen
+
+        values, seen = data()
+        start = int((OPENED - timedelta(hours=1)).timestamp())
+        assert values["series"] == [[start, 0.004], [start + 60, 0.12]]  # NaN isn't a value
+        params = next(r for r in seen if r.url.path == "/api/v1/query_range").url.params
+        assert float(params["end"]) == (OPENED + timedelta(hours=6)).timestamp()
+        broken, _ = data(chart_status=500)
+        assert broken["series"] == [] and broken["at_open"] == 0.12
+
+    def test_a_number_that_does_not_exist_is_no_value(self):
+        nan = httpx.MockTransport(lambda r: httpx.Response(200, json={"status": "success", "data": {
+            "resultType": "vector", "result": [{"value": [0, "NaN"]}]}}))
+        assert ev.prometheus_value(httpx.Client(transport=nan), self.SETTINGS, "x", OPENED) is None
+
+    def test_lines_of_two_versions_are_not_mixed(self):
+        def kinds(*lines):
+            return [g["count"] for g in ev.group_lines([(OPENED, line) for line in lines])]
+
+        assert kinds("pay v2.4.1: slow 900 ms", "pay v2.4.1: slow 1.52 ms", "pay v2.5.0: slow 900 ms") == [1, 1, 1]
+        assert kinds("pay v2.4.1: slow 900 ms", "pay v2.4.1: slow 950 ms", "pay v2.5.0: slow 900 ms") == [2, 1]
+        assert kinds("no route to 10.0.0.1", "no route to 10.0.0.27") == [2]
+        assert kinds("req 6f1c2e34-aaaa-4bbb-8ccc-1234567890ab lost", "req 0a1c2e34-aaaa-4bbb-8ccc-1234567890ab lost") == [2]
+
+    def test_similar_log_lines_are_counted_together_errors_first(self):
+        ns = int(OPENED.timestamp() * 1e9)
+        lines = [[str(ns - i * 10**9), f"WARN slow payment: {900 + i} ms"] for i in range(499)]
+        lines.append([str(ns - 600 * 10**9), "ERROR order 3f2a9c1be0 lost after 2000 ms"])
+        loki = httpx.MockTransport(lambda r: httpx.Response(200, json={"status": "success", "data": {
+            "result": [{"stream": {}, "values": lines}]}}))
+        out = gatherer(settings=ev.EvidenceSettings(loki_url="http://loki"), config=self.CONFIG,
+                       transport=loki).gather("payment-service", opened_at=OPENED)
+        assert [(i["title"], i["data"]["count"]) for i in out["items"]] == [
+            ("ERROR order 3f2a9c1be0 lost after 2000 ms", 1), ("WARN slow payment: 900 ms", 499)]
+        assert out["items"][1]["at"] == ev._iso(OPENED)
+        source = next(s for s in out["sources"] if s["source"] == "logs")
+        assert (source["lines"], source["kinds"], source["more"]) == (500, 2, True)
+        assert source["detail"] == "The newest 500 matching lines from Loki"
+        assert ev.summary(out)["logs"] == 500
+        assert "499 like it, newest 10:42:00 UTC: WARN slow payment" in ev.evidence_for_prompt(out)
 
     def test_an_http_error_is_reported_in_plain_words(self):
         out = gatherer(settings=self.SETTINGS, config=self.CONFIG, transport=self._transport([], 500)).gather(

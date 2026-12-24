@@ -9,10 +9,12 @@ import { useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
+import { KeyTile } from "@/components/key-tile";
+import { ChartKey, type ChartMark, MetricChart } from "@/components/metric-chart";
 import { Alert } from "@/components/ui/field";
 import { ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { formatDateTime, formatTimeShort } from "@/lib/format";
+import { formatDateTime, formatTimeShort, type Tone } from "@/lib/format";
 import type {
   EvidenceItem,
   EvidenceSource,
@@ -36,13 +38,16 @@ export function citationIds(
   return new Set((row?.items ?? []).map((i) => i.id));
 }
 
-function whenText(minutes: number | undefined): string {
+export function whenText(minutes: number | undefined): string {
   if (minutes === undefined) return "";
   if (minutes > 0)
     return minutes >= 120
       ? `${Math.round(minutes / 60)} h before it opened`
       : `${minutes} min before it opened`;
-  if (minutes < 0) return `${-minutes} min after it opened`;
+  if (minutes < 0)
+    return minutes <= -120
+      ? `${Math.round(-minutes / 60)} h after it opened`
+      : `${-minutes} min after it opened`;
   return "as it opened";
 }
 
@@ -84,42 +89,104 @@ function Row({
   );
 }
 
-function DeployRow({ item }: { item: EvidenceItem }) {
+/** The newest deploy that was out before the incident opened. */
+export function lastDeployBefore(items: EvidenceItem[], openedAt: string): EvidenceItem | undefined {
+  const opened = new Date(openedAt).getTime();
+  const time = (i: EvidenceItem) => (i.at ? new Date(i.at).getTime() : Infinity);
+  return items
+    .filter((i) => i.kind === "deploy" && time(i) <= opened)
+    .sort((a, b) => time(b) - time(a))[0];
+}
+
+/** How the newest number compares with an hour before the incident opened. */
+export function metricChange(item: EvidenceItem): number | null {
+  const { before, now, change } = item.data;
+  if (now === null || now === undefined) return change ?? null;
+  return before ? now / before : null;
+}
+
+/** The metrics that are clearly different from an hour before, biggest change first. */
+export function changedMetrics(items: EvidenceItem[]): EvidenceItem[] {
+  const size = (i: EvidenceItem) => {
+    const change = metricChange(i)!;
+    return change > 1 ? change : 1 / Math.max(change, 1e-9);
+  };
+  return items
+    .filter((i) => {
+      const change = i.kind === "metric" ? metricChange(i) : null;
+      return change !== null && (change >= 1.5 || change <= 0.67);
+    })
+    .sort((a, b) => size(b) - size(a));
+}
+
+function Cited() {
+  return <Badge tone="info">Cited by the AI</Badge>;
+}
+
+/** Facts only: a deploy just before isn't proof that it caused the incident. */
+function DeployTable({ items, openedAt, cited }: { items: EvidenceItem[]; openedAt: string; cited: ReadonlySet<string> }) {
+  const last = lastDeployBefore(items, openedAt);
   return (
-    <Row item={item}>
-      <p className="font-medium">
-        {item.title}
-        <span className="font-normal text-muted-foreground">
-          {" "}
-          · {whenText(item.data.minutes_before)}
-        </span>
-      </p>
-      {item.detail ? (
-        <p className="break-words text-muted-foreground">{item.detail}</p>
-      ) : null}
-      <p className="text-xs text-muted-foreground">
-        {formatDateTime(item.at)}
-        {item.source === "github" ? " · from GitHub" : null}
-        {item.url ? (
-          <>
-            {" · "}
-            <a
-              href={item.url}
-              target="_blank"
-              rel="noopener noreferrer nofollow"
-              className="underline underline-offset-2"
+    <div className="overflow-x-auto rounded-lg border">
+      <table className="w-full text-left text-sm" aria-label="Deploys">
+        <thead className="bg-muted/60 text-xs tracking-wide text-muted-foreground uppercase">
+          <tr>
+            <th scope="col" className="px-4 py-2 font-semibold">Service &amp; version</th>
+            <th scope="col" className="px-4 py-2 font-semibold">Deployed</th>
+            <th scope="col" className="px-4 py-2 font-semibold">Note</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y">
+          {items.map((item) => (
+            <tr
+              key={item.id}
+              id={`evidence-${item.id}`}
+              aria-label={`Evidence ${item.id}`}
+              className="scroll-mt-24 align-top target:bg-sky-50 dark:target:bg-sky-950/60"
             >
-              Open
-            </a>
-          </>
-        ) : null}
-      </p>
-    </Row>
+              <td className="px-4 py-3">
+                <p className="flex flex-wrap items-center gap-2 font-medium">
+                  <Tag id={item.id} />
+                  {item.title.replace(/ deployed$/, "")}
+                </p>
+                {item.detail ? <p className="mt-0.5 break-words text-muted-foreground">{item.detail}</p> : null}
+                {item.source === "github" || item.url ? (
+                  <p className="text-xs text-muted-foreground">
+                    {item.source === "github" ? "From GitHub" : null}
+                    {item.source === "github" && item.url ? " · " : null}
+                    {item.url ? (
+                      <a
+                        href={item.url}
+                        target="_blank"
+                        rel="noopener noreferrer nofollow"
+                        className="underline underline-offset-2"
+                      >
+                        Open
+                      </a>
+                    ) : null}
+                  </p>
+                ) : null}
+              </td>
+              <td className="px-4 py-3">
+                <p className="font-medium whitespace-nowrap">{whenText(item.data.minutes_before)}</p>
+                <p className="text-xs whitespace-nowrap text-muted-foreground">{formatDateTime(item.at)}</p>
+              </td>
+              <td className="px-4 py-3">
+                <span className="flex flex-wrap gap-1.5">
+                  {item === last ? <Badge tone="warning">Last deploy before it opened</Badge> : null}
+                  {cited.has(item.id) ? <Cited /> : null}
+                </span>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
 /** Same wording as format_value in backend/services/evidence.py. */
-function metricValue(
+export function metricValue(
   value: number | null | undefined,
   unit: string | null | undefined,
 ): string {
@@ -142,15 +209,26 @@ function metricValue(
   }
 }
 
-/** The newest number first and highlighted, the older ones under it. */
-function MetricRow({ item }: { item: EvidenceItem }) {
-  const { name, unit, before, at_open: atOpen, now, change } = item.data;
+/** The newest number first and highlighted, the older ones and the line under it. */
+function MetricRow({
+  item,
+  marks,
+  range,
+  cited,
+}: {
+  item: EvidenceItem;
+  marks: ChartMark[];
+  range?: [number, number];
+  cited: boolean;
+}) {
+  const { name, unit, before, at_open: atOpen, now, change, series } = item.data;
   if (!name || atOpen === undefined) {
     return (
       <Row item={item}>
         <div className="flex flex-wrap items-center gap-2">
           <p className="min-w-0">{item.title}</p>
           {changeBadge(change)}
+          {cited ? <Cited /> : null}
         </div>
       </Row>
     );
@@ -169,35 +247,43 @@ function MetricRow({ item }: { item: EvidenceItem }) {
           {hasNow ? null : " when it opened"}
         </p>
         {/* How the highlighted number compares with an hour before. */}
-        {changeBadge(hasNow ? (before ? now / before : null) : change)}
+        {changeBadge(metricChange(item))}
+        {cited ? <Cited /> : null}
       </div>
       <p className="text-muted-foreground">
         {hasNow
           ? `Previously ${metricValue(atOpen, unit)} when it opened, originally ${original}`
           : `Originally ${original}`}
       </p>
+      {series ? <MetricChart name={name} points={series} range={range} marks={marks} format={(v) => metricValue(v, unit)} /> : null}
     </Row>
   );
 }
 
-function LogRow({ item }: { item: EvidenceItem }) {
+function LogRow({ item, more, cited }: { item: EvidenceItem; more: boolean; cited: boolean }) {
+  const { count, first_at: first } = item.data;
   return (
     <Row item={item}>
-      <p className="break-all font-mono text-xs">
-        <span className="text-muted-foreground">
-          {formatTimeShort(item.at)}{" "}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+        <span className="tabular-nums">
+          {first && formatTimeShort(first) !== formatTimeShort(item.at)
+            ? `${formatTimeShort(first)} to ${formatTimeShort(item.at)}`
+            : formatTimeShort(item.at)}
         </span>
-        {item.title}
-      </p>
+        <span className="flex items-center gap-1.5">
+          {cited ? <Cited /> : null}
+          {count ? (
+            <strong className="text-foreground tabular-nums">
+              {count.toLocaleString("en")}
+              {more ? " or more" : ""} {count === 1 && !more ? "line" : "lines"}
+            </strong>
+          ) : null}
+        </span>
+      </div>
+      <p className="mt-1 font-mono text-xs break-all">{item.title}</p>
     </Row>
   );
 }
-
-const GROUPS = [
-  { kind: "deploy", source: "deploys", title: "Deploys", Comp: DeployRow },
-  { kind: "metric", source: "metrics", title: "Metrics", Comp: MetricRow },
-  { kind: "log", source: "logs", title: "Logs", Comp: LogRow },
-] as const;
 
 /** Why a group is empty, in plain words. */
 function emptyText(source: EvidenceSource | undefined): string {
@@ -218,35 +304,171 @@ function emptyText(source: EvidenceSource | undefined): string {
   }
 }
 
-/** Deploys, Metrics and Logs, always in that order and always all three. */
-function EvidenceGroups({
+const SOURCE_BADGE: Record<EvidenceSource["status"], { text: string; tone: Tone }> = {
+  ok: { text: "Checked", tone: "success" },
+  none: { text: "Checked, nothing found", tone: "neutral" },
+  not_set_up: { text: "Not set up", tone: "warning" },
+  failed: { text: "No answer", tone: "danger" },
+  timed_out: { text: "No answer", tone: "danger" },
+  skipped: { text: "Not looked at", tone: "neutral" },
+};
+
+const SOURCE_NAMES = { deploys: "Deploys", metrics: "Metrics (Prometheus)", logs: "Logs (Loki)" } as const;
+
+function logTotal(items: EvidenceItem[], source: EvidenceSource | undefined): string {
+  const lines = source?.lines ?? items.reduce((sum, i) => sum + (i.data.count ?? 1), 0);
+  return `${lines.toLocaleString("en")}${source?.more ? "+" : ""}`;
+}
+
+/** The key numbers, then deploys, logs, metrics and where it all came from. */
+function EvidenceBody({
   items,
   sources,
+  openedAt,
+  gatheredAt,
+  cited,
 }: {
   items: EvidenceItem[];
   sources: EvidenceSource[];
+  openedAt: string;
+  gatheredAt?: string;
+  cited: ReadonlySet<string>;
 }) {
-  return GROUPS.map(({ kind, source, title, Comp }) => {
-    const found = items.filter((i) => i.kind === kind);
-    return (
-      <section key={kind} aria-label={title} className="space-y-1">
-        <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-          {title}
-        </h3>
-        {found.length ? (
-          <ul aria-label={title} className="-mx-2">
-            {found.map((item) => (
-              <Comp key={item.id} item={item} />
-            ))}
-          </ul>
-        ) : (
-          <p className="text-sm">
-            {emptyText(sources.find((s) => s.source === source))}
-          </p>
-        )}
-      </section>
-    );
+  const of = (kind: EvidenceItem["kind"]) => items.filter((i) => i.kind === kind);
+  const [deploys, metrics, logs] = [of("deploy"), of("metric"), of("log")];
+  const source = (name: EvidenceSource["source"]) => sources.find((s) => s.source === name);
+  const last = lastDeployBefore(items, openedAt);
+  const changed = changedMetrics(items);
+  const top = changed[0];
+  const topNow = top?.data.now ?? top?.data.at_open;
+  const kinds = source("logs")?.kinds ?? logs.length;
+  const looked = (name: EvidenceSource["source"]) => ["ok", "none"].includes(source(name)?.status ?? "");
+  const marks: ChartMark[] = [
+    ...deploys.flatMap((d) =>
+      d.at ? [{ at: d.at, label: d.title, kind: "deploy" as const }] : [],
+    ),
+    { at: openedAt, label: "Incident opened", kind: "opened" },
+  ];
+  const drawn = metrics.flatMap((m) => m.data.series ?? []).map((p) => p[0]);
+  const range: [number, number] | undefined = drawn.length > 1 ? [Math.min(...drawn), Math.max(...drawn)] : undefined;
+  const onChart = marks.filter((m) => {
+    const t = new Date(m.at).getTime() / 1000;
+    return range && t >= range[0] && t <= range[1];
   });
+  // Without this, a line ending high next to a normal number looks wrong.
+  const readLater = range && gatheredAt && new Date(gatheredAt).getTime() / 1000 - range[1] > 600;
+  return (
+    <>
+      <div className="grid gap-4 md:grid-cols-3">
+        <KeyTile
+          label="Recent deploys"
+          value={deploys.length || looked("deploys") ? deploys.length : "Unknown"}
+          long={!deploys.length && !looked("deploys")}
+          note={last ? `${last.title.replace(/ deployed$/, "")}, ${whenText(last.data.minutes_before)}` : emptyText(source("deploys"))}
+        />
+        <KeyTile
+          label="Metrics that changed"
+          value={metrics.length ? `${changed.length} of ${metrics.length}` : "Unknown"}
+          long={!metrics.length}
+          tone={top && metricChange(top)! > 1 ? "danger" : undefined}
+          note={
+            top
+              ? `Most: ${top.data.name}, ${metricValue(topNow, top.data.unit)} (was ${metricValue(top.data.before, top.data.unit)})`
+              : metrics.length
+                ? "All about the same as an hour before"
+                : emptyText(source("metrics"))
+          }
+        />
+        <KeyTile
+          label="Matching log lines"
+          value={logs.length || looked("logs") ? logTotal(logs, source("logs")) : "Unknown"}
+          long={!logs.length && !looked("logs")}
+          note={
+            !logs.length
+              ? emptyText(source("logs"))
+              : source("logs")?.kinds
+                ? `${kinds} different ${kinds === 1 ? "message" : "messages"}`
+                : "The newest ones only"
+          }
+        />
+      </div>
+      <div className="grid items-start gap-6 lg:grid-cols-12">
+        <div className="min-w-0 space-y-6 lg:col-span-7">
+          <Card aria-label="Deploys">
+            <CardHeader
+              title="Deploys"
+              description={`This service and the ones it depends on. A deploy just before isn't proof that it caused the incident.`}
+            />
+            <CardBody>
+              {deploys.length ? (
+                <DeployTable items={deploys} openedAt={openedAt} cited={cited} />
+              ) : (
+                <p className="text-sm">{emptyText(source("deploys"))}</p>
+              )}
+            </CardBody>
+          </Card>
+          <Card aria-label="Logs">
+            <CardHeader
+              title="Logs"
+              description={
+                source("logs")?.lines ? `${source("logs")!.detail}. Lines that say the same are counted together.` : "Newest matching lines"
+              }
+            />
+            <CardBody>
+              {logs.length ? (
+                <ul aria-label="Log lines" className="-mx-2 divide-y">
+                  {logs.map((item) => (
+                    <LogRow key={item.id} item={item} more={!!source("logs")?.more} cited={cited.has(item.id)} />
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-sm">{emptyText(source("logs"))}</p>
+              )}
+            </CardBody>
+          </Card>
+        </div>
+        <div className="min-w-0 space-y-6 lg:col-span-5">
+          <Card aria-label="Metrics">
+            <CardHeader title="Metrics" description="Compared with an hour before the incident opened" />
+            <CardBody className="space-y-3">
+              {onChart.length ? <ChartKey marks={onChart} /> : null}
+              {readLater ? (
+                <p className="text-xs text-muted-foreground">
+                  The lines stop at {formatTimeShort(new Date(range[1] * 1000).toISOString())}. The highlighted numbers were read
+                  later, on {formatDateTime(gatheredAt)}.
+                </p>
+              ) : null}
+              {metrics.length ? (
+                <ul aria-label="Metric values" className="-mx-2 divide-y">
+                  {metrics.map((item) => (
+                    <MetricRow key={item.id} item={item} marks={marks} range={range} cited={cited.has(item.id)} />
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-sm">{emptyText(source("metrics"))}</p>
+              )}
+            </CardBody>
+          </Card>
+          <Card aria-label="Sources">
+            <CardHeader title="Where it came from" />
+            <CardBody>
+              <ul className="space-y-2 text-sm">
+                {(["deploys", "metrics", "logs"] as const).map((name) => {
+                  const badge = SOURCE_BADGE[source(name)?.status ?? "skipped"];
+                  return (
+                    <li key={name} className="flex items-center justify-between gap-3">
+                      {SOURCE_NAMES[name]}
+                      <Badge tone={badge.tone}>{badge.text}</Badge>
+                    </li>
+                  );
+                })}
+              </ul>
+            </CardBody>
+          </Card>
+        </div>
+      </div>
+    </>
+  );
 }
 
 function gatheredText(row: IncidentEvidence): string {
@@ -256,16 +478,22 @@ function gatheredText(row: IncidentEvidence): string {
     : `Gathered with the analysis on ${when}`;
 }
 
-export function EvidenceCard({
+export function EvidencePanel({
   rows,
   analysisId,
   error,
   incidentId,
+  openedAt,
+  citedTags,
   canGather,
   onGathered,
 }: {
   rows: IncidentEvidence[] | undefined;
   analysisId: string | undefined;
+  /** When the incident opened. */
+  openedAt: string;
+  /** Tags the AI analysis cites. */
+  citedTags: ReadonlySet<string>;
   error: string | null;
   incidentId: string;
   canGather: boolean;
@@ -322,17 +550,17 @@ export function EvidenceCard({
     body = <p className="text-sm text-muted-foreground">Loading…</p>;
   } else if (!shown) {
     body = (
-      <div className="space-y-4">
+      <div className="space-y-6">
         <p className="text-sm text-muted-foreground">
           Nothing gathered yet. Deploys are looked up when the incident is
           analysed; metrics and logs too when the AI analysis runs.
         </p>
-        <EvidenceGroups items={[]} sources={[]} />
+        <EvidenceBody items={[]} sources={[]} openedAt={openedAt} cited={new Set()} />
       </div>
     );
   } else {
     body = (
-      <div className="space-y-4">
+      <div className="space-y-6">
         {newer ? (
           <div className="flex flex-wrap items-center gap-2 rounded-lg bg-muted/60 px-3 py-2 text-sm">
             {showNewest ? (
@@ -372,26 +600,31 @@ export function EvidenceCard({
               : null}
           </p>
         ) : null}
-        <EvidenceGroups items={shown.items} sources={shown.sources} />
+        <EvidenceBody
+          items={shown.items}
+          sources={shown.sources}
+          openedAt={openedAt}
+          gatheredAt={shown.gathered_at}
+          // The tags of a later gathering mean other items.
+          cited={shown === cited ? citedTags : new Set()}
+        />
       </div>
     );
   }
 
   return (
-    <Card aria-label="Evidence">
-      <CardHeader
-        title="Evidence"
-        description={
-          shown
-            ? gatheredText(shown)
-            : "Recent deploys, metrics and log lines the AI analysis can cite"
-        }
-        action={action}
-      />
-      <CardBody className="space-y-3">
-        {gatherError ? <Alert tone="danger">{gatherError}</Alert> : null}
-        {body}
-      </CardBody>
-    </Card>
+    <section aria-label="Evidence" className="space-y-6">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-semibold tracking-tight">Evidence</h2>
+          <p className="text-sm text-muted-foreground">
+            {shown ? gatheredText(shown) : "Recent deploys, metrics and log lines the AI analysis can cite"}
+          </p>
+        </div>
+        {action}
+      </div>
+      {gatherError ? <Alert tone="danger">{gatherError}</Alert> : null}
+      {body}
+    </section>
   );
 }
