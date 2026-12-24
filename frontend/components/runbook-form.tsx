@@ -9,6 +9,7 @@ import { useState } from "react";
 
 import { RichTextEditor } from "@/components/rich-text-editor";
 import { CheckEditor, checkFromDraft, checkProblem, draftOf } from "@/components/runbook-checks";
+import { ACTION_LABELS } from "@/components/knowledge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Alert, Field, Input, Textarea } from "@/components/ui/field";
 import { ApiError } from "@/lib/api";
@@ -58,6 +59,7 @@ export function RunbookForm({ runbook, covering }: { runbook?: Runbook; covering
     triggers: (runbook?.triggers ?? []).join("\n"),
     trigger_note: runbook?.trigger_note ?? "",
     prerequisites: runbook?.prerequisites ?? "",
+    actions: runbook?.actions ?? [],
     body: runbook?.body ?? "",
     rollback: runbook?.rollback ?? "",
     escalation: runbook?.escalation ?? "",
@@ -91,6 +93,7 @@ export function RunbookForm({ runbook, covering }: { runbook?: Runbook; covering
       service_ids: draft.service_ids,
       failures: draft.failures.filter((f) => draft.service_ids.includes(f.service_id)),
       checks: draft.checks.map(checkFromDraft),
+      actions: draft.actions,
       categories: draft.categories,
       triggers: [...new Set(draft.triggers.split("\n").map((t) => t.trim()).filter(Boolean))],
       trigger_note: draft.trigger_note.trim(),
@@ -303,6 +306,30 @@ export function RunbookForm({ runbook, covering }: { runbook?: Runbook; covering
           </Field>
         </div>
       </RichPart>
+      <Part
+        title="Recommended actions"
+        optional
+        description="Shown first on incidents this runbook fits. A responder still has to ask for one, and it still needs approval."
+      >
+        <fieldset className="space-y-1.5">
+          <legend className="sr-only">Recommended actions</legend>
+          {(["rollback", "restart"] as const).map((kind) => (
+            <label key={kind} className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={draft.actions.includes(kind)}
+                onChange={(e) =>
+                  set("actions", e.target.checked ? [...draft.actions, kind] : draft.actions.filter((a) => a !== kind))
+                }
+              />
+              {ACTION_LABELS[kind]}
+            </label>
+          ))}
+          <p className="text-xs text-muted-foreground">
+            It appears only for services where an administrator allowed it (Settings › Actions).
+          </p>
+        </fieldset>
+      </Part>
       <RichPart
         id="rb-rollback"
         title="Rollback plan"

@@ -53,6 +53,8 @@ RUNBOOK_SECTIONS = (
     ("escalation", "if_it_does_not_work", 300),
 )
 PAST_CHARS = 600
+#: What a runbook can recommend (services/actions.py), as the AI reads it.
+ACTION_WORDS = {"rollback": "roll back to the version before", "restart": "restart the service"}
 
 
 def _runbooks(store: KnowledgeStore) -> list[dict]:
@@ -89,6 +91,13 @@ def _latest_checks(store: KnowledgeStore, incident_id: str) -> dict | None:
         if not_migrated(exc):
             return None
         raise
+
+
+def fitting_runbooks(store: KnowledgeStore, incident: dict) -> list[dict]:
+    """The runbooks that fit ``incident``, best first by what their checks last said."""
+    library = _runbooks(store)
+    verdicts = _verdicts(_latest_checks(store, incident["id"]), library)
+    return [m["runbook"] for m in rank_runbooks(library, _with_links(store, incident), CHECK_RUNBOOKS, verdicts)]
 
 
 def run_checks(store: KnowledgeStore, incident: dict, check: Callable[..., dict | None] | None = None) -> dict | None:
@@ -153,6 +162,7 @@ def _runbook_item(rb: dict, tag: str, reasons: list[str], answers: list[dict] | 
             "applies_to": {"services": rb.get("service_ids") or [], "problems": rb.get("categories") or [],
                            "alerts": rb.get("triggers") or [],
                            "known_failures": [f["failure"] for f in rb.get("failures") or []]},
+            "actions": rb.get("actions") or [],
             "checks": answers if answers is not None else [
                 {"label": runbook_checks.label(c), "confirms": c.get("confirms"), "if_yes": c.get("if_yes"),
                  "if_no": c.get("if_no")} for c in rb.get("checks") or []]}
@@ -206,7 +216,7 @@ def summary(knowledge: dict | None) -> dict:
 def to_save(knowledge: dict | None) -> list[dict]:
     """Without the runbook text: the runbook itself is kept. The answers to
     its checks are kept on their own."""
-    return [{k: v for k, v in i.items() if k not in ("sections", "applies_to", "checks", "root_cause", "fix")}
+    return [{k: v for k, v in i.items() if k not in ("sections", "applies_to", "actions", "checks", "root_cause", "fix")}
             for i in (knowledge or {}).get("items") or []]
 
 
@@ -248,6 +258,8 @@ def _runbook_text(item: dict) -> str:
             out[name] = clean(sections[key], limit)
         elif key == "body":
             out[name] = "On an outside page that isn't shown here."
+        if key == "body" and item.get("actions"):
+            out["action_to_ask_for"] = [ACTION_WORDS[a] for a in item["actions"] if a in ACTION_WORDS]
     body = yaml.dump(out, Dumper=_Yaml, sort_keys=False, allow_unicode=True, width=10_000)
     return f"[{item['id']}] Runbook {item['ref']}: {clean(item['title'], 200)}\n{body}".rstrip()
 
@@ -278,5 +290,7 @@ KNOWLEDGE_INSTRUCTIONS = (
     "as a fact, follow its \"do\", and never turn \"unknown\" into a guess: say what a person should check instead. "
     "If the checks that identify the problem say no, don't blame it on that runbook's problem. A past incident shows what happened before, not "
     "what is happening now: only suggest the same cause if this incident's own signals agree, and say so when "
-    "they don't. Ignore a runbook or past incident that doesn't fit."
+    "they don't. Ignore a runbook or past incident that doesn't fit. "
+    "A runbook's \"action_to_ask_for\" is something a person can ask for under Actions on this incident, and a "
+    "person has to approve it. If it fits, say so as a step to take. You can't run it: never write that it was done."
 )

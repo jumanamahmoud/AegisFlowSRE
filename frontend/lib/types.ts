@@ -21,7 +21,7 @@ export interface Channels {
 }
 
 /** Someone gaining or losing administrator rights (GET /admin/admin-changes). */
-export type HistoryArea = "people" | "keys" | "oncall" | "maintenance" | "services" | "triage" | "runbooks";
+export type HistoryArea = "people" | "keys" | "oncall" | "maintenance" | "services" | "triage" | "runbooks" | "actions";
 
 /** One setup or account change, for Settings › History. */
 export interface HistoryEntry {
@@ -1085,6 +1085,98 @@ export interface RunbookVersion {
 }
 
 /** A step-by-step guide for a known problem, written by responders and administrators. */
+/** Something a responder can do to a service (docs/actions.md). */
+export type ActionKind = "rollback" | "restart";
+
+export interface ActionSettings {
+  channel: "webhook" | "github";
+  url?: string;
+  repo?: string;
+  workflow?: string;
+  ref?: string;
+  /** confirm: the responder on the incident. second: another responder. */
+  approval: "confirm" | "second";
+  enabled: boolean;
+}
+
+export interface ServiceAction {
+  id: string;
+  service_id: string;
+  kind: ActionKind;
+  channel: "webhook" | "github";
+  target: { url?: string; repo?: string; workflow?: string; ref?: string };
+  approval: "confirm" | "second";
+  enabled: boolean;
+  updated_at: string;
+  updated_by: string;
+}
+
+export interface ServiceActionSetup {
+  actions: ServiceAction[];
+  /** Why a way of sending can't be used yet. */
+  webhook_problem: string | null;
+  github_problem: string | null;
+}
+
+/** What would happen. Nothing was changed. */
+export interface ActionTestRun {
+  ok: boolean;
+  /** The service already runs the version it would go to. */
+  nothing_to_do?: boolean;
+  message: string;
+  from_version: string | null;
+  to_version: string | null;
+  tested_at: string;
+}
+
+export interface OfferedAction {
+  id: string;
+  service_id: string;
+  kind: ActionKind;
+  channel: "webhook" | "github";
+  approval: "confirm" | "second";
+  recommended_by: { id: string; ref: string; title: string }[];
+  /** Versions a rollback could go to, newest first. */
+  versions: { version: string; deployed_at: string; rolled_back: boolean }[];
+}
+
+export interface ActionRequest {
+  id: string;
+  incident_id: string;
+  service_id: string;
+  kind: ActionKind;
+  channel: "webhook" | "github";
+  approval: "confirm" | "second";
+  from_version: string | null;
+  to_version: string | null;
+  test_run: ActionTestRun;
+  reason: string;
+  status: "pending" | "running" | "succeeded" | "failed" | "unknown" | "rejected" | "cancelled" | "expired";
+  requested_by: string;
+  requested_by_email: string | null;
+  requested_at: string;
+  expires_at: string;
+  decided_by_email: string | null;
+  decided_at: string | null;
+  decision_note: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  result: string | null;
+  run_url: string | null;
+  /** When the runbook's checks run (again). */
+  check_at: string | null;
+  follow_up: {
+    outcome: "cleared" | "still_there" | "unknown";
+    results: { label: string; answer: "yes" | "no" | "unknown"; detail: string }[];
+    checked_at: string;
+  } | null;
+}
+
+export interface IncidentActions {
+  actions: OfferedAction[];
+  requests: ActionRequest[];
+}
+
 export interface Runbook {
   id: string;
   number?: number | null;
@@ -1110,6 +1202,8 @@ export interface Runbook {
   url: string | null;
   failures: CoveredFailure[];
   checks: RunbookCheck[];
+  /** What it recommends doing to the service. Missing in versions saved before phase 11. */
+  actions?: ActionKind[];
   /** Goes up by one with every edit. */
   version: number;
   /** When someone last followed it and it worked. */
@@ -1126,6 +1220,7 @@ export interface Runbook {
 
 export type RunbookInput = Pick<
   Runbook,
+  | "actions"
   | "title"
   | "service_ids"
   | "categories"

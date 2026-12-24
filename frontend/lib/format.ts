@@ -407,6 +407,15 @@ const EVENT_LABELS: Record<string, string> = {
   "triage.review_requested": "Sent for human review",
   "triage.reviewed": "Reviewed by a person",
   "triage.corrected": "Triage corrected by a person",
+  "action.tested": "Action tested, nothing changed",
+  "action.requested": "Action asked for",
+  "action.confirmed": "Action confirmed",
+  "action.approved": "Action approved",
+  "action.rejected": "Action rejected",
+  "action.cancelled": "Action cancelled",
+  "action.expired": "Action ran out of time",
+  "action.finished": "Action finished",
+  "action.checked": "Checked whether the action worked",
   "incident.assigned": "Assignee changed",
   "incident.paged": "On-call paged",
   "incident.page_skipped": "Escalation step skipped",
@@ -502,6 +511,29 @@ export function eventDetail(event: Pick<AuditEvent, "event_type" | "payload">): 
     }
     case "runbook.checked":
       return checkCounts(p);
+    case "action.tested":
+    case "action.requested":
+    case "action.confirmed":
+    case "action.approved":
+    case "action.rejected":
+    case "action.cancelled":
+    case "action.expired":
+    case "action.finished": {
+      const what = `${p.action === "rollback" ? "Roll back" : "Restart"} ${str(p.service_id) ?? "the service"}`;
+      const versions = p.action === "rollback" && str(p.to_version)
+        ? ` ${str(p.from_version) ? `from ${p.from_version} ` : ""}to ${p.to_version}`
+        : "";
+      const outcome = event.event_type === "action.finished"
+        ? { succeeded: "Done", failed: "Failed" }[String(p.outcome)] ?? "No clear result: check the service"
+        : event.event_type === "action.tested" && p.ok === false && !p.nothing_to_do ? "Didn't pass" : null;
+      return [what + versions, outcome, str(p.message), str(p.reason), str(p.via) && `from ${p.via}`]
+        .filter(Boolean).join(" · ");
+    }
+    case "action.checked": {
+      const outcome = { cleared: "The problem no longer shows", still_there: "The problem still shows" }[String(p.outcome)]
+        ?? "Not clear yet";
+      return [outcome, ...(Array.isArray(p.checks) ? p.checks.map(String) : [])].join(" · ");
+    }
     case "incident.resolution_recorded":
       return `Cause: ${str(p.root_cause) ?? "?"} · Fix: ${str(p.fix) ?? "?"}`;
     case "analysis.feedback_given": {

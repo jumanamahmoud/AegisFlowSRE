@@ -18,7 +18,8 @@ def _supabase_url_default(monkeypatch):
 def _no_real_messages(monkeypatch):
     """Importing main loads the developer's .env; tests must never post to the
     real Slack or email anyone."""
-    for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_CHANNEL", "SMTP_HOST"):
+    for name in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_CHANNEL", "SMTP_HOST", "ACTION_SIGNING_SECRET",
+                 "GITHUB_ACTIONS_TOKEN"):
         monkeypatch.delenv(name, raising=False)
     from services import slack
 

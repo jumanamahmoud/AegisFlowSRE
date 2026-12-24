@@ -18,7 +18,7 @@ import { Alert } from "@/components/ui/field";
 import { ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { durationText, formatDate, humanize, incidentRef, incidentTitle } from "@/lib/format";
-import type { IncidentKnowledge, PastIncident, Person, Runbook, RunbookMatch } from "@/lib/types";
+import type { ActionKind, IncidentKnowledge, PastIncident, Person, Runbook, RunbookMatch } from "@/lib/types";
 
 /** The tags the AI analysis may cite. */
 export function knowledgeTags(knowledge: IncidentKnowledge | undefined): string[] {
@@ -35,6 +35,12 @@ function Tag({ id }: { id: string }) {
     </span>
   );
 }
+
+/** What a runbook can recommend. */
+export const ACTION_LABELS: Record<ActionKind, string> = {
+  rollback: "Roll back to the version before",
+  restart: "Restart the service",
+};
 
 const target =
   "scroll-mt-24 target:bg-sky-50 target:ring-2 target:ring-sky-300 dark:target:bg-sky-950/60";
@@ -116,6 +122,11 @@ export function RunbookSections({
       <Section title="Steps">
         <RunbookSteps runbook={runbook} />
       </Section>
+      {runbook.actions?.length ? (
+        <Section title="Recommended actions">
+          <p className="text-sm">{runbook.actions.map((a) => ACTION_LABELS[a]).join(", ")}</p>
+        </Section>
+      ) : null}
       {runbook.rollback ? (
         <Section title="Rollback plan">
           <Markdown>{runbook.rollback}</Markdown>

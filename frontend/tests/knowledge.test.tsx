@@ -169,12 +169,13 @@ describe("Writing runbooks", () => {
     expect(auth.api.saveRunbook).not.toHaveBeenCalled();
     await userEvent.type(screen.getByRole("textbox", { name: "Rollback plan" }), "Nothing to undo");
     await userEvent.type(screen.getByLabelText("Who else to call"), "The bank");
+    await userEvent.click(screen.getByLabelText("Roll back to the version before"));
     await userEvent.click(screen.getByRole("button", { name: "Save runbook" }));
     await waitFor(() => expect(nav.push).toHaveBeenCalledWith("/runbooks/rb-1"));
     expect(auth.api.saveRunbook).toHaveBeenCalledWith(
       { title: "Pool exhausted", service_ids: ["payment-service"], categories: ["database"], body: "Check it", url: null,
         triggers: ["PoolFull", "PoolSlow"], trigger_note: "", prerequisites: "", rollback: "Nothing to undo", escalation: "The bank",
-        failures: [], checks: [] },
+        failures: [], checks: [], actions: ["rollback"] },
       undefined,
       undefined,
     );

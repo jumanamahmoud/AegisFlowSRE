@@ -116,20 +116,23 @@ class RunbookChecker:
         met = shown > check["value"] if check["op"] == "above" else shown < check["value"]
         return (YES if met else NO), f"{format_value(value, unit)} now"
 
-    def _logs(self, check: dict, service: str, config: dict, now: datetime) -> tuple[str, str]:
+    def _logs(self, check: dict, service: str, config: dict, now: datetime,
+              since: datetime | None = None) -> tuple[str, str]:
         if self.settings.mode("logs") == "off":
             raise Unreadable("Loki isn't connected")
         if not config.get("logs"):
             raise Unreadable(f"{service} has no log query in the system profile")
         # The text is matched as it is, in any case: escaped for the pattern, then quoted for LogQL.
         pattern = json.dumps("(?i)" + re.escape(check["contains"]), ensure_ascii=False)
+        start = max(now - LOG_WINDOW, since) if since else now - LOG_WINDOW
+        when = "since the action" if since and start == since else "in the last 30 min"
         with self._http() as client:
-            lines = loki_lines(client, self.settings, f"{config['logs']} |~ {pattern}", now - LOG_WINDOW, now)
+            lines = loki_lines(client, self.settings, f"{config['logs']} |~ {pattern}", start, now)
         if not lines:
-            return NO, "No such line in the last 30 min"
+            return NO, f"No such line {when}"
         count = f"{len(lines)} or more lines" if len(lines) >= LOG_LINES else (
             "1 line" if len(lines) == 1 else f"{len(lines)} lines")
-        return YES, f"{count} in the last 30 min, newest: “{clean_text(lines[0][1], 160)}”"
+        return YES, f"{count} {when}, newest: “{clean_text(lines[0][1], 160)}”"
 
     def _deploy(self, check: dict, service: str, opened: datetime) -> tuple[str, str]:
         if self._deploy_lookup is None:
@@ -145,8 +148,10 @@ class RunbookChecker:
         return YES, f"{clean_text(last.get('version'), 60) or 'A deploy'}, {when} before it opened"
 
     # --- all of them ----------------------------------------------------------------
-    def run(self, runbooks: list[dict], incident: dict) -> Optional[dict]:
-        """``{"checked_at", "runbooks": {id: {"version", "verdict", "results"}}}``,
+    def run(self, runbooks: list[dict], incident: dict, logs_since: datetime | None = None) -> Optional[dict]:
+        """``logs_since``: leave out older log lines (after an action, only what
+        came since counts).
+        ``{"checked_at", "runbooks": {id: {"version", "verdict", "results"}}}``,
         or None when none of the runbooks has a check."""
         runbooks = [rb for rb in runbooks if rb.get("checks")]
         if not runbooks:
@@ -166,8 +171,9 @@ class RunbookChecker:
                 return self._deploy(check, service, opened)
             if config is None:
                 raise Unreadable("The system profile couldn't be read")
-            ask = self._metric if check["kind"] == "metric" else self._logs
-            return ask(check, service, config.get(service) or {}, now)
+            if check["kind"] == "metric":
+                return self._metric(check, service, config.get(service) or {}, now)
+            return self._logs(check, service, config.get(service) or {}, now, logs_since)
 
         # Two runbooks often ask the same thing: ask once.
         def key(check: dict) -> str:
@@ -227,6 +233,6 @@ def default_checker() -> RunbookChecker:
     )
 
 
-def run_checks(runbooks: list[dict], incident: dict) -> Optional[dict]:
+def run_checks(runbooks: list[dict], incident: dict, logs_since: datetime | None = None) -> Optional[dict]:
     """None without touching anything when no runbook has a check."""
-    return default_checker().run(runbooks, incident) if any(rb.get("checks") for rb in runbooks) else None
+    return default_checker().run(runbooks, incident, logs_since) if any(rb.get("checks") for rb in runbooks) else None

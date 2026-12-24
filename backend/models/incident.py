@@ -100,6 +100,19 @@ class AuditEventType(str, Enum):
     RUNBOOK_CHECKED = "runbook.checked"  # a person ran the checks on an incident
     RUNBOOK_ARCHIVED = "runbook.archived"
     RUNBOOK_RESTORED = "runbook.restored"
+    # Phase 11: actions with approval (FR-19, FR-24)
+    ACTION_TESTED = "action.tested"
+    ACTION_REQUESTED = "action.requested"
+    ACTION_CONFIRMED = "action.confirmed"  # by the responder on the incident, when nobody else has to approve
+    ACTION_APPROVED = "action.approved"
+    ACTION_REJECTED = "action.rejected"
+    ACTION_CANCELLED = "action.cancelled"
+    ACTION_EXPIRED = "action.expired"
+    ACTION_FINISHED = "action.finished"
+    ACTION_CHECKED = "action.checked"  # the runbook's checks, run again afterwards
+    # What administrators allow. Not tied to an incident.
+    SERVICE_ACTION_CREATED = "service_action.created"
+    SERVICE_ACTION_UPDATED = "service_action.updated"
     ANALYSIS_SAVED = "analysis.saved"
     ANALYSIS_FAILED = "analysis.failed"
     USER_ROLE_CHANGED = "user.role_changed"

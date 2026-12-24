@@ -143,6 +143,7 @@ beforeEach(() => {
     getIncident: vi.fn(async () => incident()),
     getAnalyses: vi.fn(async () => [analysis()]),
     incidentKnowledge: vi.fn(async () => ({ runbooks: [], past: [] })),
+    incidentActions: vi.fn(async () => ({ actions: [], requests: [] })),
     incidentFeedback: vi.fn(async () => []),
     getTimeline: vi.fn(async () => [
       {

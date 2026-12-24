@@ -7,8 +7,14 @@ import type {
   CheckOptions,
   IncidentKnowledge,
   Runbook,
+  ActionRequest,
+  ActionSettings,
+  ActionTestRun,
+  IncidentActions,
   RunbookInput,
   RunbookVersion,
+  ServiceAction,
+  ServiceActionSetup,
   Verdict,
   Deployment,
   EvidenceSourcesSetup,
@@ -343,6 +349,56 @@ export class ApiClient {
     const qs = new URLSearchParams({ limit: String(limit) });
     if (serviceId) qs.set("service_id", serviceId);
     return this.request<Deployment[]>(`/deployments?${qs.toString()}`);
+  }
+
+  // --- actions with approval (docs/actions.md) ---
+
+  incidentActions(id: string) {
+    return this.request<IncidentActions>(`/incidents/${encodeURIComponent(id)}/actions`);
+  }
+
+  /** Says what would happen; changes nothing. */
+  testAction(incidentId: string, actionId: string, toVersion: string | null) {
+    return this.request<ActionTestRun>(
+      `/incidents/${encodeURIComponent(incidentId)}/actions/${encodeURIComponent(actionId)}/test`,
+      { method: "POST", body: JSON.stringify({ to_version: toVersion }) },
+    );
+  }
+
+  requestAction(
+    incidentId: string,
+    input: { action_id: string; reason: string; from_version: string | null; to_version: string | null },
+  ) {
+    return this.request<ActionRequest>(`/incidents/${encodeURIComponent(incidentId)}/action-requests`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  decideAction(requestId: string, decision: "approve" | "reject" | "cancel", note?: string) {
+    return this.request<ActionRequest>(`/action-requests/${encodeURIComponent(requestId)}/${decision}`, {
+      method: "POST",
+      body: JSON.stringify(note ? { note } : {}),
+    });
+  }
+
+  serviceActions() {
+    return this.request<ServiceActionSetup>("/service-actions");
+  }
+
+  createServiceAction(input: ActionSettings & Pick<ServiceAction, "service_id" | "kind">) {
+    return this.request<ServiceAction>("/service-actions", { method: "POST", body: JSON.stringify(input) });
+  }
+
+  updateServiceAction(id: string, input: ActionSettings) {
+    return this.request<ServiceAction>(`/service-actions/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(input),
+    });
+  }
+
+  testServiceAction(id: string) {
+    return this.request<ActionTestRun>(`/service-actions/${encodeURIComponent(id)}/test`, { method: "POST" });
   }
 
   evidenceSources() {

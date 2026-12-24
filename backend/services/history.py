@@ -1,7 +1,7 @@
 """The History page: setup and account changes from the audit trail, in plain
 words. Incident events stay on each incident's timeline; this is everything an
 administrator changed around them (people, keys, on-call, maintenance, the
-service map, triage setup and runbooks)."""
+service map, triage setup, runbooks and actions)."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ AREAS: dict[str, tuple[E, ...]] = {
                E.QUESTION_SET_ACTIVATED, E.QUESTION_SET_REJECTED),
     "runbooks": (E.RUNBOOK_CREATED, E.RUNBOOK_UPDATED, E.RUNBOOK_TESTED, E.RUNBOOK_ARCHIVED,
                  E.RUNBOOK_RESTORED),
+    "actions": (E.SERVICE_ACTION_CREATED, E.SERVICE_ACTION_UPDATED),
 }
 
 AREA_OF = {kind.value: area for area, kinds in AREAS.items() for kind in kinds}
@@ -43,6 +44,12 @@ def _v(p: dict) -> str:
 
 def _runbook(p: dict) -> str:
     return " ".join(x for x in (p.get("ref"), p.get("title")) if x) or "?"
+
+
+def _action(p: dict) -> str:
+    what = {"rollback": "rollback", "restart": "restart"}.get(p.get("kind"), "action")
+    rule = "needs a second responder" if p.get("approval") == "second" else "the responder confirms"
+    return f"{what} of {p.get('service_id', '?')} ({rule if p.get('enabled', True) else 'switched off'})"
 
 
 def summary(event_type: str, p: dict) -> str:
@@ -150,4 +157,8 @@ def summary(event_type: str, p: dict) -> str:
             return f"Archived the runbook {_runbook(p)}"
         case E.RUNBOOK_RESTORED.value:
             return f"Restored the runbook {_runbook(p)}"
+        case E.SERVICE_ACTION_CREATED.value:
+            return f"Allowed the {_action(p)}"
+        case E.SERVICE_ACTION_UPDATED.value:
+            return f"Changed the {_action(p)}"
     return event_type.replace(".", ": ").replace("_", " ")

@@ -101,8 +101,15 @@ _DEFAULTS = {
                                   "window_end": None, "items": [], "sources": []},
     "runbooks": lambda: {"id": str(uuid.uuid4()), "service_ids": [], "categories": [], "body": "", "url": None,
                          "triggers": [], "trigger_note": "", "prerequisites": "", "rollback": "",
-                         "escalation": "", "checks": [], "failures": [], "version": 1, "last_tested_at": None, "last_tested_by": None,
+                         "escalation": "", "checks": [], "actions": [], "failures": [], "version": 1, "last_tested_at": None, "last_tested_by": None,
                          "created_at": _now(), "updated_at": _now(), "archived_at": None, "archived_by": None},
+    "service_actions": lambda: {"id": str(uuid.uuid4()), "approval": "second", "enabled": True, "created_at": _now(),
+                                "updated_at": _now()},
+    "action_requests": lambda: {
+        "id": str(uuid.uuid4()), "status": "pending", "requested_at": _now(), "slack_messages": [],
+        **dict.fromkeys(("from_version", "to_version", "runbook_id", "decided_by", "decided_by_email", "decided_at",
+                         "decision_note", "started_at", "deadline_at", "finished_at", "result", "run_id", "run_url",
+                         "check_at", "follow_up"))},
     "runbook_versions": dict,
     "runbook_check_runs": lambda: {"id": str(uuid.uuid4()), "analysis_id": None, "checked_by": None,
                                    "checked_at": _now()},
@@ -149,6 +156,17 @@ def _check_active_fingerprint(incidents: list[dict], candidate: dict) -> None:
             raise UniqueViolationError(
                 'duplicate key value violates unique constraint "incidents_active_fingerprint_uidx" (23505)'
             )
+
+
+def _check_one_active_action(rows: list[dict], candidate: dict) -> None:
+    """Mirrors service_actions' unique (service_id, kind) and action_requests_one_active."""
+    for other in rows:
+        if other is candidate or other["id"] == candidate["id"] or other["service_id"] != candidate["service_id"]:
+            continue
+        if "enabled" in candidate and other["kind"] == candidate["kind"]:
+            raise UniqueViolationError('duplicate key value violates unique constraint "service_actions" (23505)')
+        if "status" in candidate and {other["status"], candidate["status"]} <= {"pending", "running"}:
+            raise UniqueViolationError('duplicate key value violates "action_requests_one_active" (23505)')
 
 
 # One row per value (primary keys and unique columns the code relies on).
@@ -198,6 +216,8 @@ _IMMUTABLE = {"audit_events"}
 
 # Columns typed uuid in the migration; filtering them with a non-uuid fails.
 _UUID_COLUMNS = {
+    "service_actions": ("id",),
+    "action_requests": ("id", "incident_id"),
     "incidents": ("id",),
     "incident_analyses": ("id", "incident_id"),
     "audit_events": ("incident_id",),
@@ -335,6 +355,8 @@ class _Query:
                     row.setdefault("occurred_at", _now())
                 row.update(copy.deepcopy(item))
                 _check_timestamps(self._table, row)
+                if self._table in ("service_actions", "action_requests"):
+                    _check_one_active_action(rows, row)
                 if self._table == "runbooks":
                     row.setdefault("number", max((r["number"] for r in rows), default=0) + 1)
                 if self._table == "incidents":
@@ -364,6 +386,9 @@ class _Query:
                 for r in matched:
                     _check_question_sets(rows, {**r, **self._payload})
             _check_timestamps(self._table, self._payload)
+            if self._table == "action_requests":
+                for r in matched:
+                    _check_one_active_action(rows, {**r, **self._payload})
             for r in matched:
                 r.update(copy.deepcopy(self._payload))
                 if self._table == "incidents":

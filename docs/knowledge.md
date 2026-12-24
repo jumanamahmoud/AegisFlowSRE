@@ -18,6 +18,7 @@ Everyone can read them; only administrators archive and restore them.
 | Prerequisites | access and tools needed first, and where to get them | no |
 | Checks | up to 5 questions AegisFlow answers itself | no |
 | Steps | what to do, with the result to expect; or a link | yes |
+| Recommended actions | roll back or restart, for a responder to ask for ([actions.md](actions.md)) | no |
 | Rollback plan | how to undo the steps, or "Nothing to undo" | yes, unless it is only a link |
 | Escalation path | who else to call | no |
 

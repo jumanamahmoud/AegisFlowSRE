@@ -40,14 +40,17 @@ export function ConfirmDialog({
   const cancelRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
+    if (open) (initialFocus ?? cancelRef).current?.focus();
+  }, [open, initialFocus]); // only when it opens, so typing in a field keeps the cursor there
+
+  useEffect(() => {
     if (!open) return;
-    (initialFocus ?? cancelRef).current?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onCancel();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [open, onCancel, initialFocus]);
+  }, [open, onCancel]);
 
   if (!open || typeof document === "undefined") return null;
 

@@ -21,6 +21,7 @@ const AREAS: { value: HistoryArea; label: string }[] = [
   { value: "services", label: "Services" },
   { value: "triage", label: "Triage setup" },
   { value: "runbooks", label: "Runbooks" },
+  { value: "actions", label: "Actions" },
 ];
 const AREA_LABEL = Object.fromEntries(AREAS.map((a) => [a.value, a.label])) as Record<HistoryArea, string>;
 
@@ -45,7 +46,7 @@ function History() {
       <div>
         <h2 className="text-lg font-semibold tracking-tight">History</h2>
         <p className="text-sm text-muted-foreground">
-          Who changed what in the setup: people and roles, API keys, on-call, maintenance, services, triage and runbooks. Changes
+          Who changed what in the setup: people and roles, API keys, on-call, maintenance, services, triage, runbooks and allowed actions. Changes
           to incidents are on each incident&apos;s timeline.
         </p>
       </div>

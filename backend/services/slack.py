@@ -4,7 +4,8 @@ backend/services/slack.py
 Slack (FR-22, FR-23): pages go to the paged person as a direct message and to
 one shared incidents channel, with buttons to pick the incident up, move it to
 Review, or open it in AegisFlow. Every message is updated when the incident
-changes, from Slack or from the dashboard.
+changes, from Slack or from the dashboard. Requests to roll back or restart a service (FR-19) come
+the same way, with buttons to approve or reject them.
 
 Slack reaches AegisFlow through **Socket Mode**: the backend opens a
 connection out to Slack, so it works on a PC with no public address. Configure
@@ -45,6 +46,7 @@ logger = logging.getLogger("aegisflow")
 
 SLACK_API = "https://slack.com/api"
 PICK_UP, REVIEW, OPEN = "aegis_pick_up", "aegis_review", "aegis_open"
+APPROVE, REJECT = "aegis_approve", "aegis_reject"
 
 
 class SlackError(RuntimeError):
@@ -163,6 +165,56 @@ def incident_message(incident: dict, note: str | None = None) -> tuple[str, list
     return text, blocks
 
 
+def approval_message(request: dict, incident: dict) -> tuple[str, list[dict]]:
+    """(fallback text, blocks) for a request to roll back or restart a service.
+    The buttons are there only while it waits for an answer."""
+    from services.actions import headline
+
+    what, ref = headline(request), incident_ref(incident) or "an incident"
+    pending = request["status"] == "pending"
+    who = _escape(request.get("decided_by_email") or "another responder")
+    result = _escape(" ".join(str(request.get("result") or "").split())[:300])
+    checked = {"cleared": "The runbook's checks no longer find the problem.",
+               "still_there": "The runbook's checks still find the problem."}.get(
+        (request.get("follow_up") or {}).get("outcome"), "")
+    line = {
+        "pending": f"*Waiting for approval*, until {_when(request.get('expires_at'))}",
+        "running": f"*Running*: approved by {who}",
+        "succeeded": f"*Done*: approved by {who}. {result} {checked}".rstrip(),
+        "failed": f"*Failed*: approved by {who}. {result}",
+        "unknown": f"*Check the service*: approved by {who}. {result}",
+        "rejected": f"*Rejected* by {who}. {_escape(request.get('decision_note') or '')}".rstrip(),
+        "cancelled": f"*Cancelled*. {_escape(request.get('decision_note') or '')}".rstrip(),
+        "expired": "*Ran out of time*: nobody approved it",
+    }[request["status"]]
+    test = " ".join(str((request.get("test_run") or {}).get("message") or "").split())[:300]
+    blocks: list[dict] = [
+        {"type": "section", "text": {"type": "mrkdwn", "text": (
+            f"*{_escape(what)}?*\n{ref} · asked by {_escape(request.get('requested_by_email') or 'a responder')}\n"
+            f"Reason: {_escape(' '.join(request['reason'].split()))}")}},
+        {"type": "context", "elements": [{"type": "mrkdwn", "text": line}]},
+    ]
+    buttons: list[dict] = []
+    if pending:
+        if test:
+            blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": f"Test run: {_escape(test)}"}]})
+        buttons = [
+            {"type": "button", "action_id": APPROVE, "value": request["id"], "style": "primary",
+             "text": {"type": "plain_text", "text": "Approve"},
+             "confirm": {"title": {"type": "plain_text", "text": "Approve and run it?"},
+                         "text": {"type": "plain_text", "text": f"{what}. It starts straight away."[:300]},
+                         "confirm": {"type": "plain_text", "text": "Approve"},
+                         "deny": {"type": "plain_text", "text": "Not yet"}}},
+            {"type": "button", "action_id": REJECT, "value": request["id"], "style": "danger",
+             "text": {"type": "plain_text", "text": "Reject"}},
+        ]
+    buttons.append({"type": "button", "action_id": OPEN, "value": incident["id"],
+                    "url": f"{dashboard_url()}/incidents/{incident['id']}",
+                    "text": {"type": "plain_text", "text": "Open in AegisFlow"}})
+    blocks.append({"type": "actions", "elements": buttons})
+    return f"{ref}: {'approval needed: ' if pending else ''}{what}", blocks
+
+
 # --- sending pages and keeping messages current ---------------------------------
 
 class SlackNotifier:
@@ -237,6 +289,34 @@ class SlackNotifier:
                 logger.warning("slack: message not updated", extra={"reason": exc.code})
         return updated
 
+    def ask_approval(self, request: dict, incident: dict, people: list[dict]) -> list[dict]:
+        """Ask in the incidents channel, and each of ``people`` directly.
+        Returns the messages (``channel``, ``ts``, and ``user_id`` for a direct one)."""
+        text, blocks = approval_message(request, incident)
+        sent = []
+        for person in [None, *people]:
+            try:
+                if person is None:
+                    channel = self.channel
+                else:
+                    slack_id = self.slack_id(person)
+                    channel = self.api.call("conversations.open", users=slack_id)["channel"]["id"] if slack_id else None
+                if channel:
+                    posted = self.api.call("chat.postMessage", channel=channel, text=text, blocks=blocks)
+                    sent.append({"channel": posted["channel"], "ts": posted["ts"],
+                                 "user_id": person["user_id"] if person else None})
+            except (SlackError, httpx.HTTPError) as exc:
+                logger.warning("slack: approval not asked for", extra={"reason": getattr(exc, "code", type(exc).__name__)})
+        return sent
+
+    def update_approval(self, request: dict, incident: dict) -> None:
+        text, blocks = approval_message(request, incident)
+        for m in request.get("slack_messages") or []:
+            try:
+                self.api.call("chat.update", channel=m["channel"], ts=m["ts"], text=text, blocks=blocks)
+            except (SlackError, httpx.HTTPError) as exc:
+                logger.warning("slack: message not updated", extra={"reason": getattr(exc, "code", type(exc).__name__)})
+
     def confirm_link(self, slack_id: str) -> bool:
         """A direct message saying the link worked (and proving DMs reach them)."""
         try:
@@ -308,9 +388,10 @@ class SlackActions:
     """What Slack's buttons do. ``handle`` returns the reply only the clicker sees."""
 
     def __init__(self, sb: Client, notifier: SlackNotifier, wake: Callable[[], None] = lambda: None,
-                 emails: Callable[[Client], dict[str, str | None]] | None = None) -> None:
+                 emails: Callable[[Client], dict[str, str | None]] | None = None, approvals=None) -> None:
         self._sb = sb
         self.notifier = notifier
+        self._approvals = approvals  # an ActionService, made when first needed
         self.store = IncidentStore(sb)
         self._wake = wake
         if emails is None:
@@ -347,8 +428,9 @@ class SlackActions:
         if payload.get("type") != "block_actions" or not payload.get("actions"):
             return None
         action = payload["actions"][0]
-        target = _TARGETS.get(action.get("action_id"))
-        if target is None:  # "Open in AegisFlow" is a link; nothing to do here
+        button = action.get("action_id")
+        target = _TARGETS.get(button)
+        if target is None and button not in (APPROVE, REJECT):  # "Open in AegisFlow" is a link; nothing to do here
             return None
         incident_id = str(action.get("value") or "")
         person = self.person_for(str((payload.get("user") or {}).get("id") or ""))
@@ -358,6 +440,8 @@ class SlackActions:
             return "Your AegisFlow account is switched off."
         if person["role"] != "responder":
             return "Only responders work on incidents. You can still open it in AegisFlow."
+        if button in (APPROVE, REJECT):
+            return self._decide(button == APPROVE, incident_id, person)
         from services.incident_actions import NotOwnerError, change_status
 
         actor = person["email"] or f"user:{person['user_id']}"
@@ -383,6 +467,22 @@ class SlackActions:
         if target == IncidentStatus.MITIGATING:
             return "You picked it up: it's assigned to you and nobody else will be paged."
         return "Moved to Review. Close it on the dashboard once the fix is checked."
+
+    def _decide(self, approve: bool, request_id: str, person: dict) -> str:
+        """Approve or reject a request, under the same rules as on the dashboard."""
+        from database.action_store import RequestNotFoundError
+        from services.actions import ActionRefused, ActionService, headline
+
+        service = self._approvals or ActionService(self._sb)
+        decide = service.approve if approve else service.reject
+        try:
+            request = decide(request_id, user_id=person["user_id"], email=person["email"],
+                             actor=person["email"] or f"user:{person['user_id']}", via="Slack")
+        except ActionRefused as exc:
+            return str(exc)
+        except RequestNotFoundError:
+            return "That request no longer exists."
+        return f"Approved: {headline(request)}. It has started." if approve else f"Rejected: {headline(request)}."
 
 
 # --- Socket Mode ---------------------------------------------------------------------

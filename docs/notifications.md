@@ -25,6 +25,8 @@ Only active **responders** can use Pick up and Move to Review. Slack works out w
 
 All the messages about an incident (the direct messages and the channel message) are updated whenever the incident changes, whether the change came from Slack or the dashboard. When paging stops, the messages say why.
 
+A request to roll back or restart a service ([actions.md](actions.md)) also comes to the channel and to the other active responders, with **Approve** and **Reject**. Whoever asked can't approve it. The message is updated with the decision and the result.
+
 ## Setting up Slack
 
 AegisFlow uses **Socket Mode**: the backend connects out to Slack, so this works on a PC without a public address.

@@ -142,6 +142,8 @@ class RunbookIn(BaseModel):
     failures: list[CoveredFailure] = Field(default_factory=list, max_length=20,
                                            description="Known failures of its services that it covers")
     checks: list[RunbookCheck] = Field(default_factory=list, max_length=runbook_checks.MAX_CHECKS)
+    actions: list[Literal["rollback", "restart"]] = Field(default_factory=list, max_length=2, description=(
+        "What it recommends doing to the service, for a person to ask for on the incident"))
     body: Annotated[str, StringConstraints(strip_whitespace=True, max_length=20000)] = Field(
         default="", description="The steps, in Markdown")
     triggers: list[AlertName] = Field(default_factory=list, max_length=20, description="Exact alert names it is for")
@@ -156,6 +158,7 @@ class RunbookIn(BaseModel):
         self.service_ids = list(dict.fromkeys(self.service_ids))
         self.categories = list(dict.fromkeys(self.categories))
         self.triggers = list(dict.fromkeys(self.triggers))
+        self.actions = sorted(set(self.actions))
         self.url = self.url or None
         if any(f.service_id not in self.service_ids for f in self.failures):
             raise ValueError("A known failure must belong to one of the runbook's services")
@@ -192,6 +195,7 @@ class RunbookResponse(BaseModel):
     escalation: str = ""
     failures: list[CoveredFailure] = []
     checks: list[RunbookCheck] = []
+    actions: list[str] = []
     #: Goes up by one with every edit.
     version: int = 1
     last_tested_at: Optional[str] = None

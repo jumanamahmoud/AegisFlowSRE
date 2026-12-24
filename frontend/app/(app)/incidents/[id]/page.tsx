@@ -24,6 +24,7 @@ import {
   SeverityBadge,
   StatusBadge,
 } from "@/components/incident-badges";
+import { ActionsCard } from "@/components/incident-actions";
 import { IncidentAlertsCard } from "@/components/incident-alerts";
 import { citationIds, EvidenceCard, evidenceForAnalysis } from "@/components/evidence";
 import { AnalysisFeedbackControl } from "@/components/ai-feedback";
@@ -111,6 +112,12 @@ function IncidentDetail() {
     () => api.incidentKnowledge(id),
     { enabled: !!incident },
   );
+  const actions = useQuery(`actions:${id}`, () => api.incidentActions(id), {
+    enabled: !!incident,
+    // Quicker while someone waits for an approval or a result.
+    intervalMs: (now) =>
+      now?.requests.some((r) => r.status === "pending" || r.status === "running") ? 4_000 : 15_000,
+  });
   const timeline = useQuery(`timeline:${id}`, () => api.getTimeline(id), {
     enabled: !!incident,
     intervalMs: busy ? 3_000 : 15_000,
@@ -280,6 +287,16 @@ function IncidentDetail() {
                 ...knowledgeTags(knowledge.data),
               ])
             }
+          />
+          <ActionsCard
+            incident={incident}
+            data={actions.data}
+            error={actions.error}
+            people={people.data}
+            onChanged={() => {
+              void actions.refresh();
+              void timeline.refresh();
+            }}
           />
           <EvidenceCard
             rows={evidence.data}

@@ -20,6 +20,7 @@ SECTIONS_MIGRATION = "20261223100000_runbook_sections.sql"
 CHECKS_MIGRATION = "20261223200000_runbook_checks.sql"
 SECTION_COLUMNS = ("triggers", "trigger_note", "prerequisites", "rollback", "escalation", "last_tested_at",
                    "last_tested_by")
+ACTIONS_MIGRATION = "20261224100000_phase11_actions.sql"
 CHECKS_NAMES = ("runbook_versions", "runbook_check_runs", "'checks'", "'failures'", "'version'", "runbooks.checks",
                 "runbooks.failures", "runbooks.version")
 RUNBOOKS = "runbooks"
@@ -27,7 +28,7 @@ RUNBOOK_VERSIONS = "runbook_versions"
 CHECK_RUNS = "runbook_check_runs"
 #: What a person writes in a runbook: what an old version keeps.
 RUNBOOK_CONTENT = ("title", "service_ids", "categories", "failures", "triggers", "trigger_note", "prerequisites",
-                   "checks", "body", "rollback", "escalation", "url")
+                   "checks", "actions", "body", "rollback", "escalation", "url")
 ANALYSIS_KNOWLEDGE = "analysis_knowledge"
 ANALYSIS_FEEDBACK = "analysis_feedback"
 
@@ -45,6 +46,8 @@ def not_migrated(exc: Exception) -> bool:
 def missing_migration(exc: Exception) -> str:
     """Which file to apply, for an error that ``not_migrated`` recognised."""
     text = str(exc)
+    if "'actions'" in text or "runbooks.actions" in text:
+        return ACTIONS_MIGRATION
     if any(n in text for n in CHECKS_NAMES):
         return CHECKS_MIGRATION
     return SECTIONS_MIGRATION if any(c in text for c in SECTION_COLUMNS) else MIGRATION

@@ -50,6 +50,8 @@ from routers.topology import router as topology_router
 from routers.incidents import router as incidents_router
 from routers.evidence import router as evidence_router
 from routers.knowledge import router as knowledge_router
+from routers.actions import router as actions_router
+from services.actions import ActionService, run_forever as run_actions, wake as wake_actions
 from services.analysis_queue import get_analysis_queue
 from services.escalation import Escalator, run_forever as run_escalation, wake as wake_escalation
 from services.slack import (
@@ -175,10 +177,17 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                          name="escalation", daemon=True).start()
         logger.info("Escalation loop started.")
 
+    # 10. Actions with approval (FR-19, FR-24): approvals that ran out, results,
+    #     and the checks afterwards. ACTION_LOOP=off turns it off (a second backend).
+    if os.environ.get("ACTION_LOOP", "on").lower() != "off":
+        threading.Thread(target=run_actions, args=(lambda: ActionService(get_supabase()), stop_escalation),
+                         name="actions", daemon=True).start()
+
     # --- yield: application serves traffic ---
     yield
     stop_escalation.set()
     wake_escalation()
+    wake_actions()
     activate_slack(None)
 
     # 7. Shutdown: stop the queue (unstarted jobs stay 'queued' in the DB),
@@ -283,6 +292,7 @@ app.include_router(triage_setup_router, prefix="/triage")
 app.include_router(oncall_router)
 app.include_router(evidence_router)
 app.include_router(knowledge_router)
+app.include_router(actions_router)
 app.include_router(notifications_router, prefix="/notifications")
 
 # ---------------------------------------------------------------------------
