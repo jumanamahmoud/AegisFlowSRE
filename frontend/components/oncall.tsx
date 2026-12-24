@@ -51,7 +51,7 @@ export function channelsText(p: { emailed?: number; slacked?: number }): string 
   return [p.slacked ? "Slack DM" : null, p.emailed ? "Email" : null].filter(Boolean).join(" and ");
 }
 
-function useNow(enabled: boolean, everyMs = 1000): Date {
+export function useNow(enabled: boolean, everyMs = 1000): Date {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
     if (!enabled) return;

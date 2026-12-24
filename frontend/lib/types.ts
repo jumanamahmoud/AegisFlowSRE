@@ -948,6 +948,10 @@ export interface AppNotification {
   body: string | null;
   created_at: string;
   read_at: string | null;
+  /** The incident as it is now. */
+  incident?: Pick<Incident, "number" | "service_id" | "alert" | "severity" | "status" | "assigned_to" | "assigned_to_email"> | null;
+  /** On the newest page of an incident that is still paging you. */
+  paging?: { target: string | null; next_at: string | null; next_target: string | null } | null;
 }
 
 export interface NotificationList {

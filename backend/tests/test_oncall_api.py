@@ -180,7 +180,27 @@ def test_an_incident_shows_its_paging_and_the_paged_person_is_notified(env):
     mine = env.client.get("/oncall/me").json()
     assert mine["on_call_now"] == ["Primary"] and mine["paged"][0]["incident_id"] == iid
     notes = env.client.get("/notifications").json()
-    assert notes["unread"] == 1 and notes["items"][0]["incident_id"] == iid
+    [note] = notes["items"]
+    assert notes["unread"] == 1 and note["incident_id"] == iid
+    assert (note["incident"]["alert"], note["incident"]["severity"], note["incident"]["status"]) == (
+        "Payments failing", "Critical", "open")
+    assert note["paging"]["target"] == "Primary on-call" and note["paging"]["next_target"] == "all responders"
+    assert note["paging"]["next_at"] == p["next_at"]
+
+    # An older page of the same incident, and an approval, have no countdown of their own.
+    env.sb.table("notifications").insert([
+        {"user_id": ANA, "incident_id": iid, "kind": kind, "title": kind, "created_at": "2026-01-01T00:00:00+00:00",
+         "read_at": "2026-01-01T00:00:00+00:00"} for kind in ("page", "action")]).execute()
+    assert [bool(n["paging"]) for n in env.client.get("/notifications").json()["items"]] == [True, False, False]
+    # Once it's picked up nobody is being paged, and the notification says so.
+    env.sb.table("incident_pages").update({"status": "acknowledged"}).eq("incident_id", iid).execute()
+    env.sb.table("incidents").update({"status": "mitigating"}).eq("id", iid).execute()
+    after = env.client.get("/notifications").json()["items"][0]
+    assert after["paging"] is None and after["incident"]["status"] == "mitigating"
+    # The notifications still come when the incidents can't be read.
+    env.sb.fail_tables["incidents"] = RuntimeError("down")
+    assert [n["title"] for n in env.client.get("/notifications").json()["items"]] == [note["title"], "page", "action"]
+    del env.sb.fail_tables["incidents"]
     assert env.client.post("/notifications/read", json={}).json() == {"marked": 1}
     assert env.client.get("/notifications").json()["unread"] == 0
     env.as_(BEN)

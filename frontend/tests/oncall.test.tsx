@@ -376,9 +376,75 @@ describe("Notifications", () => {
     render(<NotificationBell />);
     await userEvent.click(await screen.findByRole("button", { name: "Notifications: 1 unread" }));
     const panel = within(screen.getByRole("dialog", { name: "Notifications" }));
-    expect(panel.getByRole("link", { name: /payment-service n1/ })).toHaveAttribute("href", "/incidents/i1");
+    expect(panel.getByRole("link", { name: /Open incident .*payment-service n1/ })).toHaveAttribute("href", "/incidents/i1");
+    expect(panel.getByRole("link", { name: "Settings" })).toHaveAttribute("href", "/settings/notifications");
     await userEvent.click(panel.getByRole("button", { name: "Mark all read" }));
     expect(auth.api.markNotificationsRead).toHaveBeenCalledWith();
+  });
+
+  const incident = (overrides = {}) => ({
+    number: 418, service_id: "payment-service", alert: "Connection pool exhausted", severity: "Critical", status: "open",
+    assigned_to: null, assigned_to_email: null, ...overrides,
+  });
+  const open = async () => {
+    render(<NotificationBell />);
+    await userEvent.click(await screen.findByRole("button", { name: /^Notifications/ }));
+    return within(screen.getByRole("dialog", { name: "Notifications" }));
+  };
+
+  it("shows who is being paged with a countdown, and picks the incident up", async () => {
+    auth.state.me = RESPONDER;
+    const paging = { target: "Primary on-call", next_target: "Secondary on-call", next_at: new Date(Date.now() + 179_500).toISOString() };
+    let items: object[] = [{ ...page("n1"), incident: incident(), paging }, { ...page("n0", true), incident: incident(), paging: null }];
+    auth.api.notifications = vi.fn(async () => ({ unread: 1, items }));
+    auth.api.listPeople = vi.fn(async () => [{ user_id: "u9", email: "xiao.x@example.com", display_name: "Xiao", role: "responder" }]);
+    auth.api.markNotificationsRead = vi.fn(async () => ({ marked: 1 }));
+    auth.api.changeStatus = vi.fn(async () => {
+      items = [{ ...page("n1", true), incident: incident({ status: "mitigating", assigned_to: "u9" }), paging: null }];
+      return {};
+    });
+    const panel = await open();
+    const [newest, older] = panel.getAllByRole("listitem");
+    expect(newest).toHaveTextContent("INC-4183Critical");
+    expect(newest).toHaveTextContent("Connection pool exhausted");
+    expect(newest).toHaveTextContent(/Paging you as Primary on-call · Escalates in 02:5\d/);
+    expect(within(older).queryByRole("button", { name: "Pick up" })).toBeNull();
+    await userEvent.click(within(newest).getByRole("button", { name: "Pick up" }));
+    expect(auth.api.changeStatus).toHaveBeenCalledWith("i1", "mitigating");
+    expect(auth.api.markNotificationsRead).toHaveBeenCalledWith(["n1"]);
+    expect(await panel.findByText("Picked up by Xiao")).toBeInTheDocument();
+    expect(panel.queryByRole("button", { name: "Pick up" })).toBeNull();
+  });
+
+  it("says why an incident couldn't be picked up, and keeps it unread", async () => {
+    auth.state.me = RESPONDER;
+    auth.api.notifications = vi.fn(async () => ({ unread: 1, items: [{ ...page("n1"), incident: incident(), paging: null }] }));
+    auth.api.listPeople = vi.fn(async () => []);
+    auth.api.markNotificationsRead = vi.fn();
+    const { ApiError } = await import("@/lib/api");
+    auth.api.changeStatus = vi.fn(async () => {
+      throw new ApiError(409, "Someone else just picked it up");
+    });
+    const panel = await open();
+    await userEvent.click(panel.getByRole("button", { name: "Pick up" }));
+    expect(await panel.findByRole("alert")).toHaveTextContent("Someone else just picked it up");
+    expect(auth.api.markNotificationsRead).not.toHaveBeenCalled();
+  });
+
+  it("sends an approval to the Remediation tab, without a Pick up button", async () => {
+    auth.state.me = RESPONDER;
+    auth.api.notifications = vi.fn(async () => ({ unread: 1, items: [
+      { ...page("n1"), kind: "action", title: "Approval needed: Restart payment-service", body: "ana asks for INC-418: stuck", incident: incident(), paging: null },
+    ] }));
+    auth.api.listPeople = vi.fn(async () => []);
+    const panel = await open();
+    const item = panel.getByRole("listitem");
+    expect(item).toHaveTextContent("Approval needed");
+    expect(item).toHaveTextContent("Restart payment-serviceana asks for INC-418: stuck");
+    expect(within(item).getByRole("link", { name: "Open request INC-418" })).toHaveAttribute("href", "/incidents/i1#remediation");
+    expect(within(item).queryByRole("button", { name: "Pick up" })).toBeNull();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Notifications" })).toBeNull();
   });
 
   it("pops up a desktop notification for new pages only", async () => {

@@ -28,6 +28,7 @@ background: services/escalation.py.
 
 from __future__ import annotations
 
+import logging
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Literal, Optional
 
@@ -48,6 +49,7 @@ from services.slack import SlackError, active as active_slack, socket_configured
 
 router = APIRouter(tags=["on-call"])
 notifications_router = APIRouter(tags=["notifications"])
+logger = logging.getLogger(__name__)
 
 viewer = require_role(Role.VIEWER)
 admin = require_role(Role.ADMIN)
@@ -475,6 +477,18 @@ def my_oncall(days: int = Query(default=28, ge=1, le=90), sb: Client = Depends(g
         raise
 
 
+def _latest_paged(sb: Client, incident_ids: list[str]) -> dict[str, dict]:
+    """The latest "paged" event of each: who it was paged as and how it reached people."""
+    latest: dict[str, dict] = {}
+    if incident_ids:
+        events = (sb.table("audit_events").select("incident_id,payload,occurred_at")
+                  .eq("event_type", AuditEventType.INCIDENT_PAGED.value).in_("incident_id", incident_ids)
+                  .order("occurred_at", desc=True).execute().data or [])
+        for e in events:
+            latest.setdefault(e["incident_id"], e.get("payload") or {})
+    return latest
+
+
 def _my_oncall(sb: Client, user: Principal, days: int) -> dict:
     store, people, now = OncallStore(sb), _people(sb), _now()
     mine = []
@@ -490,15 +504,7 @@ def _my_oncall(sb: Client, user: Principal, days: int) -> dict:
     paging = [p for p in store.active_pages() if user.user_id in (p.get("paged_user_ids") or [])]
     incidents = IncidentStore(sb).get_many([p["incident_id"] for p in paging]) if paging else []
     by_id = {i["id"]: i for i in incidents}
-    # The latest "paged" event of each: who it was paged as and how it reached people.
-    latest: dict[str, dict] = {}
-    if paging:
-        events = (sb.table("audit_events").select("incident_id,payload,occurred_at")
-                  .eq("event_type", AuditEventType.INCIDENT_PAGED.value)
-                  .in_("incident_id", [p["incident_id"] for p in paging])
-                  .order("occurred_at", desc=True).execute().data or [])
-        for e in events:
-            latest.setdefault(e["incident_id"], e.get("payload") or {})
+    latest = _latest_paged(sb, [p["incident_id"] for p in paging])
     paged = []
     for p in paging:
         inc = by_id.get(p["incident_id"])
@@ -561,7 +567,37 @@ def my_notifications(sb: Client = Depends(get_supabase), user: Principal = Depen
         if _missing_tables(exc):  # the Phase 7 migration isn't applied yet
             return {"unread": 0, "items": []}
         raise
+    try:
+        items = _with_incidents(sb, items, user.user_id)
+    except Exception:  # what someone was told matters more than its details
+        logger.exception("notifications: couldn't look up the incidents")
     return {"unread": sum(1 for n in items if not n.get("read_at")), "items": items}
+
+
+def _with_incidents(sb: Client, items: list[dict], user_id: str) -> list[dict]:
+    """Each notification with its incident as it is now, and, on the newest page
+    of an incident that is still paging this person, when it escalates."""
+    ids = list(dict.fromkeys(n["incident_id"] for n in items if n.get("incident_id")))
+    if not ids:
+        return items
+    incidents = {i["id"]: i for i in IncidentStore(sb).get_many(ids)}
+    paging = {i: p for i, p in OncallStore(sb).pages_for(ids).items()
+              if p.get("status") == "active" and user_id in (p.get("paged_user_ids") or [])}
+    latest = _latest_paged(sb, list(paging))
+    out = []
+    for n in items:  # newest first
+        incident = incidents.get(n.get("incident_id"))
+        page = paging.pop(n["incident_id"], None) if incident and n.get("kind") == "page" else None
+        event = latest.get(n.get("incident_id"), {})
+        out.append({
+            **n,
+            "incident": {k: incident.get(k) for k in (
+                "number", "service_id", "alert", "severity", "status", "assigned_to", "assigned_to_email",
+            )} if incident else None,
+            "paging": {"target": event.get("target"), "next_at": page.get("next_due_at"),
+                       "next_target": event.get("next_target")} if page else None,
+        })
+    return out
 
 
 @notifications_router.post("/read")

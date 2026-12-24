@@ -59,7 +59,8 @@ weeks, and the cover. All times are shown in your own time zone.
   and stops paging. Closing it, rating it below High, or turning paging off
   also stops it.
 - **Being paged** means:
-  - a notification in the dashboard: the bell at the top of every page;
+  - a notification in the dashboard: the bell at the top of every page. It shows
+    the incident, how long until it escalates, and a Pick up button;
   - a desktop pop-up, while AegisFlow is open in any browser tab, once
     you've turned desktop notifications on (in the bell, or on My account);
   - an email, with times in your time zone, a link to the incident and what
@@ -117,7 +118,7 @@ tickets:
 | POST / PUT / DELETE | `/oncall/policies[/{id}]` | admin | change policies (the default stays) |
 | GET | `/oncall/incidents/{id}` | viewer | an incident's paging |
 | GET | `/oncall/me` | viewer | your shifts and what's paging you |
-| GET | `/notifications` | viewer | your notifications and unread count |
+| GET | `/notifications` | viewer | your notifications (each with its incident, and when it escalates while it is paging you) and unread count |
 | POST | `/notifications/read` | viewer | mark some (`ids`) or all read |
 
 ## Not built yet

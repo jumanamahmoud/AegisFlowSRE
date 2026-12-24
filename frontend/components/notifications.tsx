@@ -5,16 +5,22 @@
 // open, even in the background. Also keeps your time zone up to date, so
 // on-call emails show times as you see them.
 
+import { cn } from "cn";
 import { Bell, BellRing } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
-import { Button } from "@/components/ui/button";
-import { useAuth, useMe } from "@/lib/auth";
-import { formatDateTime } from "@/lib/format";
+import { ownerName } from "@/components/assignee-control";
+import { SeverityBadge } from "@/components/incident-badges";
+import { countdown, useNow } from "@/components/oncall";
+import { Badge } from "@/components/ui/badge";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { ApiError } from "@/lib/api";
+import { useAuth, useMe, worksIncidents } from "@/lib/auth";
+import { agoText, formatDateTime, incidentRef, incidentTitle, STATUS_LABELS } from "@/lib/format";
 import { usePreferences, viewerTimeZone } from "@/lib/preferences";
-import type { AppNotification } from "@/lib/types";
+import type { AppNotification, Person } from "@/lib/types";
 import { useQuery } from "@/lib/use-query";
 
 /** The viewer's time zone, e.g. "Europe/London": the one chosen in Settings, else the computer's
@@ -77,44 +83,173 @@ function useDesktopAlerts(items: AppNotification[] | undefined) {
   }, [items, router]);
 }
 
+const APPROVAL = "Approval needed: ";
+
+/** One notification: which incident, what about, and what to do next. */
+function NotificationItem({
+  n,
+  latest,
+  now,
+  people,
+  onRead,
+  onClose,
+}: {
+  n: AppNotification;
+  /** The newest one about its incident: older ones don't offer to pick it up again. */
+  latest: boolean;
+  now: Date;
+  people: Person[] | undefined;
+  /** Marks it read and reloads the list. */
+  onRead: () => Promise<void>;
+  onClose: () => void;
+}) {
+  const { api } = useAuth();
+  const me = useMe();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const { incident, paging } = n;
+  const page = n.kind === "page";
+  const ref = incident && n.incident_id ? incidentRef({ id: n.incident_id, number: incident.number }) : null;
+  const canPickUp =
+    page && latest && incident?.status === "open" && worksIncidents(me) && (!incident.assigned_to || incident.assigned_to === me.user_id);
+
+  async function pickUp() {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.changeStatus(n.incident_id!, "mitigating");
+    } catch (e) {
+      setError(e instanceof ApiError ? e.detail : "Couldn't pick it up.");
+      setBusy(false);
+      return;
+    }
+    await onRead();
+    setBusy(false);
+  }
+
+  let line: React.ReactNode = n.body;
+  if (page && incident) {
+    if (paging) {
+      line = (
+        <span className="font-semibold text-red-700 tabular-nums dark:text-red-300">
+          Paging you{paging.target ? ` as ${paging.target}` : ""}
+          {paging.next_at && paging.next_target ? ` · Escalates in ${countdown(paging.next_at, now)}` : ""}
+        </span>
+      );
+    } else if (incident.status !== "open") {
+      const who = ownerName(incident, people);
+      line =
+        incident.status === "mitigating" ? `Picked up${who ? ` by ${who}` : ""}` : `Now ${STATUS_LABELS[incident.status]}`;
+    } else {
+      line = "Not picked up yet";
+    }
+  }
+
+  return (
+    <li
+      aria-label={`${n.read_at ? "" : "Unread: "}${n.title}`}
+      className={cn("space-y-2 px-5 py-4", !n.read_at && "bg-sky-50/70 dark:bg-sky-950/30")}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="flex min-w-0 flex-wrap items-center gap-2">
+          {n.read_at ? null : <span className="size-2 shrink-0 rounded-full bg-destructive" aria-hidden />}
+          {ref ? <span className="font-mono text-xs text-muted-foreground">{ref}</span> : null}
+          {page ? (
+            incident ? <SeverityBadge severity={incident.severity} /> : null
+          ) : (
+            <Badge tone="info">{n.title.startsWith(APPROVAL) ? "Approval needed" : "Action"}</Badge>
+          )}
+        </span>
+        <time dateTime={n.created_at} title={formatDateTime(n.created_at)} className="shrink-0 font-mono text-xs text-muted-foreground">
+          {agoText(n.created_at, now)}
+        </time>
+      </div>
+      <div>
+        <p className={cn("break-words", n.read_at ? "text-muted-foreground" : "font-semibold")}>
+          {page && incident ? incidentTitle(incident) : n.title.replace(APPROVAL, "")}
+        </p>
+        {page && incident ? <p className="font-mono text-xs text-muted-foreground">{incident.service_id}</p> : null}
+        {line ? <p className="mt-0.5 text-sm break-words text-muted-foreground">{line}</p> : null}
+      </div>
+      {n.incident_id ? (
+        <div className="flex flex-wrap items-center gap-2">
+          {canPickUp ? (
+            <Button size="sm" disabled={busy} onClick={() => void pickUp()}>
+              {busy ? "Picking up…" : "Pick up"}
+            </Button>
+          ) : null}
+          <Link
+            href={`/incidents/${n.incident_id}${page ? "" : "#remediation"}`}
+            aria-label={`${page ? "Open incident" : "Open request"} ${ref ?? n.title}`}
+            onClick={() => {
+              onClose();
+              if (!n.read_at) void onRead();
+            }}
+            className={buttonVariants({ size: "sm", variant: "outline" })}
+          >
+            {page ? "Open incident" : "Open request"}
+          </Link>
+        </div>
+      ) : null}
+      {error ? (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      ) : null}
+    </li>
+  );
+}
+
+const POPUP_TEXT: Record<Permission, string> = {
+  granted: "Desktop pop-ups on",
+  default: "Desktop pop-ups off",
+  denied: "Desktop pop-ups blocked by your browser",
+  unsupported: "No desktop pop-ups in this browser",
+};
+
 export function NotificationBell() {
   const { api } = useAuth();
   const [open, setOpen] = useState(false);
   // Only shown once the panel is opened, so reading it on first render is safe.
   const [permission, setPermission] = useState<Permission>(() => desktopPermission());
   const list = useQuery("notifications", () => api.notifications(), { intervalMs: 15_000, background: true });
+  const people = useQuery("people", () => api.listPeople(), { enabled: open });
   const box = useRef<HTMLDivElement>(null);
+  const bell = useRef<HTMLButtonElement>(null);
   useDesktopAlerts(list.data?.items);
 
-  // Close when clicking elsewhere.
+  const unread = list.data?.unread ?? 0;
+  const items = list.data?.items ?? [];
+  const now = useNow(open);
+
+  // Close when clicking elsewhere, or with Escape.
   useEffect(() => {
     if (!open) return;
     const onClick = (e: MouseEvent) => {
       if (box.current && !box.current.contains(e.target as Node)) setOpen(false);
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      setOpen(false);
+      bell.current?.focus();
+    };
     document.addEventListener("mousedown", onClick);
-    return () => document.removeEventListener("mousedown", onClick);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onClick);
+      document.removeEventListener("keydown", onKey);
+    };
   }, [open]);
 
-  const unread = list.data?.unread ?? 0;
-  const items = list.data?.items ?? [];
-
-  async function markAll() {
-    await api.markNotificationsRead();
+  async function read(ids?: string[]) {
+    await (ids ? api.markNotificationsRead(ids) : api.markNotificationsRead()).catch(() => undefined);
     await list.refresh();
-  }
-
-  async function openOne(n: AppNotification) {
-    setOpen(false);
-    if (!n.read_at) {
-      await api.markNotificationsRead([n.id]).catch(() => undefined);
-      void list.refresh();
-    }
   }
 
   return (
     <div className="relative" ref={box}>
       <Button
+        ref={bell}
         variant="outline"
         size="icon"
         className="relative rounded-lg"
@@ -133,52 +268,51 @@ export function NotificationBell() {
         <div
           role="dialog"
           aria-label="Notifications"
-          className="absolute right-0 z-20 mt-1 w-80 max-w-[90vw] rounded-md border bg-background p-2 shadow-lg"
+          className="fixed inset-x-3 top-14 z-20 flex max-h-[80vh] flex-col overflow-hidden rounded-xl border bg-card shadow-lg sm:absolute sm:inset-x-auto sm:top-full sm:right-0 sm:mt-2 sm:w-[400px]"
         >
-          <div className="flex items-center justify-between px-1 pb-1.5">
-            <span className="text-sm font-medium">Paged to you</span>
+          <header className="flex items-center justify-between gap-2 border-b px-5 py-3">
+            <div className="flex items-center gap-2">
+              <h2 className="text-lg font-semibold tracking-tight">Notifications</h2>
+              <Badge tone={unread ? "danger" : "neutral"}>{unread} unread</Badge>
+            </div>
             {unread ? (
-              <Button size="sm" variant="ghost" onClick={() => void markAll()}>
+              <Button size="sm" variant="ghost" onClick={() => void read()}>
                 Mark all read
               </Button>
             ) : null}
-          </div>
-          {permission === "default" ? (
-            <div className="mb-2 rounded-md bg-muted p-2 text-xs">
-              Get a pop-up when you&apos;re paged, while AegisFlow is open in any tab.{" "}
-              <Button
-                size="sm"
-                variant="outline"
-                className="mt-1"
-                onClick={() => void askDesktopPermission().then(setPermission)}
-              >
-                Turn on desktop notifications
-              </Button>
-            </div>
-          ) : permission === "denied" ? (
-            <p className="mb-2 px-1 text-xs text-muted-foreground">
-              Desktop notifications are blocked for this site in your browser&apos;s settings.
-            </p>
-          ) : null}
+          </header>
           {items.length ? (
-            <ul className="max-h-80 divide-y overflow-y-auto text-sm">
-              {items.map((n) => (
-                <li key={n.id} className="py-1.5">
-                  <Link
-                    href={n.incident_id ? `/incidents/${n.incident_id}` : "/oncall"}
-                    onClick={() => void openOne(n)}
-                    className="block rounded px-1 hover:bg-muted"
-                  >
-                    <span className={n.read_at ? "text-muted-foreground" : "font-medium"}>{n.title}</span>
-                    {n.body ? <span className="block text-xs text-muted-foreground">{n.body}</span> : null}
-                    <span className="block text-xs text-muted-foreground">{formatDateTime(n.created_at)}</span>
-                  </Link>
-                </li>
+            <ul className="min-h-0 flex-1 divide-y overflow-y-auto">
+              {items.map((n, i) => (
+                <NotificationItem
+                  key={n.id}
+                  n={n}
+                  latest={items.findIndex((o) => o.kind === n.kind && o.incident_id === n.incident_id) === i}
+                  now={now}
+                  people={people.data}
+                  onRead={() => read([n.id])}
+                  onClose={() => setOpen(false)}
+                />
               ))}
             </ul>
           ) : (
-            <p className="px-1 py-3 text-sm text-muted-foreground">Nothing yet. Pages for you show up here.</p>
+            <p className="px-5 py-8 text-center text-sm text-muted-foreground">
+              {list.error ? `Couldn't load them: ${list.error}` : !list.data ? "Loading…" : "Nothing yet. Pages and approvals for you show up here."}
+            </p>
           )}
+          <footer className="flex flex-wrap items-center justify-between gap-2 border-t bg-muted/50 px-5 py-3 text-sm">
+            <span className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              {POPUP_TEXT[permission]}
+              {permission === "default" ? (
+                <Button size="sm" variant="outline" onClick={() => void askDesktopPermission().then(setPermission)}>
+                  Turn on
+                </Button>
+              ) : null}
+            </span>
+            <Link href="/settings/notifications" onClick={() => setOpen(false)} className="font-semibold hover:underline">
+              Settings
+            </Link>
+          </footer>
         </div>
       ) : null}
     </div>
