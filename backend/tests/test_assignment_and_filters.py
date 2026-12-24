@@ -115,7 +115,7 @@ class TestOwnership:
         resp = env.client.patch(f"/incidents/{inc['id']}/status", json={"status": "resolved"})
         assert resp.json()["assigned_to"] == ALICE_ID
         other = env.incident(alert="Other", status="resolved")
-        resp = env.client.patch(f"/incidents/{other['id']}/status", json={"status": "closed"})
+        resp = env.client.patch(f"/incidents/{other['id']}/status", json={"status": "closed", "root_cause": "Pool too small", "fix": "Raised the pool size"})
         assert resp.status_code == 200 and resp.json()["assigned_to"] is None
 
     def test_only_the_owner_changes_it(self, env):

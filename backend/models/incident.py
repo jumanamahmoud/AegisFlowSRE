@@ -89,6 +89,17 @@ class AuditEventType(str, Enum):
     # Phase 9: evidence for the AI analysis (FR-10)
     EVIDENCE_GATHERED = "evidence.gathered"
     EVIDENCE_FAILED = "evidence.failed"
+    # Phase 10: runbooks, past incidents and feedback (FR-11, FR-12, FR-28)
+    KNOWLEDGE_FOUND = "knowledge.found"
+    KNOWLEDGE_FAILED = "knowledge.failed"
+    RESOLUTION_RECORDED = "incident.resolution_recorded"  # what caused it and what fixed it
+    FEEDBACK_GIVEN = "analysis.feedback_given"
+    RUNBOOK_CREATED = "runbook.created"
+    RUNBOOK_UPDATED = "runbook.updated"
+    RUNBOOK_TESTED = "runbook.tested"
+    RUNBOOK_CHECKED = "runbook.checked"  # a person ran the checks on an incident
+    RUNBOOK_ARCHIVED = "runbook.archived"
+    RUNBOOK_RESTORED = "runbook.restored"
     ANALYSIS_SAVED = "analysis.saved"
     ANALYSIS_FAILED = "analysis.failed"
     USER_ROLE_CHANGED = "user.role_changed"

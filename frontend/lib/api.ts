@@ -2,6 +2,14 @@
 // person's access token; the backend checks it and the person's role.
 
 import type {
+  AnalysisFeedback,
+  FeedbackSummary,
+  CheckOptions,
+  IncidentKnowledge,
+  Runbook,
+  RunbookInput,
+  RunbookVersion,
+  Verdict,
   Deployment,
   EvidenceSourcesSetup,
   IncidentEvidence,
@@ -191,13 +199,99 @@ export class ApiClient {
     return this.request<Incident>(`/incidents/${encodeURIComponent(id)}`);
   }
 
-  changeStatus(id: string, status: IncidentStatus, note?: string) {
-    const body: Record<string, unknown> = { status };
+  /** Closing needs `resolution`, unless the cause and fix are already recorded (FR-12). */
+  changeStatus(
+    id: string,
+    status: IncidentStatus,
+    note?: string,
+    resolution?: { root_cause: string; fix: string },
+  ) {
+    const body: Record<string, unknown> = { status, ...resolution };
     if (note?.trim()) body.note = note.trim();
     return this.request<Incident>(`/incidents/${encodeURIComponent(id)}/status`, {
       method: "PATCH",
       body: JSON.stringify(body),
     });
+  }
+
+  /** Write or correct what caused the incident and what fixed it, without changing its status. */
+  recordResolution(id: string, resolution: { root_cause: string; fix: string }) {
+    return this.request<Incident>(`/incidents/${encodeURIComponent(id)}/resolution`, {
+      method: "PUT",
+      body: JSON.stringify(resolution),
+    });
+  }
+
+  // --- knowledge (FR-11, FR-12, FR-28) ---
+
+  /** Runbooks that fit the incident and past incidents like it, best first. */
+  incidentKnowledge(id: string) {
+    return this.request<IncidentKnowledge>(`/incidents/${encodeURIComponent(id)}/knowledge`);
+  }
+
+  listRunbooks(archived = false) {
+    return this.request<Runbook[]>(`/runbooks${archived ? "?archived=true" : ""}`);
+  }
+
+  getRunbook(id: string) {
+    return this.request<Runbook>(`/runbooks/${encodeURIComponent(id)}`);
+  }
+
+  /** Write a runbook, or change one when `id` is given. `version` is the one that was
+   * edited: the save is refused if someone else has changed it since. */
+  saveRunbook(input: RunbookInput, id?: string, version?: number) {
+    return this.request<Runbook>(id ? `/runbooks/${encodeURIComponent(id)}` : "/runbooks", {
+      method: id ? "PUT" : "POST",
+      body: JSON.stringify(id ? { ...input, version } : input),
+    });
+  }
+
+  runbookCheckOptions() {
+    return this.request<CheckOptions>("/runbooks/check-options");
+  }
+
+  /** What it said before each edit, newest first. */
+  runbookVersions(id: string) {
+    return this.request<RunbookVersion[]>(`/runbooks/${encodeURIComponent(id)}/versions`);
+  }
+
+  /** The exact text the AI is given of it. */
+  runbookAiView(id: string) {
+    return this.request<{ text: string }>(`/runbooks/${encodeURIComponent(id)}/ai-view`);
+  }
+
+  /** Answer the checks of the runbooks that fit the incident, from live data now. */
+  checkRunbooks(incidentId: string) {
+    return this.request<Record<"yes" | "no" | "unknown", number>>(
+      `/incidents/${encodeURIComponent(incidentId)}/runbook-checks`,
+      { method: "POST" },
+    );
+  }
+
+  /** Someone followed the steps and they worked. */
+  markRunbookTested(id: string) {
+    return this.request<Runbook>(`/runbooks/${encodeURIComponent(id)}/tested`, { method: "POST" });
+  }
+
+  archiveRunbook(id: string, archive: boolean) {
+    return this.request<Runbook>(`/runbooks/${encodeURIComponent(id)}/${archive ? "archive" : "restore"}`, {
+      method: "POST",
+    });
+  }
+
+  incidentFeedback(id: string) {
+    return this.request<AnalysisFeedback[]>(`/incidents/${encodeURIComponent(id)}/feedback`);
+  }
+
+  giveFeedback(incidentId: string, analysisId: string, verdict: Verdict, comment?: string) {
+    return this.request<AnalysisFeedback>(
+      `/incidents/${encodeURIComponent(incidentId)}/analyses/${encodeURIComponent(analysisId)}/feedback`,
+      { method: "PUT", body: JSON.stringify({ verdict, comment: comment?.trim() || null }) },
+    );
+  }
+
+  feedbackSummary(days = 90) {
+    return this.request<FeedbackSummary>(`/admin/ai-feedback?days=${days}`);
   }
 
   /** Mark an unsure triage as checked, without changing it (FR-14). */

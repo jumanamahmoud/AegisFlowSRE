@@ -7,8 +7,9 @@
 import { Menu } from "@base-ui/react/menu";
 import { cn } from "cn";
 import { ChevronDown } from "lucide-react";
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 
+import { ResolutionFields, resolutionOf, resolutionReady } from "@/components/resolution";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ApiError } from "@/lib/api";
@@ -35,14 +36,14 @@ const OTHER_LABELS: Partial<Record<IncidentStatus, string>> = {
 /**
  * The incident page's status control (FR-15): one button for the usual next
  * step (Pick up → Move to Review → Close), plus a menu for the rarer moves,
- * such as reopening from Review. Closing asks first. Viewers, and closed
+ * such as reopening from Review. Closing asks what caused it and what fixed it (FR-12). Viewers, and closed
  * incidents, get nothing here (the status badge shows where it stands).
  */
 export function NextStepControl({
   incident,
   onChanged,
 }: {
-  incident: Pick<Incident, "id" | "status">;
+  incident: Pick<Incident, "id" | "status" | "root_cause" | "fix">;
   onChanged?: (updated: Incident) => void;
 }) {
   const { api } = useAuth();
@@ -50,6 +51,8 @@ export function NextStepControl({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmClose, setConfirmClose] = useState(false);
+  const [resolution, setResolution] = useState(() => resolutionOf(incident));
+  const causeRef = useRef<HTMLTextAreaElement>(null);
   const cancelClose = useCallback(() => setConfirmClose(false), []);
 
   const step = NEXT_STEP[incident.status];
@@ -60,7 +63,13 @@ export function NextStepControl({
     setSaving(true);
     setError(null);
     try {
-      const updated = await api.changeStatus(incident.id, target);
+      const updated =
+        target === "closed"
+          ? await api.changeStatus(incident.id, target, undefined, {
+              root_cause: resolution.root_cause.trim(),
+              fix: resolution.fix.trim(),
+            })
+          : await api.changeStatus(incident.id, target);
       onChanged?.(updated);
     } catch (err) {
       setError(err instanceof ApiError ? err.detail : "Couldn't change the status.");
@@ -70,8 +79,11 @@ export function NextStepControl({
   }
 
   function choose(target: IncidentStatus) {
-    if (target === "closed") setConfirmClose(true);
-    else void change(target);
+    if (target === "closed") {
+      // Start from what is recorded, unless something was already typed here.
+      if (!resolution.root_cause && !resolution.fix) setResolution(resolutionOf(incident));
+      setConfirmClose(true);
+    } else void change(target);
   }
 
   return (
@@ -123,13 +135,20 @@ export function NextStepControl({
         title="Close this incident?"
         confirmLabel="Yes, close it"
         destructive
+        wide
+        initialFocus={causeRef}
+        confirmDisabled={!resolutionReady(resolution)}
         onCancel={cancelClose}
         onConfirm={() => {
           setConfirmClose(false);
           void change("closed");
         }}
       >
-        Closing marks the incident as completely finished. A closed incident can&apos;t be reopened.
+        <p className="mb-4">
+          A closed incident can&apos;t be reopened. Write down what happened, so the next person who meets this problem
+          can fix it faster.
+        </p>
+        <ResolutionFields value={resolution} onChange={setResolution} idPrefix="close" firstRef={causeRef} />
       </ConfirmDialog>
     </div>
   );

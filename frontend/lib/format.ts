@@ -1,7 +1,7 @@
 // Plain-language labels and formatting for the dashboard (NFR usability).
 
 import { getPreferences } from "@/lib/preferences";
-import type { AnalysisStatus, AuditEvent, Disposition, Incident, IncidentStatus } from "./types";
+import type { AnalysisStatus, AuditEvent, Disposition, Incident, IncidentStatus, Verdict } from "./types";
 
 export type Tone = "neutral" | "info" | "success" | "warning" | "danger";
 
@@ -364,6 +364,21 @@ export const INTAKE_OUTCOMES: Record<Disposition, string> = {
   ignored: "Recorded only",
 };
 
+/** A responder's verdict on the AI's cause (FR-28). */
+export const VERDICT_LABELS: Record<Verdict, string> = { right: "Right", partly: "Partly right", wrong: "Wrong" };
+
+export const VERDICT_TONES: Record<Verdict, Tone> = { right: "success", partly: "warning", wrong: "danger" };
+
+/** "19 min", "3 h 5 min" or "2 d 4 h". */
+export function durationText(minutes: number): string {
+  if (minutes < 60) return `${minutes} min`;
+  const [big, small, bigUnit, smallUnit] =
+    minutes < 1440
+      ? [Math.floor(minutes / 60), minutes % 60, "h", "min"]
+      : [Math.floor(minutes / 1440), Math.floor((minutes % 1440) / 60), "d", "h"];
+  return small ? `${big} ${bigUnit} ${small} ${smallUnit}` : `${big} ${bigUnit}`;
+}
+
 const EVENT_LABELS: Record<string, string> = {
   "incident.created": "Incident opened",
   "incident.status_changed": "Status changed",
@@ -377,6 +392,11 @@ const EVENT_LABELS: Record<string, string> = {
   "ai.fallback": "Backup analysis used",
   "evidence.gathered": "Evidence gathered",
   "evidence.failed": "Evidence couldn't be gathered",
+  "knowledge.found": "Runbooks and past incidents checked",
+  "knowledge.failed": "Runbooks and past incidents couldn't be checked",
+  "runbook.checked": "Runbook checks run",
+  "incident.resolution_recorded": "Cause and fix recorded",
+  "analysis.feedback_given": "AI analysis rated",
   "analysis.saved": "Analysis saved",
   "analysis.failed": "Analysis failed",
   "alert.received": "Alert received",
@@ -399,6 +419,12 @@ export function eventLabel(eventType: string): string {
 }
 
 /** A short extra detail for some timeline events. */
+/** "2 yes, 1 unknown" */
+function checkCounts(counts: unknown): string | null {
+  const said = (counts ?? {}) as Record<string, unknown>;
+  return ["yes", "no", "unknown"].flatMap((a) => (said[a] ? [`${String(said[a])} ${a}`] : [])).join(", ") || null;
+}
+
 export function eventDetail(event: Pick<AuditEvent, "event_type" | "payload">): string | null {
   const p = event.payload || {};
   const str = (v: unknown) => (typeof v === "string" || typeof v === "number" ? String(v) : null);
@@ -469,6 +495,19 @@ export function eventDetail(event: Pick<AuditEvent, "event_type" | "payload">): 
       const found = [count(p.deploys, "deploy", "deploys"), count(p.metrics, "metric", "metrics"),
         count(p.logs, "log line", "log lines")].filter(Boolean).join(", ");
       return found || (p.scope === "deploys" ? "No recent deploys" : "Nothing found");
+    }
+    case "knowledge.found": {
+      const refs = [p.runbooks, p.past_incidents].flatMap((l) => (Array.isArray(l) ? l.map(String) : []));
+      const checks = checkCounts(p.checks);
+      return refs.length ? `Given to the AI: ${refs.join(", ")}${checks ? ` · Checks: ${checks}` : ""}` : "None fit";
+    }
+    case "runbook.checked":
+      return checkCounts(p);
+    case "incident.resolution_recorded":
+      return `Cause: ${str(p.root_cause) ?? "?"} · Fix: ${str(p.fix) ?? "?"}`;
+    case "analysis.feedback_given": {
+      const comment = str(p.comment);
+      return [VERDICT_LABELS[str(p.verdict) as Verdict], comment && `"${comment}"`].filter(Boolean).join(" · ") || null;
     }
     case "incident.paging_stopped":
       return str(p.reason);

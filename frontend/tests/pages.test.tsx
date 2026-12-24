@@ -142,6 +142,8 @@ beforeEach(() => {
     listIncidents: vi.fn(async () => [incident()]),
     getIncident: vi.fn(async () => incident()),
     getAnalyses: vi.fn(async () => [analysis()]),
+    incidentKnowledge: vi.fn(async () => ({ runbooks: [], past: [] })),
+    incidentFeedback: vi.fn(async () => []),
     getTimeline: vi.fn(async () => [
       {
         id: 1,
@@ -157,6 +159,7 @@ beforeEach(() => {
       { id: "checkout-service", name: "Checkout Service", type: "service", tier: null, retired_at: null },
       { id: "old-service", name: "Old", type: "service", tier: null, retired_at: "2026-01-01T00:00:00Z" },
     ]),
+    listRunbooks: vi.fn(async () => []),
     getService: vi.fn(async () => ({
       id: "checkout-service",
       name: "Checkout Service",

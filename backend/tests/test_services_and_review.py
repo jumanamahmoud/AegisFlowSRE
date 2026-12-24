@@ -343,7 +343,7 @@ class TestTriageCorrection:
         assert env.client.patch(f"/incidents/{inc_id}/triage", json={"severity": "Low", "note": "x" * 2001}).status_code == 422
         assert self.corrections(env) == []
         for target in ("mitigating", "resolved", "closed"):
-            assert env.client.patch(f"/incidents/{inc_id}/status", json={"status": target}).status_code == 200
+            assert env.client.patch(f"/incidents/{inc_id}/status", json={"status": target, "root_cause": "Pool too small", "fix": "Raised the pool size"}).status_code == 200
         assert env.client.patch(f"/incidents/{inc_id}/triage", json={"severity": "Low"}).status_code == 409
 
     def test_roles_and_unknown_incident(self, env):
@@ -414,7 +414,7 @@ class TestRequestAI:
         assert env.client.post(f"/incidents/{inc_id}/ai-analysis").status_code == 409
         IncidentStore(env.db).finish_analysis(inc_id, "completed")
         for target in ("mitigating", "resolved", "closed"):
-            env.client.patch(f"/incidents/{inc_id}/status", json={"status": target})
+            env.client.patch(f"/incidents/{inc_id}/status", json={"status": target, "root_cause": "Pool too small", "fix": "Raised the pool size"})
         assert env.client.post(f"/incidents/{inc_id}/ai-analysis").status_code == 409
 
 

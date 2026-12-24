@@ -49,6 +49,7 @@ from routers.triage_setup import router as triage_setup_router
 from routers.topology import router as topology_router
 from routers.incidents import router as incidents_router
 from routers.evidence import router as evidence_router
+from routers.knowledge import router as knowledge_router
 from services.analysis_queue import get_analysis_queue
 from services.escalation import Escalator, run_forever as run_escalation, wake as wake_escalation
 from services.slack import (
@@ -228,7 +229,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins(),
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "PATCH", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
     expose_headers=["X-Request-ID"],
     max_age=600,
@@ -284,6 +285,7 @@ app.include_router(people_router, prefix="/people")
 app.include_router(triage_setup_router, prefix="/triage")
 app.include_router(oncall_router)
 app.include_router(evidence_router)
+app.include_router(knowledge_router)
 app.include_router(notifications_router, prefix="/notifications")
 
 # ---------------------------------------------------------------------------

@@ -99,6 +99,16 @@ _DEFAULTS = {
     "incident_evidence": lambda: {"id": str(uuid.uuid4()), "analysis_id": None, "gathered_by": None,
                                   "gathered_at": _now(), "scope": "full", "window_start": None,
                                   "window_end": None, "items": [], "sources": []},
+    "runbooks": lambda: {"id": str(uuid.uuid4()), "service_ids": [], "categories": [], "body": "", "url": None,
+                         "triggers": [], "trigger_note": "", "prerequisites": "", "rollback": "",
+                         "escalation": "", "checks": [], "failures": [], "version": 1, "last_tested_at": None, "last_tested_by": None,
+                         "created_at": _now(), "updated_at": _now(), "archived_at": None, "archived_by": None},
+    "runbook_versions": dict,
+    "runbook_check_runs": lambda: {"id": str(uuid.uuid4()), "analysis_id": None, "checked_by": None,
+                                   "checked_at": _now()},
+    "analysis_knowledge": lambda: {"items": [], "created_at": _now()},
+    "analysis_feedback": lambda: {"id": str(uuid.uuid4()), "comment": None, "created_at": _now(),
+                                  "updated_at": _now()},
     "triage_question_sets": lambda: {
         "id": str(uuid.uuid4()), "status": "draft", "rationale": None, "warnings": [], "profile_id": None,
         "based_on_version": None, "drafted_by_model": None, "calibration": None, "created_at": _now(),
@@ -325,6 +335,8 @@ class _Query:
                     row.setdefault("occurred_at", _now())
                 row.update(copy.deepcopy(item))
                 _check_timestamps(self._table, row)
+                if self._table == "runbooks":
+                    row.setdefault("number", max((r["number"] for r in rows), default=0) + 1)
                 if self._table == "incidents":
                     _check_active_fingerprint(rows, row)
                     row.setdefault("number", max((r.get("number") or 0 for r in rows), default=0) + 1)

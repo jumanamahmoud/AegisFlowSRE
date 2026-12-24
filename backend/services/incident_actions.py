@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 
 from database.incident_store import IncidentStore
-from models.incident import IncidentStatus
+from models.incident import IncidentStatus, validate_transition
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +36,20 @@ class NotPickedUpError(Exception):
         super().__init__("Nobody has picked this incident up yet")
 
 
+class ResolutionNeededError(Exception):
+    """Closing an incident without saying what caused it and what fixed it."""
+
+    def __init__(self) -> None:
+        super().__init__("Write what caused this incident and what fixed it before closing it")
+
+
+class NotStartedError(Exception):
+    """Recording a cause and fix for an incident nobody has worked on."""
+
+    def __init__(self) -> None:
+        super().__init__("Pick the incident up before recording what fixed it")
+
+
 def _owner(store: IncidentStore, incident: dict) -> str | None:
     """Who the incident belongs to now: its assignee, if they can still work on it."""
     owner = incident.get("assigned_to")
@@ -43,8 +57,11 @@ def _owner(store: IncidentStore, incident: dict) -> str | None:
 
 
 def change_status(store: IncidentStore, incident_id: str, target: IncidentStatus | str, *, user_id: str,
-                  email: str | None, actor: str, note: str | None = None) -> dict:
-    """Move the incident to ``target`` and return it. Raises ``NotOwnerError``
+                  email: str | None, actor: str, note: str | None = None,
+                  root_cause: str | None = None, fix: str | None = None) -> dict:
+    """Move the incident to ``target`` and return it. Closing needs the real
+    cause and the fix (FR-12), given now or recorded earlier; without them it
+    raises ``ResolutionNeededError``. Raises ``NotOwnerError``
     when another responder has it, and what ``IncidentStore.change_status``
     raises (not found, not allowed, changed meanwhile)."""
     target = IncidentStatus(target)
@@ -52,6 +69,13 @@ def change_status(store: IncidentStore, incident_id: str, target: IncidentStatus
     owner = _owner(store, incident)
     if owner and owner != user_id:
         raise NotOwnerError(incident.get("assigned_to_email"))
+    root_cause, fix = root_cause or incident.get("root_cause"), fix or incident.get("fix")
+    if target == IncidentStatus.CLOSED:
+        validate_transition(incident["status"], target)
+        if not (root_cause and fix):
+            raise ResolutionNeededError()
+        # Saved first: if closing then fails, the incident is still in Review with nothing lost.
+        store.record_resolution(incident_id, root_cause, fix, actor)
     updated = store.change_status(incident_id, target, actor, note)
     if target != IncidentStatus.CLOSED and updated.get("assigned_to") != user_id:
         try:  # picked up
@@ -60,6 +84,20 @@ def change_status(store: IncidentStore, incident_id: str, target: IncidentStatus
             # The status change is saved; failing to record the owner must not undo it.
             logger.exception("could not record who picked the incident up", extra={"incident_id": incident_id})
     return updated
+
+
+def record_resolution(store: IncidentStore, incident_id: str, *, root_cause: str, fix: str,
+                      user_id: str, actor: str) -> dict:
+    """Write or correct the cause and fix without changing the status, also on
+    an incident that is already closed. Only its owner can, or any responder
+    if it has none."""
+    incident = store.get_incident(incident_id)
+    owner = _owner(store, incident)
+    if owner and owner != user_id:
+        raise NotOwnerError(incident.get("assigned_to_email"))
+    if incident["status"] == IncidentStatus.OPEN.value:
+        raise NotStartedError()
+    return store.record_resolution(incident_id, root_cause, fix, actor)
 
 
 def hand_over(store: IncidentStore, incident_id: str, *, to_user_id: str, to_email: str | None,

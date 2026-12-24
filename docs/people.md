@@ -5,7 +5,7 @@ Everyone signs in with an email and a password. Each account has one role:
 | Role | Can |
 |---|---|
 | Viewer | look at everything, change nothing |
-| Responder | also work on incidents: file tickets, pick up, assign, correct triage, plan maintenance |
+| Responder | also work on incidents: file tickets, pick up, assign, correct triage, plan maintenance, write runbooks |
 | Administrator | also manage people, monitoring-tool keys, the service map and triage setup |
 
 ## Adding a person (Admin page → People → Add a person)

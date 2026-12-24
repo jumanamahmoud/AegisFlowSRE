@@ -474,7 +474,7 @@ def admin_changes(
 @admin_router.get("/history")
 def history(
     days: int = 30,
-    area: Optional[Literal["people", "keys", "oncall", "maintenance", "services", "triage"]] = None,
+    area: Optional[Literal["people", "keys", "oncall", "maintenance", "services", "triage", "runbooks"]] = None,
     sb: Client = Depends(get_supabase),
     admin: Principal = Depends(require_role(Role.ADMIN)),
 ) -> list[dict]:

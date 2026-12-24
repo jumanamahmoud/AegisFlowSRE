@@ -1,7 +1,7 @@
 """The History page: setup and account changes from the audit trail, in plain
 words. Incident events stay on each incident's timeline; this is everything an
 administrator changed around them (people, keys, on-call, maintenance, the
-service map and triage setup)."""
+service map, triage setup and runbooks)."""
 
 from __future__ import annotations
 
@@ -20,6 +20,8 @@ AREAS: dict[str, tuple[E, ...]] = {
                E.TRIAGE_PROFILE_ARCHIVED, E.TRIAGE_PROFILE_RESTORED, E.TRIAGE_PROFILE_DELETED,
                E.QUESTION_SET_DRAFTED, E.QUESTION_SET_EDITED, E.QUESTION_SET_CALIBRATED, E.QUESTION_SET_APPROVED,
                E.QUESTION_SET_ACTIVATED, E.QUESTION_SET_REJECTED),
+    "runbooks": (E.RUNBOOK_CREATED, E.RUNBOOK_UPDATED, E.RUNBOOK_TESTED, E.RUNBOOK_ARCHIVED,
+                 E.RUNBOOK_RESTORED),
 }
 
 AREA_OF = {kind.value: area for area, kinds in AREAS.items() for kind in kinds}
@@ -37,6 +39,10 @@ def _role(value) -> str:
 
 def _v(p: dict) -> str:
     return f"version {p.get('version', '?')}"
+
+
+def _runbook(p: dict) -> str:
+    return " ".join(x for x in (p.get("ref"), p.get("title")) if x) or "?"
 
 
 def summary(event_type: str, p: dict) -> str:
@@ -134,4 +140,14 @@ def summary(event_type: str, p: dict) -> str:
             return f"Activated question {_v(p)} (was version {p.get('previous_version', '?')})"
         case E.QUESTION_SET_REJECTED.value:
             return f"Rejected question {_v(p)}"
+        case E.RUNBOOK_CREATED.value:
+            return f"Wrote the runbook {_runbook(p)}"
+        case E.RUNBOOK_UPDATED.value:
+            return f"Changed the runbook {_runbook(p)}"
+        case E.RUNBOOK_TESTED.value:
+            return f"Marked the runbook {_runbook(p)} as tested"
+        case E.RUNBOOK_ARCHIVED.value:
+            return f"Archived the runbook {_runbook(p)}"
+        case E.RUNBOOK_RESTORED.value:
+            return f"Restored the runbook {_runbook(p)}"
     return event_type.replace(".", ": ").replace("_", " ")

@@ -186,6 +186,7 @@ beforeEach(() => {
     draftQuestionSet: vi.fn(),
     getProfileTestAlerts: vi.fn(async () => TEST_ALERTS),
     listServices: vi.fn(async () => [{ ...SERVICE, depends_on: 1, used_by: 1 }]),
+    listRunbooks: vi.fn(async () => []),
     getService: vi.fn(async () => SERVICE),
     serviceDependencies: vi.fn(async () => []),
     listIncidents: vi.fn(async () => []),
@@ -247,7 +248,7 @@ describe("question wording", () => {
 
 describe("navigation", () => {
   it.each([
-    [admin, ["Alerts & tickets", "Services", "Maintenance", "Admin"], ["System profile", "Questions"], []],
+    [admin, ["Alerts & tickets", "Services", "Maintenance", "Admin"], ["System profile", "Questions", "AI feedback"], []],
     [viewer, ["Alerts & tickets", "Services", "Maintenance"], [], ["Admin", "Incidents"]],
     [responder, ["Alerts & tickets", "Services", "Maintenance"], [], ["Admin", "Incidents"]],
   ])("shows what the role may open", async (me, shown, inMenu, hidden) => {

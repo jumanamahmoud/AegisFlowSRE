@@ -332,7 +332,7 @@ class TestStatusLifecycle(_IncidentsTestBase):
     def test_full_happy_path(self):
         incident_id = self._create()["id"]
         for status in ("mitigating", "resolved", "closed"):
-            resp = self._patch(incident_id, status)
+            resp = self._patch(incident_id, status, root_cause="Pool too small", fix="Raised the pool size")
             assert resp.status_code == 200, resp.text
             assert resp.json()["status"] == status
 
@@ -365,7 +365,7 @@ class TestStatusLifecycle(_IncidentsTestBase):
     def test_closed_is_terminal(self):
         incident_id = self._create()["id"]
         for status in ("mitigating", "resolved", "closed"):
-            assert self._patch(incident_id, status).status_code == 200
+            assert self._patch(incident_id, status, root_cause="Pool too small", fix="Raised it").status_code == 200
         assert self._patch(incident_id, "open").status_code == 409
 
     def test_reopen_after_resolve_keeps_original_resolved_at(self):

@@ -58,6 +58,25 @@ def save_evidence(store: IncidentStore, incident_id: str, evidence: dict | None,
         return None
 
 
+def save_knowledge(store: IncidentStore, incident_id: str, knowledge: dict | None, analysis_id: str) -> None:
+    """Keep which runbooks and past incidents the AI was given, so its
+    citations can be followed. Like evidence, a failure never loses the analysis."""
+    if not (knowledge or {}).get("items"):
+        return
+    from database.knowledge_store import KnowledgeStore
+    from services.knowledge import to_save
+
+    try:
+        KnowledgeStore(store.client).save_used(incident_id, analysis_id, to_save(knowledge))
+    except Exception:
+        logger.exception("could not save the runbooks and past incidents used", extra={"incident_id": incident_id})
+    if knowledge.get("run"):
+        try:
+            KnowledgeStore(store.client).save_checks(incident_id, knowledge["run"], analysis_id=analysis_id)
+        except Exception:
+            logger.exception("could not save the answers to the runbooks' checks", extra={"incident_id": incident_id})
+
+
 def build_analysis_record(state: dict, started_at: str, completed_at: str) -> dict:
     """Map final pipeline state to an ``incident_analyses`` row."""
     jev = state["jev_results"]
@@ -122,7 +141,7 @@ def analyze_and_record(
         # Only pass options the pipeline takes, so simple two-argument pipelines still work.
         options: dict[str, Any] = {"force_ai": True} if force_ai else {}
         if getattr(pipeline, "gathers_evidence", False):
-            options["evidence_options"] = {"opened_at": incident.get("created_at")}
+            options["evidence_options"] = {"opened_at": incident.get("created_at"), "incident_id": incident_id}
         state = pipeline(alert, service_id, **options)
     except Exception as exc:
         store.append_event(
@@ -139,6 +158,7 @@ def analyze_and_record(
         incident_id, build_analysis_record(state, started_at, completed_at)
     )
     save_evidence(store, incident_id, state.get("evidence"), analysis_id=analysis["id"])
+    save_knowledge(store, incident_id, state.get("knowledge"), analysis["id"])
     store.append_event(
         incident_id,
         AuditEventType.ANALYSIS_SAVED,

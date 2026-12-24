@@ -423,6 +423,25 @@ class IncidentStore:
         )
         return rows[0]
 
+    def record_resolution(self, incident_id: str, root_cause: str, fix: str, actor: str) -> dict:
+        """Write down what caused the incident and what fixed it (FR-12), on
+        the timeline with what it said before. Unchanged text writes nothing."""
+        current = self.get_incident(incident_id)
+        before = {k: current.get(k) for k in ("root_cause", "fix")}
+        after = {"root_cause": root_cause, "fix": fix}
+        if before == after:
+            return current
+        rows = (self._sb.table(INCIDENTS)
+                .update({**after, "resolution_recorded_at": _now_iso(), "resolution_recorded_by": actor})
+                .eq("id", incident_id).execute().data)
+        if not rows:
+            raise IncidentNotFoundError(incident_id)
+        payload: dict = dict(after)
+        if any(before.values()):
+            payload["before"] = before
+        self.append_event(incident_id, AuditEventType.RESOLUTION_RECORDED, payload, actor=actor)
+        return rows[0]
+
     def get_incident(self, incident_id: str) -> dict:
         # incidents.id is a Postgres uuid: a malformed value would make the
         # query itself fail (22P02 -> HTTP 500). It can't match any row, so

@@ -26,7 +26,10 @@ import {
 } from "@/components/incident-badges";
 import { IncidentAlertsCard } from "@/components/incident-alerts";
 import { citationIds, EvidenceCard, evidenceForAnalysis } from "@/components/evidence";
+import { AnalysisFeedbackControl } from "@/components/ai-feedback";
+import { knowledgeTags, PastIncidentsCard, RunbooksCard } from "@/components/knowledge";
 import { Markdown } from "@/components/markdown";
+import { ResolutionCard } from "@/components/resolution";
 import { IncidentPagingCard } from "@/components/oncall";
 import { ServiceFactsCard, TierBadge } from "@/components/service-facts";
 import { NextStepControl } from "@/components/status-control";
@@ -37,7 +40,7 @@ import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { Alert } from "@/components/ui/field";
 import { OwnerControl } from "@/components/assignee-control";
 import { ApiError } from "@/lib/api";
-import { canChangeIncident, useAuth, useMe, worksIncidents } from "@/lib/auth";
+import { canChangeIncident, incidentOwner, useAuth, useMe, worksIncidents, writesRunbooks } from "@/lib/auth";
 import {
   analysisInProgress,
   dispositionMessage,
@@ -103,6 +106,11 @@ function IncidentDetail() {
     () => api.getEvidence(id),
     { enabled: !!incident },
   );
+  const knowledge = useQuery(
+    `knowledge:${id}:${version}`,
+    () => api.incidentKnowledge(id),
+    { enabled: !!incident },
+  );
   const timeline = useQuery(`timeline:${id}`, () => api.getTimeline(id), {
     enabled: !!incident,
     intervalMs: busy ? 3_000 : 15_000,
@@ -164,6 +172,7 @@ function IncidentDetail() {
   }
 
   const latest = analyses.data?.[0];
+  const owner = incidentOwner(incident, people.data);
   const refreshAll = () => {
     void incidentQuery.refresh();
     void timeline.refresh();
@@ -255,12 +264,22 @@ function IncidentDetail() {
 
       <div className="grid items-start gap-6 lg:grid-cols-12">
         <div className="space-y-6 lg:col-span-8">
+          <ResolutionCard
+            incident={incident}
+            canEdit={worksIncidents(me) && (!owner || owner === me.user_id)}
+            onChanged={refreshAll}
+          />
           <AnalysisCard
             incident={incident}
             analysis={latest}
             error={analyses.error}
             onRequested={refreshAll}
-            citations={citationIds(evidenceForAnalysis(evidence.data, latest?.id))}
+            citations={
+              new Set([
+                ...citationIds(evidenceForAnalysis(evidence.data, latest?.id)),
+                ...knowledgeTags(knowledge.data),
+              ])
+            }
           />
           <EvidenceCard
             rows={evidence.data}
@@ -270,6 +289,17 @@ function IncidentDetail() {
             canGather={worksIncidents(me)}
             onGathered={() => {
               void evidence.refresh();
+              void timeline.refresh();
+            }}
+          />
+          <RunbooksCard
+            knowledge={knowledge.data}
+            error={knowledge.error}
+            canWrite={writesRunbooks(me)}
+            people={people.data}
+            checkIncidentId={worksIncidents(me) && incident.status !== "closed" ? incident.id : undefined}
+            onChecked={() => {
+              void knowledge.refresh();
               void timeline.refresh();
             }}
           />
@@ -300,6 +330,7 @@ function IncidentDetail() {
             key={`${incident.status}:${incident.severity}`}
             incidentId={incident.id}
           />
+          <PastIncidentsCard knowledge={knowledge.data} error={knowledge.error} people={people.data} />
           <TimelineCard events={timeline.data} error={timeline.error} />
           <ServiceFactsCard
             serviceId={incident.service_id}
@@ -335,7 +366,7 @@ function AnalysisCard({
   analysis: Analysis | undefined;
   error: string | null;
   onRequested: () => void;
-  /** Evidence tags the analysis may cite (E1, E2…), linked to the Evidence card. */
+  /** Tags the analysis may cite (E1, R1, P1…), linked to the card that shows them. */
   citations?: ReadonlySet<string>;
 }) {
   let body: React.ReactNode;
@@ -378,9 +409,14 @@ function AnalysisCard({
     );
   } else if (analysis.llm_reasoning) {
     body = (
-      <div className="rounded-lg bg-muted/60 p-4">
-        <Markdown citations={citations}>{analysis.llm_reasoning}</Markdown>
-      </div>
+      <>
+        <div className="rounded-lg bg-muted/60 p-4">
+          <Markdown citations={citations}>{analysis.llm_reasoning}</Markdown>
+        </div>
+        {analysis.analysis_source === "llm" ? (
+          <AnalysisFeedbackControl key={analysis.id} incidentId={incident.id} analysisId={analysis.id} onGiven={onRequested} />
+        ) : null}
+      </>
     );
   } else if (analysis.analysis_source === "llm") {
     // The AI ran, but its text was deleted later: not the same as skipped.

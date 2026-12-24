@@ -8,7 +8,7 @@ import { TierBadge } from "@/components/service-facts";
 import { Button } from "@/components/ui/button";
 import { Alert, Field, Input, Select, Textarea } from "@/components/ui/field";
 import { ApiError } from "@/lib/api";
-import { hasRole, useAuth, useMe } from "@/lib/auth";
+import { hasRole, useAuth, useMe, writesRunbooks } from "@/lib/auth";
 import { formatDateTime, humanize } from "@/lib/format";
 import type { ServiceDetail, ServiceLink } from "@/lib/types";
 import { useQuery } from "@/lib/use-query";
@@ -102,13 +102,7 @@ export function ServicePanel({ serviceId, standalone = false }: { serviceId: str
           <div>
             <h3 className="mb-1 text-sm font-semibold">Known failure modes</h3>
             {data.known_failure_modes?.length ? (
-              <ul className="flex flex-col gap-1 text-sm">
-                {data.known_failure_modes.map((m) => (
-                  <li key={m} className="rounded-md bg-muted/60 px-2.5 py-2 break-words">
-                    {m}
-                  </li>
-                ))}
-              </ul>
+              <FailureModes serviceId={data.id} failures={data.known_failure_modes} />
             ) : (
               <p className="text-sm text-muted-foreground">None recorded</p>
             )}
@@ -154,6 +148,51 @@ export function ServicePanel({ serviceId, standalone = false }: { serviceId: str
         </footer>
       ) : null}
     </article>
+  );
+}
+
+/** The known failures, each with the runbooks that cover it. */
+function FailureModes({ serviceId, failures }: { serviceId: string; failures: string[] }) {
+  const { api } = useAuth();
+  const canWrite = writesRunbooks(useMe());
+  const runbooks = useQuery("runbooks:false", () => api.listRunbooks());
+  return (
+    <ul className="flex flex-col gap-1 text-sm">
+      {failures.map((m) => {
+        const covering = (runbooks.data ?? []).filter((r) =>
+          r.failures.some((f) => f.service_id === serviceId && f.failure === m),
+        );
+        return (
+          <li key={m} className="rounded-md bg-muted/60 px-2.5 py-2 break-words">
+            {m}
+            {/* Until the runbooks load, or if they can't, nothing is claimed. */}
+            {runbooks.data ? (
+              <span className="mt-0.5 flex flex-wrap gap-x-2 text-xs text-muted-foreground">
+                {covering.length ? (
+                  covering.map((r) => (
+                    <Link key={r.id} href={`/runbooks/${r.id}`} className="underline underline-offset-4">
+                      {r.ref} {r.title}
+                    </Link>
+                  ))
+                ) : (
+                  <>
+                    <span className="text-amber-700 dark:text-amber-300">No runbook yet</span>
+                    {canWrite ? (
+                      <Link
+                        href={`/runbooks/new?${new URLSearchParams({ service: serviceId, failure: m })}`}
+                        className="underline underline-offset-4"
+                      >
+                        Write one
+                      </Link>
+                    ) : null}
+                  </>
+                )}
+              </span>
+            ) : null}
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 

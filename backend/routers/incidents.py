@@ -21,6 +21,7 @@ PATCH  /{incident_id}/triage      — correct category/severity  responder
 POST   /{incident_id}/ai-analysis — run the AI analysis even   responder
                                     for a low-risk alert (FR-45, 202)
 PATCH  /{incident_id}/status      — lifecycle (FR-15)          responder
+PUT    /{incident_id}/resolution  — what caused it, what fixed it  its owner (FR-12)
 POST   /{incident_id}/hand-over   — give it to another responder  its owner (FR-16)
 GET    /{incident_id}/analyses    — saved analyses             viewer
 GET    /{incident_id}/timeline    — audit timeline (FR-17)     viewer
@@ -42,8 +43,9 @@ from datetime import datetime
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 from supabase import Client
+from typing_extensions import Annotated
 
 from core.auth import Principal, Role, require_responder, require_role
 from core.logging import request_id_var
@@ -58,11 +60,20 @@ from database.incident_store import (
 )
 from database.supabase_client import get_supabase
 from models.incident import IncidentStatus, InvalidTransitionError
+from database.knowledge_store import MIGRATION as KNOWLEDGE_MIGRATION, not_migrated
 from database.oncall_store import OncallStore
 from routers.admin import _emails_by_id, assignable_people
 from services.escalation import _missing_tables
 from services.escalation import PAGEABLE_SEVERITIES, wake as wake_escalation
-from services.incident_actions import NotOwnerError, NotPickedUpError, change_status, hand_over
+from services.incident_actions import (
+    NotOwnerError,
+    NotPickedUpError,
+    NotStartedError,
+    ResolutionNeededError,
+    change_status,
+    hand_over,
+    record_resolution,
+)
 from services.slack import refresh_later as refresh_slack_later
 from services.analysis_queue import AnalysisQueue, get_analysis_queue
 
@@ -156,6 +167,11 @@ class IncidentResponse(BaseModel):
     # Phase 6: a person corrected the triage (FR-44)
     triage_corrected_at: Optional[str] = None
     triage_corrected_by: Optional[str] = None
+    # Phase 10: what really caused it and what fixed it (FR-12)
+    root_cause: Optional[str] = None
+    fix: Optional[str] = None
+    resolution_recorded_at: Optional[str] = None
+    resolution_recorded_by: Optional[str] = None
     # Only with ?with_intake=true on the list
     intake: Optional[IntakeCountResponse] = None
     #: On the list: who is being paged for it right now (names), if anyone.
@@ -197,9 +213,21 @@ class ReviewRequest(BaseModel):
     note: Optional[str] = Field(default=None, max_length=2000)
 
 
+Explanation = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=2000)]
+
+
 class StatusChangeRequest(BaseModel):
+    """Closing needs ``root_cause`` and ``fix``, unless they are already recorded."""
+
     status: IncidentStatus
     note: Optional[str] = Field(default=None, max_length=2000)
+    root_cause: Optional[Explanation] = None
+    fix: Optional[Explanation] = None
+
+
+class ResolutionRequest(BaseModel):
+    root_cause: Explanation
+    fix: Explanation
 
 
 class AnalyzeAcceptedResponse(BaseModel):
@@ -293,6 +321,12 @@ def _is_uuid(value: str) -> bool:
         return True
     except ValueError:
         return False
+
+
+def _knowledge_not_set_up() -> HTTPException:
+    return HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                         detail="The cause and fix can't be saved yet: an administrator needs to apply "
+                                f"supabase/migrations/{KNOWLEDGE_MIGRATION}")
 
 
 def _not_found() -> HTTPException:
@@ -535,23 +569,55 @@ def change_incident_status(
     """PATCH /incidents/{incident_id}/status — Lifecycle transition (FR-15).
 
     409 when the move is not allowed or the status changed concurrently.
+    422 when closing without the real cause and the fix (FR-12).
     The first responder to change an unclaimed incident picks it up; after
     that only they can change it (403 for anyone else) until they hand it over
     (FR-16).
     """
     try:
         updated = change_status(store, incident_id, payload.status, user_id=user.user_id, email=user.email,
-                                actor=user.actor, note=payload.note)
+                                actor=user.actor, note=payload.note, root_cause=payload.root_cause, fix=payload.fix)
     except IncidentNotFoundError:
         raise _not_found()
+    except ResolutionNeededError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
     except NotOwnerError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
     except (InvalidTransitionError, ConcurrentUpdateError, DuplicateActiveIncidentError) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    except Exception as exc:
+        if not_migrated(exc):
+            raise _knowledge_not_set_up()
+        raise
     if payload.status == IncidentStatus.MITIGATING:
         wake_escalation()  # picked up: stop paging now, not at the next pass
     refresh_slack_later(incident_id)  # the Slack messages show the new status
     return _incident(updated)
+
+
+@router.put("/{incident_id}/resolution", response_model=IncidentResponse)
+def set_resolution(
+    incident_id: str,
+    payload: ResolutionRequest,
+    store: IncidentStore = Depends(get_store),
+    user: Principal = Depends(responder),
+) -> IncidentResponse:
+    """PUT /incidents/{incident_id}/resolution — Write or correct what caused
+    the incident and what fixed it (FR-12), without changing its status. Also
+    works on a closed incident. 403 for anyone but its owner; 409 if it is Open."""
+    try:
+        return _incident(record_resolution(store, incident_id, root_cause=payload.root_cause, fix=payload.fix,
+                                           user_id=user.user_id, actor=user.actor))
+    except IncidentNotFoundError:
+        raise _not_found()
+    except NotOwnerError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
+    except NotStartedError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    except Exception as exc:
+        if not_migrated(exc):
+            raise _knowledge_not_set_up()
+        raise
 
 
 @router.post("/{incident_id}/hand-over", response_model=IncidentResponse)

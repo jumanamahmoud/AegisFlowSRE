@@ -34,6 +34,7 @@ const NAV: NavEntry[] = [
   // One row per incident; each incident's own page is /incidents/<id>.
   { href: "/alerts", label: "Alerts & tickets", minimum: "viewer", also: ["/incidents", "/tickets"] },
   { href: "/services", label: "Services", minimum: "viewer" },
+  { href: "/runbooks", label: "Runbooks", minimum: "viewer" },
   { href: "/maintenance", label: "Maintenance", minimum: "viewer" },
   { href: "/oncall", label: "Schedule", minimum: "viewer" },
   // Triage setup, in the order it is done: the system profile, then the questions made from it.
@@ -42,6 +43,7 @@ const NAV: NavEntry[] = [
     items: [
       { href: "/triage/profiles", label: "System profile", minimum: "admin" },
       { href: "/triage/questions", label: "Questions", minimum: "admin" },
+      { href: "/triage/feedback", label: "AI feedback", minimum: "admin" },
     ],
   },
   { href: "/admin", label: "Admin", minimum: "admin" },

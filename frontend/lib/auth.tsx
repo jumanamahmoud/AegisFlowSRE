@@ -39,6 +39,11 @@ export function hasRole(me: Me | null | undefined, minimum: Role): boolean {
   return !!me && ROLE_RANK[me.role] >= ROLE_RANK[minimum];
 }
 
+/** Responders and administrators write runbooks; only administrators archive them. */
+export function writesRunbooks(me: Me | null | undefined): boolean {
+  return hasRole(me, "responder");
+}
+
 /** Only responders work on incidents: administrators set AegisFlow up and, like viewers, only look. */
 export function worksIncidents(me: Me | null | undefined): boolean {
   return me?.role === "responder";

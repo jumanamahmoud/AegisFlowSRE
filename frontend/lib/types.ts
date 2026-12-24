@@ -28,7 +28,7 @@ export interface Channels {
 }
 
 /** Someone gaining or losing administrator rights (GET /admin/admin-changes). */
-export type HistoryArea = "people" | "keys" | "oncall" | "maintenance" | "services" | "triage";
+export type HistoryArea = "people" | "keys" | "oncall" | "maintenance" | "services" | "triage" | "runbooks";
 
 /** One setup or account change, for Settings › History. */
 export interface HistoryEntry {
@@ -104,6 +104,11 @@ export interface Incident {
   /** Set when a person corrected the category or severity (FR-44). */
   triage_corrected_at?: string | null;
   triage_corrected_by?: string | null;
+  /** What really caused it and what fixed it (FR-12); needed before it can be closed. */
+  root_cause?: string | null;
+  fix?: string | null;
+  resolution_recorded_at?: string | null;
+  resolution_recorded_by?: string | null;
   /** How many alerts and tickets fed it (only when listed with with_intake). */
   intake?: { alerts: number; tickets: number } | null;
   /** On the list: names of the people being paged for it right now. */
@@ -1032,4 +1037,177 @@ export interface EvidenceSourcesSetup {
   metrics: { mode: EvidenceMode; token: boolean };
   logs: { mode: EvidenceMode; token: boolean };
   services: { service_id: string; repo: string | null; metrics: string[]; logs: boolean }[];
+}
+
+// --- knowledge (module 10: FR-11, FR-12, FR-28) ---
+
+export type CheckAnswer = "yes" | "no" | "unknown";
+
+/** A question AegisFlow answers itself, from a metric, the logs or the deploys of a service. */
+export interface RunbookCheck {
+  kind: "metric" | "logs" | "deploy";
+  /** Null, on a deploy check only: the service the incident is on. */
+  service_id: string | null;
+  metric: string | null;
+  unit: "percent" | "ratio" | "ms" | "s" | "per_second" | "count" | null;
+  op: "above" | "below" | null;
+  /** A ratio is compared as a percentage. */
+  value: number | null;
+  contains: string | null;
+  hours: number | null;
+  /** Yes means this is the problem the runbook solves. */
+  confirms: boolean;
+  if_yes: string;
+  if_no: string;
+}
+
+/** A known failure of one of the runbook's services. */
+export interface CoveredFailure {
+  service_id: string;
+  failure: string;
+}
+
+/** The metrics and logs set up for each service: all a check can use. */
+export interface CheckOptions {
+  metrics_connected: boolean;
+  logs_connected: boolean;
+  services: { service_id: string; logs: boolean; metrics: { name: string; unit: RunbookCheck["unit"] }[] }[];
+}
+
+/** What a runbook's checks last said on an incident. */
+export interface CheckedRunbook {
+  verdict: "confirmed" | "against" | null;
+  results: { label: string; answer: CheckAnswer; detail: string; confirms: boolean; then: string | null }[];
+  checked_at: string;
+  /** Null: AegisFlow, before the AI analysis. */
+  checked_by: string | null;
+  /** The runbook was edited after this. */
+  outdated: boolean;
+}
+
+/** What a runbook said before an edit. */
+export interface RunbookVersion {
+  version: number;
+  content: Partial<RunbookInput>;
+  saved_at: string;
+  saved_by: string;
+}
+
+/** A step-by-step guide for a known problem, written by responders and administrators. */
+export interface Runbook {
+  id: string;
+  number?: number | null;
+  /** "RB-04" */
+  ref: string;
+  title: string;
+  /** Empty: any service. */
+  service_ids: string[];
+  /** Empty: any type of problem. */
+  categories: string[];
+  /** Exact alert names it is for. */
+  triggers: string[];
+  /** When to use it, in words. */
+  trigger_note: string;
+  /** Access and tools needed first, in Markdown. */
+  prerequisites: string;
+  /** The steps, in Markdown; empty when only a link is given. */
+  body: string;
+  /** How to undo the steps, in Markdown. */
+  rollback: string;
+  /** Who to call if it doesn't work, besides who is on call. */
+  escalation: string;
+  url: string | null;
+  failures: CoveredFailure[];
+  checks: RunbookCheck[];
+  /** Goes up by one with every edit. */
+  version: number;
+  /** When someone last followed it and it worked. */
+  last_tested_at: string | null;
+  last_tested_by: string | null;
+  created_at: string;
+  /** Who wrote it: its owner. */
+  created_by: string;
+  updated_at: string;
+  updated_by: string;
+  archived_at: string | null;
+  archived_by: string | null;
+}
+
+export type RunbookInput = Pick<
+  Runbook,
+  | "title"
+  | "service_ids"
+  | "categories"
+  | "triggers"
+  | "trigger_note"
+  | "prerequisites"
+  | "body"
+  | "rollback"
+  | "escalation"
+  | "url"
+  | "failures"
+  | "checks"
+>;
+
+export interface RunbookMatch {
+  runbook: Runbook;
+  /** Why it was suggested, in plain words. */
+  reasons: string[];
+  /** The tag the latest AI analysis cites it by (R1…), if it was given it. */
+  tag: string | null;
+  checks: CheckedRunbook | null;
+}
+
+export interface PastIncident {
+  id: string;
+  number?: number | null;
+  service_id: string;
+  alert: string;
+  incident_category: string | null;
+  severity: string | null;
+  status: IncidentStatus;
+  created_at: string;
+  minutes_to_fix: number | null;
+  worked_on_by: string | null;
+  root_cause: string | null;
+  fix: string | null;
+  strength: "strong" | "partial";
+  reasons: string[];
+  tag: string | null;
+}
+
+export interface IncidentKnowledge {
+  runbooks: RunbookMatch[];
+  past: PastIncident[];
+}
+
+export type Verdict = "right" | "partly" | "wrong";
+
+export interface AnalysisFeedback {
+  analysis_id: string;
+  incident_id: string;
+  user_id: string;
+  user_email: string | null;
+  verdict: Verdict;
+  comment: string | null;
+  updated_at: string;
+}
+
+export interface FeedbackSummary {
+  days: number;
+  ai_analyses: number;
+  rated: number;
+  verdicts: Record<Verdict, number>;
+  by_service: ({ service_id: string; total: number } & Record<Verdict, number>)[];
+  recent: {
+    incident_id: string;
+    ref: string;
+    service_id: string | null;
+    user_email: string | null;
+    verdict: Verdict;
+    comment: string | null;
+    updated_at: string;
+  }[];
+  triage: { incidents: number; skipped: number; missed: number; category_changed: number; severity_changed: number };
+  suggestions: { setting: string; name: string; current: number; suggested: number; why: string }[];
 }

@@ -353,10 +353,11 @@ class TestCors:
         monkeypatch.setenv("CORS_ALLOW_ORIGINS", "https://a.example.com/, https://b.example.com")
         assert main._cors_origins() == ["https://a.example.com", "https://b.example.com"]
 
-    def test_dashboard_preflight_allowed(self, healthy):
+    @pytest.mark.parametrize("method", ["GET", "POST", "PUT", "PATCH", "DELETE"])
+    def test_dashboard_preflight_allowed(self, healthy, method):
         resp = _health_client().options("/incidents/", headers={
             "Origin": "http://localhost:3000",
-            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Method": method,
             "Access-Control-Request-Headers": "authorization,content-type",
         })
         assert resp.status_code == 200

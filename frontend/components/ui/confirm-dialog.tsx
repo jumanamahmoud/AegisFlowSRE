@@ -3,6 +3,7 @@
 // An in-page confirmation dialog. (Browser popups from window.confirm are
 // blocked in some browsers and embedded views, so they can't be relied on.)
 
+import { cn } from "cn";
 import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 
@@ -16,6 +17,8 @@ export function ConfirmDialog({
   cancelLabel = "Cancel",
   destructive = false,
   confirmDisabled = false,
+  wide = false,
+  initialFocus,
   onConfirm,
   onCancel,
 }: {
@@ -27,6 +30,10 @@ export function ConfirmDialog({
   destructive?: boolean;
   /** Keep the confirm button off, e.g. until the person types what they're confirming. */
   confirmDisabled?: boolean;
+  /** More room, for a dialog with fields in it. */
+  wide?: boolean;
+  /** What gets the keyboard when it opens (default: the cancel button). */
+  initialFocus?: React.RefObject<HTMLElement | null>;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -34,13 +41,13 @@ export function ConfirmDialog({
 
   useEffect(() => {
     if (!open) return;
-    cancelRef.current?.focus();
+    (initialFocus ?? cancelRef).current?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onCancel();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [open, onCancel]);
+  }, [open, onCancel, initialFocus]);
 
   if (!open || typeof document === "undefined") return null;
 
@@ -57,7 +64,10 @@ export function ConfirmDialog({
         aria-modal="true"
         aria-labelledby="confirm-dialog-title"
         aria-describedby="confirm-dialog-body"
-        className="w-full max-w-sm rounded-xl border bg-card p-5 text-left text-card-foreground shadow-lg"
+        className={cn(
+          "max-h-full w-full overflow-y-auto rounded-xl border bg-card p-5 text-left text-card-foreground shadow-lg",
+          wide ? "max-w-lg" : "max-w-sm",
+        )}
       >
         <h2 id="confirm-dialog-title" className="text-base font-semibold">
           {title}
