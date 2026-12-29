@@ -110,6 +110,15 @@ _DEFAULTS = {
         **dict.fromkeys(("from_version", "to_version", "runbook_id", "decided_by", "decided_by_email", "decided_at",
                          "decision_note", "started_at", "deadline_at", "finished_at", "result", "run_id", "run_url",
                          "check_at", "follow_up"))},
+    "incident_updates": lambda: {"id": str(uuid.uuid4()), "ai_drafted": False, "published_at": _now(),
+                                 "published_by_email": None},
+    "postmortems": lambda: {"status": "draft", "version": 1, "suggested_actions": [], "drafted_by_model": None,
+                            "created_at": _now(), "updated_at": _now(), "published_at": None, "published_by": None,
+                            **dict.fromkeys(("summary", "impact", "timeline", "root_cause", "fix", "went_well",
+                                             "improve"), "")},
+    "action_items": lambda: {"id": str(uuid.uuid4()), "status": "open", "owner_email": None, "created_at": _now(),
+                             "updated_at": _now(), "done_at": None, "overdue_notified_at": None},
+    "communication_reminders": lambda: {"sent_at": _now()},
     "runbook_versions": dict,
     "runbook_check_runs": lambda: {"id": str(uuid.uuid4()), "analysis_id": None, "checked_by": None,
                                    "checked_at": _now()},
@@ -170,7 +179,7 @@ def _check_one_active_action(rows: list[dict], candidate: dict) -> None:
 
 
 # One row per value (primary keys and unique columns the code relies on).
-_UNIQUE_COLUMNS = {"incident_pages": "incident_id", "oncall_schedules": "name", "escalation_policies": "name"}
+_UNIQUE_COLUMNS = {"incident_pages": "incident_id", "postmortems": "incident_id", "oncall_schedules": "name", "escalation_policies": "name"}
 
 
 # timestamptz columns: Postgres rejects values it can't read as a date/time.
@@ -369,6 +378,9 @@ class _Query:
                 unique = _UNIQUE_COLUMNS.get(self._table)
                 if unique and any(r.get(unique) == row.get(unique) for r in rows):
                     raise UniqueViolationError(f"duplicate key value violates unique constraint on {unique} (23505)")
+                if self._table == "communication_reminders" and any(
+                        all(r[k] == row[k] for k in ("incident_id", "kind", "anchor")) for r in rows):
+                    raise UniqueViolationError("duplicate key value violates communication_reminders_pkey (23505)")
                 rows.append(row)
                 out.append(copy.deepcopy(row))
             return SimpleNamespace(data=out)
@@ -526,3 +538,10 @@ class _Rpc:
                 "payload": payload, "occurred_at": _now(), "recorded_at": _now(),
             })
             return SimpleNamespace(data=[copy.deepcopy(row)])
+
+
+def publish_postmortem(db: FakeSupabase, incident_id: str) -> None:
+    """Closing an incident needs one (FR-26); for tests about something else."""
+    from database.communication_store import CommunicationStore
+
+    CommunicationStore(db).save_postmortem(incident_id, {"status": "published"}, "test", 0)

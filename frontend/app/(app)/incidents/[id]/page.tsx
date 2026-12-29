@@ -118,6 +118,10 @@ function IncidentDetail() {
     intervalMs: (now) =>
       now?.requests.some((r) => r.status === "pending" || r.status === "running") ? 4_000 : 15_000,
   });
+  const communication = useQuery(`communication:${id}`, () => api.incidentCommunication(id), {
+    enabled: !!incident,
+    intervalMs: 15_000,
+  });
   const timeline = useQuery(`timeline:${id}`, () => api.getTimeline(id), {
     enabled: !!incident,
     intervalMs: busy ? 3_000 : 15_000,
@@ -149,7 +153,7 @@ function IncidentDetail() {
     { enabled: !!serviceId },
   );
 
-  const tab = useIncidentTab(`${!!incident}:${!!evidence.data}:${!!knowledge.data}:${!!analyses.data}`);
+  const tab = useIncidentTab(`${!!incident}:${!!evidence.data}:${!!knowledge.data}:${!!analyses.data}:${!!communication.data}`);
 
   const from = params.get("from");
   const submittedAs = from === "ticket" || from === "alert" ? from : null;
@@ -189,6 +193,7 @@ function IncidentDetail() {
   const refreshAll = () => {
     void incidentQuery.refresh();
     void timeline.refresh();
+    void communication.refresh();
   };
 
   return (
@@ -269,7 +274,17 @@ function IncidentDetail() {
               onChanged={refreshAll}
             />
             {canChangeIncident(me, incident, people.data) ? (
-              <NextStepControl incident={incident} onChanged={refreshAll} />
+              <NextStepControl
+                incident={incident}
+                postmortem={
+                  communication.data
+                    ? (communication.data.postmortem?.status ?? "none")
+                    : communication.error
+                      ? undefined
+                      : "loading"
+                }
+                onChanged={refreshAll}
+              />
             ) : null}
           </div>
         </div>
@@ -433,6 +448,9 @@ function IncidentDetail() {
           events={timeline.data}
           actions={actions.data}
           actionsError={actions.error}
+          communication={communication.data}
+          communicationError={communication.error}
+          isResponder={worksIncidents(me)}
           people={people.data}
           canEdit={worksIncidents(me) && (!owner || owner === me.user_id)}
           onChanged={refreshAll}

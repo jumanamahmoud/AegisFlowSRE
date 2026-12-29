@@ -12,6 +12,8 @@ export interface Me {
   time_zone?: string | null;
   /** AegisFlow found this person's Slack account (by email). */
   slack_linked?: boolean;
+  /** Status updates about incidents come by email too. */
+  status_emails?: boolean;
 }
 
 /** Which ways of paging are set up (GET /oncall/channels). */
@@ -1309,4 +1311,91 @@ export interface FeedbackSummary {
   }[];
   triage: { incidents: number; skipped: number; missed: number; category_changed: number; severity_changed: number };
   suggestions: { setting: string; name: string; current: number; suggested: number; why: string }[];
+}
+
+// --- Status updates, postmortems and action items (module 12, FR-25, FR-26) ---
+
+export type UpdateState = "investigating" | "fixing" | "watching" | "resolved";
+
+export interface IncidentUpdate {
+  id: string;
+  incident_id: string;
+  state: UpdateState;
+  body: string;
+  service_ids: string[];
+  ai_drafted: boolean;
+  published_at: string;
+  published_by_email: string | null;
+}
+
+/** The parts people write. The cause and fix are plain text, the others Markdown. */
+export interface PostmortemSections {
+  summary: string;
+  impact: string;
+  timeline: string;
+  root_cause: string;
+  fix: string;
+  went_well: string;
+  improve: string;
+}
+
+export interface Postmortem extends PostmortemSections {
+  incident_id: string;
+  status: "draft" | "published";
+  version: number;
+  suggested_actions: string[];
+  drafted_by_model: string | null;
+  updated_at: string;
+  updated_by: string;
+  published_at: string | null;
+  published_by: string | null;
+  /** What still has to be written before it can be published. */
+  missing: string[];
+}
+
+export type ActionItemStatus = "open" | "in_progress" | "done";
+
+export interface ActionItem {
+  id: string;
+  incident_id: string;
+  title: string;
+  owner_id: string;
+  owner_email: string | null;
+  /** YYYY-MM-DD */
+  due_on: string;
+  status: ActionItemStatus;
+  created_at: string;
+  done_at: string | null;
+}
+
+export interface ListedActionItem extends ActionItem {
+  incident_ref: string;
+  service_id: string;
+}
+
+export interface Communication {
+  postmortem: Postmortem | null;
+  /** Newest first. */
+  updates: IncidentUpdate[];
+  items: ActionItem[];
+  services: string[];
+  email_readers: number;
+}
+
+export interface StatusPageIncident {
+  incident_id: string;
+  ref: string;
+  service_ids: string[];
+  state: UpdateState;
+  started_at: string;
+  updates: Pick<IncidentUpdate, "id" | "state" | "body" | "published_at">[];
+}
+
+export interface StatusPageData {
+  services: { id: string; name: string; status: "working" | "problem" | "maintenance"; incident_id: string | null; until: string | null }[];
+  /** False when the service map couldn't be read, so services may be missing. */
+  services_known: boolean;
+  current: StatusPageIncident[];
+  /** Over within the last 14 days. */
+  recent: StatusPageIncident[];
 }

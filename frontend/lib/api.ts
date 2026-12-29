@@ -74,6 +74,14 @@ import type {
   Severity,
   StatusSummary,
   UserAccount,
+  ActionItem,
+  Communication,
+  IncidentUpdate,
+  ListedActionItem,
+  Postmortem,
+  PostmortemSections,
+  StatusPageData,
+  UpdateState,
 } from "./types";
 
 export class ApiError extends Error {
@@ -205,14 +213,13 @@ export class ApiClient {
     return this.request<Incident>(`/incidents/${encodeURIComponent(id)}`);
   }
 
-  /** Closing needs `resolution`, unless the cause and fix are already recorded (FR-12). */
+  /** Closing needs a published postmortem (FR-26). */
   changeStatus(
     id: string,
     status: IncidentStatus,
     note?: string,
-    resolution?: { root_cause: string; fix: string },
   ) {
-    const body: Record<string, unknown> = { status, ...resolution };
+    const body: Record<string, unknown> = { status };
     if (note?.trim()) body.note = note.trim();
     return this.request<Incident>(`/incidents/${encodeURIComponent(id)}/status`, {
       method: "PATCH",
@@ -351,6 +358,75 @@ export class ApiClient {
     return this.request<Deployment[]>(`/deployments?${qs.toString()}`);
   }
 
+  // --- status updates, postmortems and action items (docs/communication.md) ---
+
+  statusPage() {
+    return this.request<StatusPageData>("/status-page");
+  }
+
+  incidentCommunication(id: string) {
+    return this.request<Communication>(`/incidents/${encodeURIComponent(id)}/communication`);
+  }
+
+  /** An AI draft. Publishes nothing. `ai` is false when it is a standard sentence. */
+  draftUpdate(id: string, input: { state: UpdateState; service_ids: string[] }) {
+    return this.request<{ text: string; ai: boolean }>(`/incidents/${encodeURIComponent(id)}/updates/draft`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  publishUpdate(id: string, input: { state: UpdateState; service_ids: string[]; body: string; ai_drafted: boolean }) {
+    return this.request<IncidentUpdate>(`/incidents/${encodeURIComponent(id)}/updates`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  /** `version`: the one it replaces, 0 when there is none yet. */
+  draftPostmortem(id: string, version: number) {
+    return this.request<Postmortem>(`/incidents/${encodeURIComponent(id)}/postmortem/draft`, {
+      method: "POST",
+      body: JSON.stringify({ version }),
+    });
+  }
+
+  savePostmortem(id: string, sections: PostmortemSections, version: number) {
+    return this.request<Postmortem>(`/incidents/${encodeURIComponent(id)}/postmortem`, {
+      method: "PUT",
+      body: JSON.stringify({ ...sections, version }),
+    });
+  }
+
+  publishPostmortem(id: string, version: number) {
+    return this.request<Postmortem>(`/incidents/${encodeURIComponent(id)}/postmortem/publish`, {
+      method: "POST",
+      body: JSON.stringify({ version }),
+    });
+  }
+
+  listActionItems() {
+    return this.request<ListedActionItem[]>("/action-items");
+  }
+
+  addActionItem(incidentId: string, input: { title: string; owner_id: string; due_on: string }) {
+    return this.request<ActionItem>(`/incidents/${encodeURIComponent(incidentId)}/action-items`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  changeActionItem(id: string, changes: Partial<Pick<ActionItem, "title" | "owner_id" | "due_on" | "status">>) {
+    return this.request<ActionItem>(`/action-items/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(changes),
+    });
+  }
+
+  removeActionItem(id: string) {
+    return this.request<void>(`/action-items/${encodeURIComponent(id)}`, { method: "DELETE" });
+  }
+
   // --- actions with approval (docs/actions.md) ---
 
   incidentActions(id: string) {
@@ -446,7 +522,7 @@ export class ApiClient {
 
   /** Change your own name. */
   updateMe(
-    changes: string | { display_name?: string; time_zone?: string },
+    changes: string | { display_name?: string; time_zone?: string; status_emails?: boolean },
   ) {
     const body = typeof changes === "string" ? { display_name: changes } : changes;
     return this.request<Me>("/auth/me", { method: "PUT", body: JSON.stringify(body) });

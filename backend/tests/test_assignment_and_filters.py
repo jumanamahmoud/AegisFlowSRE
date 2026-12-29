@@ -16,7 +16,7 @@ from database.incident_store import IncidentStore
 from database.supabase_client import get_supabase
 from routers.admin import people_router
 from routers.incidents import router as incidents_router
-from tests.fakes import FakeSupabase
+from tests.fakes import FakeSupabase, publish_postmortem
 
 ALICE_ID = "00000000-0000-0000-0000-00000000000a"
 BOB_ID = "00000000-0000-0000-0000-00000000000b"
@@ -115,6 +115,7 @@ class TestOwnership:
         resp = env.client.patch(f"/incidents/{inc['id']}/status", json={"status": "resolved"})
         assert resp.json()["assigned_to"] == ALICE_ID
         other = env.incident(alert="Other", status="resolved")
+        publish_postmortem(env.db, other["id"])
         resp = env.client.patch(f"/incidents/{other['id']}/status", json={"status": "closed", "root_cause": "Pool too small", "fix": "Raised the pool size"})
         assert resp.status_code == 200 and resp.json()["assigned_to"] is None
 

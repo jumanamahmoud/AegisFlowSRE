@@ -27,7 +27,7 @@ from routers.knowledge import router as knowledge_router
 from services import ai_feedback, knowledge
 from services.incident_service import analyze_and_record
 from tests.conftest import make_pipeline_state
-from tests.fakes import FakeSupabase
+from tests.fakes import FakeSupabase, publish_postmortem
 from tests.test_pipeline import _base_state, _groq_completion, _pipeline_with_groq
 
 ADMIN = Principal(user_id="00000000-0000-0000-0000-00000000000a", email="admin@example.com", role=Role.ADMIN)
@@ -275,6 +275,8 @@ class TestRunbooksApi:
 
 class TestClosingNeedsCauseAndFix:
     def close(self, env, incident, **body):
+        if not env.db.tables.get("postmortems"):
+            publish_postmortem(env.db, incident["id"])
         return env.client.patch(f"/incidents/{incident['id']}/status", json={"status": "closed", **body})
 
     @pytest.mark.parametrize("body", [{}, {"root_cause": "Pool too small"}, {"fix": "Raised it"}])

@@ -145,6 +145,7 @@ beforeEach(() => {
     getAnalyses: vi.fn(async () => [analysis()]),
     incidentKnowledge: vi.fn(async () => ({ runbooks: [], past: [] })),
     incidentActions: vi.fn(async () => ({ actions: [], requests: [] })),
+    incidentCommunication: vi.fn(async () => ({ postmortem: null, updates: [], items: [], services: ["checkout-service"], email_readers: 0 })),
     incidentFeedback: vi.fn(async () => []),
     getTimeline: vi.fn(async () => [
       {
@@ -567,8 +568,14 @@ describe("Incident detail", () => {
   it("asks before closing, and offers reopening from Review in the menu", async () => {
     auth.api.getIncident.mockResolvedValue(incident({ status: "resolved" }));
     auth.api.changeStatus.mockResolvedValue(incident({ status: "open" }));
+    auth.api.incidentCommunication.mockResolvedValue({
+      postmortem: { status: "published", missing: [], suggested_actions: [], updated_at: "2026-12-22T12:00:00Z" },
+      updates: [], items: [], services: ["checkout-service"], email_readers: 0,
+    });
     render(<IncidentPage />);
-    await userEvent.click(await screen.findByRole("button", { name: "Close incident" }));
+    const close = await screen.findByRole("button", { name: "Close incident" });
+    await waitFor(() => expect(close).toBeEnabled());
+    await userEvent.click(close);
     const dialog = await screen.findByRole("alertdialog", { name: "Close this incident?" });
     await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(auth.api.changeStatus).not.toHaveBeenCalled();
@@ -831,11 +838,11 @@ describe("Incident tabs", () => {
     render(<IncidentPage />);
     expect(await screen.findByRole("region", { name: "Quick triage" })).toBeInTheDocument();
     expect(tabs().getAllByRole("link").map((a) => a.textContent)).toEqual([
-      "Overview", "Evidence", "Runbooks", "Remediation", "Postmortem",
+      "Overview", "Evidence", "Runbooks", "Remediation", "Postmortem & updates",
     ]);
     expect(tabs().getByRole("link", { name: "Overview" })).toHaveAttribute("aria-current", "page");
     expect(screen.queryByRole("region", { name: "Evidence" })).toBeNull();
-    for (const [name, region] of [["Evidence", "Evidence"], ["Runbooks", "Similar past incidents"], ["Remediation", "Actions"], ["Postmortem", "Postmortem"]]) {
+    for (const [name, region] of [["Evidence", "Evidence"], ["Runbooks", "Similar past incidents"], ["Remediation", "Actions"], ["Postmortem & updates", "Postmortem"]]) {
       await userEvent.click(tabs().getByRole("link", { name }));
       expect(await screen.findByRole("region", { name: region })).toBeInTheDocument();
       expect(screen.queryByRole("region", { name: "Quick triage" })).toBeNull();
@@ -913,9 +920,10 @@ describe("Incident tabs", () => {
     const report = within(await screen.findByRole("region", { name: "Postmortem" }));
     expect(report.getByRole("group", { name: "Time to pick up" })).toHaveTextContent("Under 1 min");
     expect(report.getByRole("group", { name: "Time to fix" })).toHaveTextContent("1 h 5 min");
-    expect(report.getByRole("group", { name: "Time to close" })).toHaveTextContent("2 h");
-    expect(report.getByText("v2.5.0 held connections")).toBeInTheDocument();
-    const taken = await report.findByRole("list");
+    expect(report.getByText(/· Closed .* \(2 h\)/)).toBeInTheDocument();
+    // Closed before postmortems were needed: what was written down then is still there.
+    expect(await report.findByText("v2.5.0 held connections")).toBeInTheDocument();
+    const taken = within(report.getByRole("region", { name: "Actions taken" })).getByRole("list");
     expect(within(taken).getAllByRole("listitem")).toHaveLength(1);
     expect(taken).toHaveTextContent("Why: Errors after the deploy");
     expect(taken).toHaveTextContent("approved by sam@example.com");

@@ -76,7 +76,7 @@ function useDesktopAlerts(items: AppNotification[] | undefined) {
       const shown = new Notification(n.title, { body: n.body ?? undefined, tag: n.id });
       shown.onclick = () => {
         window.focus();
-        if (n.incident_id) router.push(`/incidents/${n.incident_id}`);
+        if (n.incident_id) router.push(`/incidents/${n.incident_id}${n.kind === "page" ? "" : kindOf(n.kind).hash}`);
         shown.close();
       };
     }
@@ -84,6 +84,14 @@ function useDesktopAlerts(items: AppNotification[] | undefined) {
 }
 
 const APPROVAL = "Approval needed: ";
+
+/** What a notification that isn't a page is about, and where it leads. */
+const KINDS: Record<string, { label: string; open: string; hash: string }> = {
+  action: { label: "Action", open: "Open request", hash: "#remediation" },
+  update_reminder: { label: "Status update", open: "Write update", hash: "#postmortem-update" },
+  action_item: { label: "Action item", open: "Open action item", hash: "#postmortem-actions" },
+};
+const kindOf = (kind: string) => KINDS[kind] ?? KINDS.action;
 
 /** One notification: which incident, what about, and what to do next. */
 function NotificationItem({
@@ -157,7 +165,7 @@ function NotificationItem({
           {page ? (
             incident ? <SeverityBadge severity={incident.severity} /> : null
           ) : (
-            <Badge tone="info">{n.title.startsWith(APPROVAL) ? "Approval needed" : "Action"}</Badge>
+            <Badge tone="info">{n.title.startsWith(APPROVAL) ? "Approval needed" : kindOf(n.kind).label}</Badge>
           )}
         </span>
         <time dateTime={n.created_at} title={formatDateTime(n.created_at)} className="shrink-0 font-mono text-xs text-muted-foreground">
@@ -179,15 +187,15 @@ function NotificationItem({
             </Button>
           ) : null}
           <Link
-            href={`/incidents/${n.incident_id}${page ? "" : "#remediation"}`}
-            aria-label={`${page ? "Open incident" : "Open request"} ${ref ?? n.title}`}
+            href={`/incidents/${n.incident_id}${page ? "" : kindOf(n.kind).hash}`}
+            aria-label={`${page ? "Open incident" : kindOf(n.kind).open} ${ref ?? n.title}`}
             onClick={() => {
               onClose();
               if (!n.read_at) void onRead();
             }}
             className={buttonVariants({ size: "sm", variant: "outline" })}
           >
-            {page ? "Open incident" : "Open request"}
+            {page ? "Open incident" : kindOf(n.kind).open}
           </Link>
         </div>
       ) : null}
@@ -297,7 +305,7 @@ export function NotificationBell() {
             </ul>
           ) : (
             <p className="px-5 py-8 text-center text-sm text-muted-foreground">
-              {list.error ? `Couldn't load them: ${list.error}` : !list.data ? "Loading…" : "Nothing yet. Pages and approvals for you show up here."}
+              {list.error ? `Couldn't load them: ${list.error}` : !list.data ? "Loading…" : "Nothing yet. Pages, approvals and reminders for you show up here."}
             </p>
           )}
           <footer className="flex flex-wrap items-center justify-between gap-2 border-t bg-muted/50 px-5 py-3 text-sm">

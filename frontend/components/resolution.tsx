@@ -1,7 +1,8 @@
 "use client";
 
-// What really caused an incident and what fixed it (FR-12). Asked for when an
-// incident is closed, and shown to people who meet a similar one later.
+// What really caused an incident and what fixed it (FR-12), shown to people who
+// meet a similar one later. The postmortem records both now; this is for
+// incidents closed before postmortems were needed.
 
 import { useState } from "react";
 
@@ -31,18 +32,15 @@ export function ResolutionFields({
   value,
   onChange,
   idPrefix,
-  firstRef,
 }: {
   value: Resolution;
   onChange: (value: Resolution) => void;
   idPrefix: string;
-  firstRef?: React.RefObject<HTMLTextAreaElement | null>;
 }) {
   return (
     <div className="space-y-3 text-foreground">
       <Field label="What caused it?" htmlFor={`${idPrefix}-cause`} hint="The real cause, even if the AI said something else.">
         <Textarea
-          ref={firstRef}
           id={`${idPrefix}-cause`}
           className="min-h-20"
           maxLength={2000}

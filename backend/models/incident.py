@@ -113,6 +113,15 @@ class AuditEventType(str, Enum):
     # What administrators allow. Not tied to an incident.
     SERVICE_ACTION_CREATED = "service_action.created"
     SERVICE_ACTION_UPDATED = "service_action.updated"
+    # Phase 12: status updates, postmortems and action items (FR-25, FR-26)
+    UPDATE_PUBLISHED = "update.published"
+    POSTMORTEM_DRAFTED = "postmortem.drafted"
+    POSTMORTEM_SAVED = "postmortem.saved"
+    POSTMORTEM_PUBLISHED = "postmortem.published"
+    POSTMORTEM_CORRECTED = "postmortem.corrected"  # changed after it was published
+    ACTION_ITEM_ADDED = "action_item.added"
+    ACTION_ITEM_UPDATED = "action_item.updated"
+    ACTION_ITEM_REMOVED = "action_item.removed"
     ANALYSIS_SAVED = "analysis.saved"
     ANALYSIS_FAILED = "analysis.failed"
     USER_ROLE_CHANGED = "user.role_changed"

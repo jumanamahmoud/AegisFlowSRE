@@ -209,7 +209,7 @@ class TestAuthHttp:
         assert resp.status_code == 200
         assert resp.json() == {"user_id": uid, "email": "alice@example.com", "role": "responder",
                                "display_name": None, "time_zone": None,
-                               "slack_linked": False}
+                               "slack_linked": False, "status_emails": False}
 
     def test_me_saves_a_valid_time_zone(self):
         uid, token = self.add_user("responder", "alice@example.com")

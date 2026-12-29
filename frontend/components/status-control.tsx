@@ -7,10 +7,9 @@
 import { Menu } from "@base-ui/react/menu";
 import { cn } from "cn";
 import { ChevronDown } from "lucide-react";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useState } from "react";
 
-import { ResolutionFields, resolutionOf, resolutionReady } from "@/components/resolution";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ApiError } from "@/lib/api";
 import { useAuth, useMe, worksIncidents } from "@/lib/auth";
@@ -36,14 +35,18 @@ const OTHER_LABELS: Partial<Record<IncidentStatus, string>> = {
 /**
  * The incident page's status control (FR-15): one button for the usual next
  * step (Pick up → Move to Review → Close), plus a menu for the rarer moves,
- * such as reopening from Review. Closing asks what caused it and what fixed it (FR-12). Viewers, and closed
+ * such as reopening from Review. Until its postmortem is published an incident can't be
+ * closed (FR-26), so the button leads there instead. Viewers, and closed
  * incidents, get nothing here (the status badge shows where it stands).
  */
 export function NextStepControl({
   incident,
+  postmortem,
   onChanged,
 }: {
-  incident: Pick<Incident, "id" | "status" | "root_cause" | "fix">;
+  incident: Pick<Incident, "id" | "status">;
+  /** Left out when it couldn't be loaded: the backend then says what is missing. */
+  postmortem?: "loading" | "none" | "draft" | "published";
   onChanged?: (updated: Incident) => void;
 }) {
   const { api } = useAuth();
@@ -51,8 +54,6 @@ export function NextStepControl({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmClose, setConfirmClose] = useState(false);
-  const [resolution, setResolution] = useState(() => resolutionOf(incident));
-  const causeRef = useRef<HTMLTextAreaElement>(null);
   const cancelClose = useCallback(() => setConfirmClose(false), []);
 
   const step = NEXT_STEP[incident.status];
@@ -63,13 +64,7 @@ export function NextStepControl({
     setSaving(true);
     setError(null);
     try {
-      const updated =
-        target === "closed"
-          ? await api.changeStatus(incident.id, target, undefined, {
-              root_cause: resolution.root_cause.trim(),
-              fix: resolution.fix.trim(),
-            })
-          : await api.changeStatus(incident.id, target);
+      const updated = await api.changeStatus(incident.id, target);
       onChanged?.(updated);
     } catch (err) {
       setError(err instanceof ApiError ? err.detail : "Couldn't change the status.");
@@ -79,25 +74,33 @@ export function NextStepControl({
   }
 
   function choose(target: IncidentStatus) {
-    if (target === "closed") {
-      // Start from what is recorded, unless something was already typed here.
-      if (!resolution.root_cause && !resolution.fix) setResolution(resolutionOf(incident));
-      setConfirmClose(true);
-    } else void change(target);
+    if (target === "closed") setConfirmClose(true);
+    else void change(target);
   }
+  const unfinished = step.to === "closed" && (postmortem === "none" || postmortem === "draft");
 
   return (
     <div className="flex flex-col items-end gap-1">
       <div className="flex">
-        <Button
-          size="lg"
-          disabled={saving}
-          title={step.title}
-          onClick={() => choose(step.to)}
-          className={cn("rounded-lg px-4", others.length && "rounded-r-none")}
-        >
-          {saving ? "Saving…" : step.label}
-        </Button>
+        {unfinished ? (
+          <a
+            href="#postmortem"
+            title="An incident can be closed once its postmortem is published"
+            className={cn(buttonVariants({ size: "lg" }), "rounded-lg px-4", others.length && "rounded-r-none")}
+          >
+            {postmortem === "none" ? "Write the postmortem" : "Finish the postmortem"}
+          </a>
+        ) : (
+          <Button
+            size="lg"
+            disabled={saving || (step.to === "closed" && postmortem === "loading")}
+            title={step.title}
+            onClick={() => choose(step.to)}
+            className={cn("rounded-lg px-4", others.length && "rounded-r-none")}
+          >
+            {saving ? "Saving…" : step.label}
+          </Button>
+        )}
         {others.length ? (
           <Menu.Root>
             <Menu.Trigger
@@ -135,20 +138,13 @@ export function NextStepControl({
         title="Close this incident?"
         confirmLabel="Yes, close it"
         destructive
-        wide
-        initialFocus={causeRef}
-        confirmDisabled={!resolutionReady(resolution)}
         onCancel={cancelClose}
         onConfirm={() => {
           setConfirmClose(false);
           void change("closed");
         }}
       >
-        <p className="mb-4">
-          A closed incident can&apos;t be reopened. Write down what happened, so the next person who meets this problem
-          can fix it faster.
-        </p>
-        <ResolutionFields value={resolution} onChange={setResolution} idPrefix="close" firstRef={causeRef} />
+        A closed incident can&apos;t be reopened. Its postmortem and action items stay here.
       </ConfirmDialog>
     </div>
   );

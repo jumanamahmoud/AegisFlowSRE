@@ -22,7 +22,7 @@ from routers.services import router as services_router
 from services.analysis_queue import AnalysisQueue, get_analysis_queue
 from tests.conftest import make_pipeline_state
 from tests.fake_graph import FakeServiceGraph
-from tests.fakes import FakeSupabase
+from tests.fakes import FakeSupabase, publish_postmortem
 
 ADMIN = Principal(user_id="00000000-0000-0000-0000-00000000000a", email="admin@example.com", role=Role.ADMIN)
 RESPONDER = Principal(user_id="00000000-0000-0000-0000-00000000000b", email="alice@example.com", role=Role.RESPONDER)
@@ -342,6 +342,7 @@ class TestTriageCorrection:
         assert env.client.patch(f"/incidents/{inc_id}/triage", json={"incident_category": "network"}).status_code == 422
         assert env.client.patch(f"/incidents/{inc_id}/triage", json={"severity": "Low", "note": "x" * 2001}).status_code == 422
         assert self.corrections(env) == []
+        publish_postmortem(env.db, inc_id)
         for target in ("mitigating", "resolved", "closed"):
             assert env.client.patch(f"/incidents/{inc_id}/status", json={"status": target, "root_cause": "Pool too small", "fix": "Raised the pool size"}).status_code == 200
         assert env.client.patch(f"/incidents/{inc_id}/triage", json={"severity": "Low"}).status_code == 409
@@ -413,6 +414,7 @@ class TestRequestAI:
         IncidentStore(env.db).enqueue_analysis(inc_id, actor="x")  # one already waiting
         assert env.client.post(f"/incidents/{inc_id}/ai-analysis").status_code == 409
         IncidentStore(env.db).finish_analysis(inc_id, "completed")
+        publish_postmortem(env.db, inc_id)
         for target in ("mitigating", "resolved", "closed"):
             env.client.patch(f"/incidents/{inc_id}/status", json={"status": target, "root_cause": "Pool too small", "fix": "Raised the pool size"})
         assert env.client.post(f"/incidents/{inc_id}/ai-analysis").status_code == 409

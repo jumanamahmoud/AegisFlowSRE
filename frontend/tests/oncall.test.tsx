@@ -447,6 +447,20 @@ describe("Notifications", () => {
     expect(screen.queryByRole("dialog", { name: "Notifications" })).toBeNull();
   });
 
+  it.each([
+    ["update_reminder", "Status update", "Write update INC-418", "#postmortem-update"],
+    ["action_item", "Action item", "Open action item INC-418", "#postmortem-actions"],
+  ])("sends %s to where it is dealt with", async (kind, label, link, hash) => {
+    auth.state.me = RESPONDER;
+    auth.api.notifications = vi.fn(async () => ({ unread: 1, items: [
+      { ...page("n1"), kind, title: "Tell people", body: null, incident: incident(), paging: null },
+    ] }));
+    auth.api.listPeople = vi.fn(async () => []);
+    const panel = await open();
+    expect(panel.getByText(label)).toBeInTheDocument();
+    expect(panel.getByRole("link", { name: link })).toHaveAttribute("href", `/incidents/i1${hash}`);
+  });
+
   it("pops up a desktop notification for new pages only", async () => {
     const shown: string[] = [];
     class FakeNotification {

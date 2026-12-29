@@ -59,6 +59,49 @@ function SlackLink() {
   );
 }
 
+/** Status updates by email (FR-25): off until you ask for them. */
+export function StatusEmailSettings() {
+  const me = useMe();
+  const { api, refreshMe } = useAuth();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function change(on: boolean) {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.updateMe({ status_emails: on });
+      await refreshMe();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.detail : "Couldn't save it.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Card>
+      <CardHeader title="Status updates" description="What responders tell people about an incident" />
+      <CardBody className="space-y-3 text-sm">
+        <label className="flex items-start gap-2">
+          <input
+            type="checkbox"
+            className="mt-0.5"
+            checked={!!me.status_emails}
+            disabled={busy}
+            onChange={(e) => void change(e.target.checked)}
+          />
+          <span>
+            Email me every status update
+            <span className="block text-muted-foreground">They are always on the Status page too.</span>
+          </span>
+        </label>
+        {error ? <Alert tone="danger">{error}</Alert> : null}
+      </CardBody>
+    </Card>
+  );
+}
+
 /** Your time zone (from the browser) and desktop notifications for pages. */
 export function NotificationSettings() {
   const me = useMe();

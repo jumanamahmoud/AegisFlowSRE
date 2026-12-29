@@ -95,11 +95,10 @@ but can still be read and restored. Changes are listed in Settings › History u
 
 ## Cause and fix
 
-Closing an incident asks **What caused it?** and **What fixed it?** Both are needed;
-for a false alarm, say that nothing needed fixing. They can also be written while the
-incident is Mitigating or in Review, and corrected after it is closed. The responder
-working on the incident writes them, or any responder if nobody has it. Moving to
-Review, on the dashboard or from Slack, doesn't ask.
+An incident is closed once its **postmortem** is published (docs/communication.md).
+The postmortem says what caused it and what fixed it, and publishing it saves both on
+the incident. Both are needed; for a false alarm, say that nothing needed fixing.
+Moving to Review, on the dashboard or from Slack, doesn't ask for anything.
 
 Incidents closed before this was added have neither. Add them on the incident's
 **Cause and fix** card: only then can the AI use them.
@@ -169,7 +168,7 @@ work, but runbooks and feedback show an error and **incidents can't be closed**.
 | `GET /incidents/{id}/knowledge` | viewer | runbooks and past incidents that fit |
 | `POST /incidents/{id}/runbook-checks` | responder | answer the checks again |
 | `PUT /incidents/{id}/resolution` | responder | write the cause and fix |
-| `PATCH /incidents/{id}/status` | responder | closing takes `root_cause` and `fix` |
+| `PATCH /incidents/{id}/status` | responder | change the status; closing needs a published postmortem |
 | `GET /incidents/{id}/feedback` | viewer | answers about its analyses |
 | `PUT /incidents/{id}/analyses/{analysis_id}/feedback` | responder | give or change an answer |
 | `GET /admin/ai-feedback?days=90` | admin | summary and suggestions |

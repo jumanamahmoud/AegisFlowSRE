@@ -52,7 +52,9 @@ from core.auth import Principal, Role, RoleLookup, get_current_user, get_role_lo
 from engine.oncall import valid_zone
 from core.reauth import PasswordCheck, get_password_check
 from database.alert_store import utc_iso
+from database.communication_store import MIGRATION as COMMUNICATION_MIGRATION
 from database.incident_store import IncidentStore
+from database.knowledge_store import not_migrated
 from database.oncall_store import OncallStore, leave_oncall
 from services.history import AREA_OF as HISTORY_AREA_OF, AREAS as HISTORY_AREAS, summary as history_summary
 from database.supabase_client import get_supabase
@@ -77,12 +79,15 @@ class MeResponse(BaseModel):
     time_zone: Optional[str] = None
     #: AegisFlow has found this person's Slack account (by their email).
     slack_linked: bool = False
+    #: Status updates about incidents come by email too (FR-25).
+    status_emails: bool = False
 
 
 class AccountUpdate(BaseModel):
     """Any of these; a field left out stays as it is."""
     display_name: Optional[str] = Field(default=None, min_length=1, max_length=80)
     time_zone: Optional[str] = Field(default=None, min_length=1, max_length=64)
+    status_emails: Optional[bool] = None
 
 
 _EMAIL_PATTERN = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
@@ -137,7 +142,8 @@ def _display_name(sb: Client, user_id: str) -> str | None:
 def _me(user: Principal, account: dict) -> MeResponse:
     return MeResponse(user_id=user.user_id, email=user.email, role=user.role,
                       display_name=account.get("display_name"), time_zone=account.get("time_zone"),
-                      slack_linked=bool(account.get("slack_user_id")))
+                      slack_linked=bool(account.get("slack_user_id")),
+                      status_emails=bool(account.get("status_emails")))
 
 
 @auth_router.get("/me", response_model=MeResponse)
@@ -166,9 +172,18 @@ def update_me(
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="That isn't a time zone AegisFlow knows")
         zone_name = payload.time_zone
     wanted = {"display_name": name, "time_zone": zone_name}
+    if payload.status_emails is not None:
+        wanted["status_emails"] = payload.status_emails
     changes = {k: v for k, v in wanted.items() if v != account.get(k)}
     if changes:
-        sb.table("user_roles").update(changes).eq("user_id", user.user_id).execute()
+        try:
+            sb.table("user_roles").update(changes).eq("user_id", user.user_id).execute()
+        except Exception as exc:
+            if "status_emails" in changes and not_migrated(exc):
+                raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=(
+                    "Emails can't be turned on yet: an administrator needs to apply "
+                    f"supabase/migrations/{COMMUNICATION_MIGRATION}"))
+            raise
     if "display_name" in changes:
         IncidentStore(sb).append_event(None, AuditEventType.USER_RENAMED,
                                        {"user_id": user.user_id, "from": previous, "to": name}, actor=user.actor)

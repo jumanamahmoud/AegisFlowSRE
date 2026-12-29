@@ -373,30 +373,16 @@ describe("Known failures", () => {
 });
 
 describe("Cause and fix", () => {
-  it("must both be written before closing", async () => {
-    render(<NextStepControl incident={incident({ status: "resolved" })} />);
+  it("an incident can only be closed once its postmortem is published", async () => {
+    const { rerender } = render(<NextStepControl incident={incident({ status: "resolved" })} postmortem="none" />);
+    expect(screen.getByRole("link", { name: "Write the postmortem" })).toHaveAttribute("href", "#postmortem");
+    rerender(<NextStepControl incident={incident({ status: "resolved" })} postmortem="draft" />);
+    expect(screen.getByRole("link", { name: "Finish the postmortem" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Close incident" })).toBeNull();
+    rerender(<NextStepControl incident={incident({ status: "resolved" })} postmortem="published" />);
     await userEvent.click(screen.getByRole("button", { name: "Close incident" }));
-    const dialog = await screen.findByRole("alertdialog");
-    const confirm = within(dialog).getByRole("button", { name: "Yes, close it" });
-    expect(screen.getByLabelText("What caused it?")).toHaveFocus();
-    expect(confirm).toBeDisabled();
-    await userEvent.type(screen.getByLabelText("What caused it?"), "Pool too small");
-    expect(confirm).toBeDisabled();
-    await userEvent.type(screen.getByLabelText("What fixed it?"), "Raised it");
-    await userEvent.click(confirm);
-    await waitFor(() =>
-      expect(auth.api.changeStatus).toHaveBeenCalledWith("inc-1", "closed", undefined, {
-        root_cause: "Pool too small",
-        fix: "Raised it",
-      }),
-    );
-  });
-
-  it("starts from what was already written", async () => {
-    render(<NextStepControl incident={incident({ status: "resolved", root_cause: "Pool too small", fix: "Raised it" })} />);
-    await userEvent.click(screen.getByRole("button", { name: "Close incident" }));
-    expect(await screen.findByLabelText("What fixed it?")).toHaveValue("Raised it");
-    expect(screen.getByRole("button", { name: "Yes, close it" })).toBeEnabled();
+    await userEvent.click(await screen.findByRole("button", { name: "Yes, close it" }));
+    await waitFor(() => expect(auth.api.changeStatus).toHaveBeenCalledWith("inc-1", "closed"));
   });
 
   it("can be added to an incident that is already closed", async () => {

@@ -32,7 +32,7 @@ from routers.incidents import router as incidents_router
 from routers.topology import router as topology_router
 from services.analysis_queue import AnalysisQueue, get_analysis_queue
 from tests.conftest import make_pipeline_state
-from tests.fakes import FakeSupabase
+from tests.fakes import FakeSupabase, publish_postmortem
 
 _neo4j_patch.stop()
 
@@ -331,6 +331,7 @@ class TestStatusLifecycle(_IncidentsTestBase):
 
     def test_full_happy_path(self):
         incident_id = self._create()["id"]
+        publish_postmortem(self.db, incident_id)
         for status in ("mitigating", "resolved", "closed"):
             resp = self._patch(incident_id, status, root_cause="Pool too small", fix="Raised the pool size")
             assert resp.status_code == 200, resp.text
@@ -364,6 +365,7 @@ class TestStatusLifecycle(_IncidentsTestBase):
 
     def test_closed_is_terminal(self):
         incident_id = self._create()["id"]
+        publish_postmortem(self.db, incident_id)
         for status in ("mitigating", "resolved", "closed"):
             assert self._patch(incident_id, status, root_cause="Pool too small", fix="Raised it").status_code == 200
         assert self._patch(incident_id, "open").status_code == 409

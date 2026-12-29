@@ -1,7 +1,7 @@
 // Plain-language labels and formatting for the dashboard (NFR usability).
 
 import { getPreferences } from "@/lib/preferences";
-import type { AnalysisStatus, AuditEvent, Disposition, Incident, IncidentStatus, Verdict } from "./types";
+import type { AnalysisStatus, AuditEvent, Disposition, Incident, IncidentStatus, UpdateState, Verdict } from "./types";
 
 export type Tone = "neutral" | "info" | "success" | "warning" | "danger";
 
@@ -379,6 +379,14 @@ export function durationText(minutes: number): string {
   return small ? `${big} ${bigUnit} ${small} ${smallUnit}` : `${big} ${bigUnit}`;
 }
 
+/** Where things stand, in a status update. */
+export const UPDATE_STATES: Record<UpdateState, string> = {
+  investigating: "Looking into it",
+  fixing: "Fixing it",
+  watching: "Fix in, checking it",
+  resolved: "Resolved",
+};
+
 const EVENT_LABELS: Record<string, string> = {
   "incident.created": "Incident opened",
   "incident.status_changed": "Status changed",
@@ -416,6 +424,14 @@ const EVENT_LABELS: Record<string, string> = {
   "action.expired": "Action ran out of time",
   "action.finished": "Action finished",
   "action.checked": "Checked whether the action worked",
+  "update.published": "Status update posted",
+  "postmortem.drafted": "Postmortem drafted",
+  "postmortem.saved": "Postmortem draft changed",
+  "postmortem.published": "Postmortem published",
+  "postmortem.corrected": "Published postmortem corrected",
+  "action_item.added": "Action item added",
+  "action_item.updated": "Action item changed",
+  "action_item.removed": "Action item removed",
   "incident.assigned": "Assignee changed",
   "incident.paged": "On-call paged",
   "incident.page_skipped": "Escalation step skipped",
@@ -539,6 +555,22 @@ export function eventDetail(event: Pick<AuditEvent, "event_type" | "payload">): 
     case "analysis.feedback_given": {
       const comment = str(p.comment);
       return [VERDICT_LABELS[str(p.verdict) as Verdict], comment && `"${comment}"`].filter(Boolean).join(" · ") || null;
+    }
+    case "update.published":
+      return [UPDATE_STATES[str(p.state) as UpdateState], str(p.body)].filter(Boolean).join(": ");
+    case "postmortem.drafted":
+      return p.model ? "By the AI" : "From the timeline, without the AI";
+    case "action_item.added":
+    case "action_item.removed":
+      return [str(p.title), str(p.owner), str(p.due_on) && `due ${p.due_on}`].filter(Boolean).join(" · ");
+    case "action_item.updated": {
+      const c = (p.changes ?? {}) as Record<string, unknown>;
+      const said = [
+        c.status && `now ${String(c.status).replace("_", " ")}`,
+        c.owner && `owner ${c.owner}`,
+        c.due_on && `due ${c.due_on}`,
+      ].filter(Boolean);
+      return [str(p.title), ...said].filter(Boolean).join(" · ");
     }
     case "incident.paging_stopped":
       return str(p.reason);

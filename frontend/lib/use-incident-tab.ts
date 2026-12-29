@@ -7,7 +7,7 @@ export const INCIDENT_TABS = [
   { id: "evidence", label: "Evidence" },
   { id: "runbooks", label: "Runbooks" },
   { id: "remediation", label: "Remediation" },
-  { id: "postmortem", label: "Postmortem" },
+  { id: "postmortem", label: "Postmortem & updates" },
 ] as const;
 
 export type IncidentTab = (typeof INCIDENT_TABS)[number]["id"];

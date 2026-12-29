@@ -1,7 +1,12 @@
 "use client";
 
-import { NotificationSettings } from "@/components/notification-settings";
+import { NotificationSettings, StatusEmailSettings } from "@/components/notification-settings";
 
 export default function NotificationsSettingsPage() {
-  return <NotificationSettings />;
+  return (
+    <div className="space-y-6">
+      <NotificationSettings />
+      <StatusEmailSettings />
+    </div>
+  );
 }

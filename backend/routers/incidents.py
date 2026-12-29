@@ -63,12 +63,15 @@ from models.incident import IncidentStatus, InvalidTransitionError
 from database.knowledge_store import MIGRATION as KNOWLEDGE_MIGRATION, not_migrated
 from database.oncall_store import OncallStore
 from routers.admin import _emails_by_id, assignable_people
+from routers.communication import not_set_up as postmortems_not_set_up
+from services.communication import wake as wake_communication
 from services.escalation import _missing_tables
 from services.escalation import PAGEABLE_SEVERITIES, wake as wake_escalation
 from services.incident_actions import (
     NotOwnerError,
     NotPickedUpError,
     NotStartedError,
+    PostmortemNeededError,
     ResolutionNeededError,
     change_status,
     hand_over,
@@ -217,7 +220,8 @@ Explanation = Annotated[str, StringConstraints(strip_whitespace=True, min_length
 
 
 class StatusChangeRequest(BaseModel):
-    """Closing needs ``root_cause`` and ``fix``, unless they are already recorded."""
+    """Closing needs a published postmortem, which already recorded the
+    ``root_cause`` and ``fix``; giving them here replaces them."""
 
     status: IncidentStatus
     note: Optional[str] = Field(default=None, max_length=2000)
@@ -569,7 +573,8 @@ def change_incident_status(
     """PATCH /incidents/{incident_id}/status — Lifecycle transition (FR-15).
 
     409 when the move is not allowed or the status changed concurrently.
-    422 when closing without the real cause and the fix (FR-12).
+    422 when closing without a published postmortem (FR-26), or without the
+    real cause and the fix (FR-12), which publishing it records.
     The first responder to change an unclaimed incident picks it up; after
     that only they can change it (403 for anyone else) until they hand it over
     (FR-16).
@@ -579,7 +584,7 @@ def change_incident_status(
                                 actor=user.actor, note=payload.note, root_cause=payload.root_cause, fix=payload.fix)
     except IncidentNotFoundError:
         raise _not_found()
-    except ResolutionNeededError as exc:
+    except (ResolutionNeededError, PostmortemNeededError) as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
     except NotOwnerError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
@@ -587,8 +592,9 @@ def change_incident_status(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     except Exception as exc:
         if not_migrated(exc):
-            raise _knowledge_not_set_up()
+            raise postmortems_not_set_up() if "postmortems" in str(exc) else _knowledge_not_set_up()
         raise
+    wake_communication()  # reminders to tell people
     if payload.status == IncidentStatus.MITIGATING:
         wake_escalation()  # picked up: stop paging now, not at the next pass
     refresh_slack_later(incident_id)  # the Slack messages show the new status
