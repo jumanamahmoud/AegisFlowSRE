@@ -6,6 +6,8 @@ import type {
   FeedbackSummary,
   CheckOptions,
   IncidentKnowledge,
+  Report,
+  ReportPeriod,
   Runbook,
   ActionRequest,
   ActionSettings,
@@ -356,6 +358,21 @@ export class ApiClient {
     const qs = new URLSearchParams({ limit: String(limit) });
     if (serviceId) qs.set("service_id", serviceId);
     return this.request<Deployment[]>(`/deployments?${qs.toString()}`);
+  }
+
+  // --- reports (docs/reports.md) ---
+
+  report(period: ReportPeriod, timeZone: string | null) {
+    const params = new URLSearchParams(Object.entries(period).map(([k, v]) => [k, String(v)]));
+    if (timeZone) params.set("time_zone", timeZone);
+    return this.request<Report>(`/reports?${params}`);
+  }
+
+  leaveOutOfReports(id: string, leftOut: boolean) {
+    return this.request<{ left_out: boolean }>(`/incidents/${encodeURIComponent(id)}/left-out-of-reports`, {
+      method: "PUT",
+      body: JSON.stringify({ left_out: leftOut }),
+    });
   }
 
   // --- status updates, postmortems and action items (docs/communication.md) ---

@@ -423,6 +423,18 @@ class IncidentStore:
         )
         return rows[0]
 
+    def leave_out_of_reports(self, incident_id: str, left_out: bool, actor: str) -> bool:
+        """Leave it out of the reports, or count it again (FR-27). Saying the
+        same thing twice changes nothing."""
+        if bool(self.get_incident(incident_id).get("left_out_of_reports")) == left_out:
+            return left_out
+        rows = (self._sb.table(INCIDENTS).update({"left_out_of_reports": left_out}).eq("id", incident_id)
+                .eq("left_out_of_reports", not left_out).execute().data)
+        if rows:  # else someone else just did the same
+            self.append_event(incident_id, AuditEventType.INCIDENT_LEFT_OUT if left_out
+                              else AuditEventType.INCIDENT_COUNTED, actor=actor)
+        return left_out
+
     def record_resolution(self, incident_id: str, root_cause: str, fix: str, actor: str) -> dict:
         """Write down what caused the incident and what fixed it (FR-12), on
         the timeline with what it said before. Unchanged text writes nothing."""

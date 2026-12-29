@@ -25,13 +25,13 @@ function after(from: string, to: string): string {
   return minutes < 1 ? "Under 1 min" : durationText(minutes);
 }
 
-/** When it was first picked up: the stored time, else what the timeline says. */
+/** When it was first picked up, from the timeline as in the reports; the stored time can be a migration's. */
 export function pickedUpAt(incident: Incident, events: AuditEvent[] | undefined): string | null {
-  if (incident.acknowledged_at) return incident.acknowledged_at;
   const times = (events ?? [])
     .filter((e) => e.event_type === "incident.status_changed" && ["mitigating", "acknowledged"].includes(String(e.payload.to)))
+    .filter((e) => e.actor !== "system:migration")
     .map((e) => e.occurred_at);
-  return times.sort()[0] ?? null;
+  return times.sort()[0] ?? incident.acknowledged_at ?? null;
 }
 
 /** One figure about the incident, tinted, inside the postmortem card. */

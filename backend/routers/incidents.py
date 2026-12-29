@@ -175,6 +175,8 @@ class IncidentResponse(BaseModel):
     fix: Optional[str] = None
     resolution_recorded_at: Optional[str] = None
     resolution_recorded_by: Optional[str] = None
+    # Phase 13: doesn't count in the reports (FR-27)
+    left_out_of_reports: bool = False
     # Only with ?with_intake=true on the list
     intake: Optional[IntakeCountResponse] = None
     #: On the list: who is being paged for it right now (names), if anyone.

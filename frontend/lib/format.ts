@@ -379,6 +379,12 @@ export function durationText(minutes: number): string {
   return small ? `${big} ${bigUnit} ${small} ${smallUnit}` : `${big} ${bigUnit}`;
 }
 
+/** A length in seconds: "45 sec", "19 min", "3 h 5 min"; a dash when there is none. */
+export function secondsText(seconds: number | null): string {
+  if (seconds === null) return "–";
+  return seconds < 60 ? `${Math.round(seconds)} sec` : durationText(Math.round(seconds / 60));
+}
+
 /** Where things stand, in a status update. */
 export const UPDATE_STATES: Record<UpdateState, string> = {
   investigating: "Looking into it",
@@ -425,6 +431,8 @@ const EVENT_LABELS: Record<string, string> = {
   "action.finished": "Action finished",
   "action.checked": "Checked whether the action worked",
   "update.published": "Status update posted",
+  "incident.left_out_of_reports": "Left out of the reports",
+  "incident.counted_in_reports": "Counted in the reports again",
   "postmortem.drafted": "Postmortem drafted",
   "postmortem.saved": "Postmortem draft changed",
   "postmortem.published": "Postmortem published",

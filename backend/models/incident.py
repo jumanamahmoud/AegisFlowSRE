@@ -122,6 +122,8 @@ class AuditEventType(str, Enum):
     ACTION_ITEM_ADDED = "action_item.added"
     ACTION_ITEM_UPDATED = "action_item.updated"
     ACTION_ITEM_REMOVED = "action_item.removed"
+    INCIDENT_LEFT_OUT = "incident.left_out_of_reports"
+    INCIDENT_COUNTED = "incident.counted_in_reports"  # after it was left out
     ANALYSIS_SAVED = "analysis.saved"
     ANALYSIS_FAILED = "analysis.failed"
     USER_ROLE_CHANGED = "user.role_changed"

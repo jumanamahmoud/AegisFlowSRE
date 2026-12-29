@@ -30,6 +30,7 @@ import { AnalysisFeedbackControl } from "@/components/ai-feedback";
 import { knowledgeTags, PastIncidentsCard, RunbooksCard } from "@/components/knowledge";
 import { Markdown, tagsIn } from "@/components/markdown";
 import { PostmortemPanel } from "@/components/postmortem";
+import { IncidentInReports } from "@/components/report-leave-out";
 import { IncidentPagingCard } from "@/components/oncall";
 import { ServiceFactsCard, TierBadge } from "@/components/service-facts";
 import { NextStepControl } from "@/components/status-control";
@@ -375,6 +376,7 @@ function IncidentDetail() {
                   : null
               }
             />
+            <IncidentInReports incident={incident} canChange={worksIncidents(me)} onChanged={refreshAll} />
           </aside>
         </div>
       </div>

@@ -58,6 +58,7 @@ _DEFAULTS = {
         "review_reasons": [],
         "reviewed_at": None,
         "reviewed_by": None,
+        "left_out_of_reports": False,
         "created_at": _now(),
         "updated_at": _now(),
     },

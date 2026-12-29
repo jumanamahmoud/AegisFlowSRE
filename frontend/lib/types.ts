@@ -104,6 +104,8 @@ export interface Incident {
   fix?: string | null;
   resolution_recorded_at?: string | null;
   resolution_recorded_by?: string | null;
+  /** A responder left it out of the reports (FR-27). */
+  left_out_of_reports?: boolean;
   /** How many alerts and tickets fed it (only when listed with with_intake). */
   intake?: { alerts: number; tickets: number } | null;
   /** On the list: names of the people being paged for it right now. */
@@ -1399,3 +1401,78 @@ export interface StatusPageData {
   /** Over within the last 14 days. */
   recent: StatusPageIncident[];
 }
+
+/** Times in a report: medians, with the slowest beside them. */
+export interface ReportTimes {
+  /** How many incidents have this time. */
+  count: number;
+  median_seconds: number | null;
+  slowest_seconds: number | null;
+  slowest_id: string | null;
+  slowest_ref: string | null;
+}
+
+export interface ReportSummary {
+  opened: number;
+  pick_up: ReportTimes;
+  fix: ReportTimes;
+  not_picked_up: number;
+  /** Picked up, but not in Review yet. */
+  not_fixed: number;
+  paged: number;
+  /** Paged past the first step. */
+  escalated: number;
+  triaged: number;
+  ai_ran: number;
+  corrected: number;
+  /** A person raised it to High or Critical. */
+  rated_low: number;
+  rated_low_without_ai: number;
+}
+
+/** One day or week of a report; both days included. */
+export interface ReportBucket {
+  from: string;
+  to: string;
+  opened: number;
+  pick_up: ReportTimes;
+  fix: ReportTimes;
+}
+
+export interface ReportIncident {
+  id: string;
+  ref: string;
+  alert: string;
+  service_id: string;
+  severity: string;
+  category: string | null;
+  status: IncidentStatus;
+  opened_at: string;
+  picked_up_at: string | null;
+  pick_up_seconds: number | null;
+  fixed_at: string | null;
+  fix_seconds: number | null;
+  paged: boolean;
+  escalated: boolean;
+  left_out: boolean;
+}
+
+/** GET /reports: the incidents opened in a period, and the same number of days before it. */
+export interface Report {
+  from: string;
+  to: string;
+  days: number;
+  time_zone: string;
+  /** Listed in `incidents`, but counted nowhere. */
+  left_out: number;
+  totals: ReportSummary;
+  before: ReportSummary;
+  by: "day" | "week";
+  buckets: ReportBucket[];
+  services: ({ name: string } & ReportSummary)[];
+  severities: ({ name: string } & ReportSummary)[];
+  incidents: ReportIncident[];
+}
+
+/** The last days up to today, or chosen days (both included). */
+export type ReportPeriod = { days: number } | { from: string; to: string };

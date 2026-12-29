@@ -52,6 +52,7 @@ from routers.evidence import router as evidence_router
 from routers.knowledge import router as knowledge_router
 from routers.actions import router as actions_router
 from routers.communication import router as communication_router
+from routers.reports import router as reports_router
 from services.actions import ActionService, run_forever as run_actions, wake as wake_actions
 from services.analysis_queue import get_analysis_queue
 from services.communication import CommunicationService, run_forever as run_communication, wake as wake_communication
@@ -303,6 +304,7 @@ app.include_router(evidence_router)
 app.include_router(knowledge_router)
 app.include_router(actions_router)
 app.include_router(communication_router)
+app.include_router(reports_router)
 app.include_router(notifications_router, prefix="/notifications")
 
 # ---------------------------------------------------------------------------

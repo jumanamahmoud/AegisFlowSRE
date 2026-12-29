@@ -39,6 +39,7 @@ const NAV: NavEntry[] = [
   { href: "/maintenance", label: "Maintenance", minimum: "viewer" },
   { href: "/oncall", label: "Schedule", minimum: "viewer" },
   { href: "/action-items", label: "Action items", minimum: "viewer" },
+  { href: "/reports", label: "Reports", minimum: "viewer" },
   // Triage setup, in the order it is done: the system profile, then the questions made from it.
   {
     label: "Triage setup",
